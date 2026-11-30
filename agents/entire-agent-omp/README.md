@@ -72,4 +72,5 @@ The installed extension also exports `GIT_TERMINAL_PROMPT=0` for `omp` bash tool
 - `omp --no-extensions` disables Entire lifecycle capture.
 - Explicit `omp --session-dir` paths are not accepted for turn-end snapshots. Use the default `omp` directory, `PI_CONFIG_DIR`, profile/`PI_CODING_AGENT_DIR`, or active XDG-managed session directory.
 - Modified-file analysis does not infer paths changed indirectly by arbitrary shell commands.
+- With `omp` 18.3.2 or later, subagents (task tool, eval `agent()`, `/tan` clones) are not recorded as separate sessions, and files that only a subagent writes are not listed in the parent session's checkpoint. Earlier `omp` versions record each subagent as its own session.
 - `omp` event and session formats are versioned interfaces. Versions other than 17.1.1 require compatibility verification.
