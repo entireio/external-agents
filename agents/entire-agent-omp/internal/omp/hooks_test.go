@@ -643,8 +643,12 @@ func TestGeneratedExtensionLeavesSubagentLifecycleToParent(t *testing.T) {
 	}
 	for name, body := range handlers {
 		// The check is the handler's first statement, so a subagent neither
-		// emits a hook nor touches the parent's turn state.
+		// emits a hook nor touches the parent's turn state. The handler must
+		// receive the context the check reads.
 		lines := strings.Split(body, "\n")
+		if !strings.Contains(lines[0], "ctx") {
+			t.Errorf("%s does not receive the context it checks", name)
+		}
 		if len(lines) < 2 || strings.TrimSpace(lines[1]) != guard {
 			t.Errorf("%s must return for a subagent before anything else", name)
 		}
@@ -652,12 +656,10 @@ func TestGeneratedExtensionLeavesSubagentLifecycleToParent(t *testing.T) {
 	if got := strings.Count(generatedExtension, guard); got != len(handlers) {
 		t.Fatalf("subagent check count = %d, want one per lifecycle handler (%d)", got, len(handlers))
 	}
-	toolCall := strings.Index(generatedExtension, `pi.on("tool_call"`)
-	if toolCall < 0 {
-		t.Fatal("tool_call handler not found")
-	}
-	if strings.Contains(generatedExtension[toolCall:], "isSubagent") {
-		t.Fatal("the bash guard must still apply to subagents' git commands")
+	// The bash guard still applies to subagents' git commands: its handler
+	// takes no context, so it cannot tell a subagent apart.
+	if !strings.Contains(generatedExtension, `pi.on("tool_call", (event) => {`) {
+		t.Fatal("tool_call handler must not depend on which agent runs the command")
 	}
 }
 
