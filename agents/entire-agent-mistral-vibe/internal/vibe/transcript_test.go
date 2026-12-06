@@ -1,6 +1,7 @@
 package vibe
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -404,6 +405,28 @@ func TestReadAndWriteSession(t *testing.T) {
 
 	if _, err := agent.ReadSession(&protocol.HookInputJSON{}); err == nil {
 		t.Error("want an error without a session id or ref")
+	}
+}
+
+func TestWriteSessionKeepsTranscriptWhenNativeDataEmpty(t *testing.T) {
+	isolate(t)
+	t.Setenv("ENTIRE_REPO_ROOT", "/repo")
+	ref := storedTranscript(t)
+	before, err := os.ReadFile(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &Agent{}
+
+	// A checkpoint taken before the first turn has no native data; restoring
+	// it must not wipe the stored transcript.
+	for _, data := range [][]byte{nil, {}, []byte(" \n\t ")} {
+		if err := agent.WriteSession(protocol.AgentSessionJSON{SessionRef: ref, NativeData: data}); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(ref); !bytes.Equal(got, before) {
+			t.Errorf("write-session with empty native_data changed %s", ref)
+		}
 	}
 }
 
