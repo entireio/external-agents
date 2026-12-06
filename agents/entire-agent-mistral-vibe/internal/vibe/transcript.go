@@ -217,6 +217,12 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 	if session.SessionRef == "" {
 		return errors.New("session_ref is required")
 	}
+	// Never replace a stored transcript with an empty one: a checkpoint taken
+	// before the first turn has no native data, and restoring it must not
+	// erase the materialized history.
+	if len(bytes.TrimSpace(session.NativeData)) == 0 {
+		return nil
+	}
 	if err := os.MkdirAll(filepath.Dir(session.SessionRef), 0o700); err != nil {
 		return err
 	}
