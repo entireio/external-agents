@@ -200,10 +200,14 @@ func generatePlugin() string {
   AgentEndEvent,
   AgentStartEvent,
   PluginAPI,
+  PluginTools,
   SessionStartEvent,
   ThreadMessage,
 } from "@ampcode/plugin";
 import { execFile } from "node:child_process";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // entire-agent-amp: project-local Entire integration for Amp.
 export default function (amp: PluginAPI) {
@@ -225,7 +229,45 @@ export default function (amp: PluginAPI) {
     return true;
   }
 
-  function fireHook(hookName: string, data: Record<string, unknown>): Promise<void> {
+  const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd();
+
+  // Entire links a commit to a session only when the session's owner, the
+  // hook's first non-shell ancestor, is in the commit's process ancestry. The
+  // agent commits from the shell tool, not from this plugin runtime, so hooks
+  // run through the shell tool too. The command uses POSIX shell syntax.
+  async function fireHook(hookName: string, data: Record<string, unknown>, tools?: PluginTools): Promise<void> {
+    if (tools && process.platform !== "win32") {
+      const file = join(tmpdir(), "entire-amp-hook-" + crypto.randomUUID() + ".json");
+      // A command that fails or times out resolves with its exitCode or a
+      // stopCode; only a call the tool could not make rejects.
+      let result: { exitCode?: unknown; stopCode?: unknown; stopReason?: unknown; output?: unknown } | undefined;
+      try {
+        writeFileSync(file, JSON.stringify(data), { mode: 0o600 });
+        result = (await tools.call("shell_command", {
+          command: "entire hooks amp " + hookName + " < '" + file.replace(/'/g, "'\\''") + "'",
+          workdir: root,
+          timeout_ms: 30_000,
+        })) as typeof result;
+      } catch (err) {
+        amp.logger.log("entire hook via shell tool failed; spawning it directly", hookName, err);
+      } finally {
+        rmSync(file, { force: true });
+      }
+      if (result) {
+        if (result.exitCode === 0) return;
+        // The hook ran, perhaps partly, so running it again could duplicate work.
+        if (result.stopCode) {
+          amp.logger.log("entire hook stopped by the shell tool", hookName, result.stopCode, result.stopReason);
+          return;
+        }
+        if (typeof result.exitCode === "number" && result.exitCode !== 126 && result.exitCode !== 127) {
+          amp.logger.log("entire hook failed", hookName, result.exitCode, result.output);
+          return;
+        }
+        // 126, 127 or no exit code: the shell could not run entire.
+        amp.logger.log("shell tool could not run entire; spawning it directly", hookName, result.exitCode, result.output);
+      }
+    }
     return new Promise((resolve) => {
       let body: string;
       try {
@@ -266,7 +308,7 @@ export default function (amp: PluginAPI) {
     return Array.from(files).sort();
   }
 
-  amp.on("session.start", async (event: SessionStartEvent): Promise<void> => {
+  amp.on("session.start", async (event: SessionStartEvent, ctx): Promise<void> => {
     const threadId = event.thread?.id;
     if (!threadId) return;
     if (!trackThread(threadId)) return;
@@ -274,10 +316,10 @@ export default function (amp: PluginAPI) {
       type: "session.start",
       cwd: process.cwd(),
       thread_id: threadId,
-    });
+    }, ctx.tools);
   });
 
-  amp.on("agent.start", async (event: AgentStartEvent): Promise<void> => {
+  amp.on("agent.start", async (event: AgentStartEvent, ctx): Promise<void> => {
     // Amp's session.start does not always include a thread id, so agent.start
     // is the fallback point for firing the synthetic session.start hook.
     if (trackThread(event.thread.id)) {
@@ -285,7 +327,7 @@ export default function (amp: PluginAPI) {
         type: "session.start",
         cwd: process.cwd(),
         thread_id: event.thread.id,
-      });
+      }, ctx.tools);
     }
 
     await fireHook("agent.start", {
@@ -294,10 +336,10 @@ export default function (amp: PluginAPI) {
       thread_id: event.thread.id,
       message_id: String(event.id),
       message: event.message,
-    });
+    }, ctx.tools);
   });
 
-  amp.on("agent.end", async (event: AgentEndEvent): Promise<void> => {
+  amp.on("agent.end", async (event: AgentEndEvent, ctx): Promise<void> => {
     await fireHook("agent.end", {
       type: "agent.end",
       cwd: process.cwd(),
@@ -307,7 +349,7 @@ export default function (amp: PluginAPI) {
       status: event.status,
       messages: event.messages,
       modified_files: modifiedFiles(event.messages),
-    });
+    }, ctx.tools);
   });
 }
 `

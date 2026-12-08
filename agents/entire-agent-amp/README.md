@@ -42,6 +42,8 @@ mise run build
 | `agent.start`                                                     | TurnStart (type 2)    |
 | `agent.end`                                                       | TurnEnd (type 3)      |
 
+The plugin runs each hook through the thread's `shell_command` tool. Entire links a commit to a session only when the session's owner, the first non-shell ancestor of the hook, is in the commit's process ancestry, and the agent commits from that shell tool, not from the plugin runtime. The plugin spawns `entire` directly only when the shell cannot run it (the call is rejected, or exits 126 or 127) and on Windows. A failed or timed-out hook is logged, not run again.
+
 Amp threads are server-side, so hook payloads are cached as JSONL only long enough to identify the thread. When Entire calls `prepare-transcript`, the binary replaces that cache with the JSON output from `amp threads export <thread-id>`. That exported JSON is the authoritative payload for session reads, transcript analysis, compaction, and token calculation.
 
 ## Development
