@@ -200,10 +200,14 @@ func generatePlugin() string {
   AgentEndEvent,
   AgentStartEvent,
   PluginAPI,
+  PluginTools,
   SessionStartEvent,
   ThreadMessage,
 } from "@ampcode/plugin";
 import { execFile } from "node:child_process";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // entire-agent-amp: project-local Entire integration for Amp.
 export default function (amp: PluginAPI) {
@@ -225,7 +229,32 @@ export default function (amp: PluginAPI) {
     return true;
   }
 
-  function fireHook(hookName: string, data: Record<string, unknown>): Promise<void> {
+  const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd();
+
+  // Entire records the hook's first non-shell ancestor as the session owner,
+  // and links a commit to the session only when that owner is in the commit's
+  // process ancestry. The agent's git commit runs in the thread's shell tool,
+  // a sibling of this plugin runtime, so a hook spawned from here would make
+  // every agent commit look foreign and get no Entire-Checkpoint trailer.
+  // Running the hook through the same shell tool makes the process that runs
+  // the agent's commands the owner. Spawning directly remains the fallback.
+  async function fireHook(hookName: string, data: Record<string, unknown>, tools?: PluginTools): Promise<void> {
+    if (tools && process.platform !== "win32") {
+      const file = join(tmpdir(), "entire-amp-hook-" + process.pid + "-" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".json");
+      try {
+        writeFileSync(file, JSON.stringify(data), { mode: 0o600 });
+        await tools.call("shell_command", {
+          command: "entire hooks amp " + hookName + " < '" + file.replace(/'/g, "'\\''") + "'",
+          workdir: root,
+          timeout_ms: 30_000,
+        });
+        return;
+      } catch (err) {
+        amp.logger.log("entire hook via shell tool failed; spawning it directly", hookName, err);
+      } finally {
+        rmSync(file, { force: true });
+      }
+    }
     return new Promise((resolve) => {
       let body: string;
       try {
@@ -266,7 +295,7 @@ export default function (amp: PluginAPI) {
     return Array.from(files).sort();
   }
 
-  amp.on("session.start", async (event: SessionStartEvent): Promise<void> => {
+  amp.on("session.start", async (event: SessionStartEvent, ctx): Promise<void> => {
     const threadId = event.thread?.id;
     if (!threadId) return;
     if (!trackThread(threadId)) return;
@@ -274,10 +303,10 @@ export default function (amp: PluginAPI) {
       type: "session.start",
       cwd: process.cwd(),
       thread_id: threadId,
-    });
+    }, ctx.tools);
   });
 
-  amp.on("agent.start", async (event: AgentStartEvent): Promise<void> => {
+  amp.on("agent.start", async (event: AgentStartEvent, ctx): Promise<void> => {
     // Amp's session.start does not always include a thread id, so agent.start
     // is the fallback point for firing the synthetic session.start hook.
     if (trackThread(event.thread.id)) {
@@ -285,7 +314,7 @@ export default function (amp: PluginAPI) {
         type: "session.start",
         cwd: process.cwd(),
         thread_id: event.thread.id,
-      });
+      }, ctx.tools);
     }
 
     await fireHook("agent.start", {
@@ -294,10 +323,10 @@ export default function (amp: PluginAPI) {
       thread_id: event.thread.id,
       message_id: String(event.id),
       message: event.message,
-    });
+    }, ctx.tools);
   });
 
-  amp.on("agent.end", async (event: AgentEndEvent): Promise<void> => {
+  amp.on("agent.end", async (event: AgentEndEvent, ctx): Promise<void> => {
     await fireHook("agent.end", {
       type: "agent.end",
       cwd: process.cwd(),
@@ -307,7 +336,7 @@ export default function (amp: PluginAPI) {
       status: event.status,
       messages: event.messages,
       modified_files: modifiedFiles(event.messages),
-    });
+    }, ctx.tools);
   });
 }
 `

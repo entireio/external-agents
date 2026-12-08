@@ -160,6 +160,11 @@ func TestGeneratePlugin(t *testing.T) {
 		`toolCallsInMessages`,
 		`amp.logger.log`,
 		`maxBuffer: Infinity`,
+		// Hooks run through the thread's shell tool so Entire records the
+		// process that runs the agent's git commits as the session owner.
+		`tools.call("shell_command"`,
+		`"entire hooks amp " + hookName`,
+		`}, ctx.tools);`,
 	} {
 		if !strings.Contains(plugin, snippet) {
 			t.Fatalf("plugin missing %q\n%s", snippet, plugin)
