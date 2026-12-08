@@ -241,18 +241,35 @@ export default function (amp: PluginAPI) {
   async function fireHook(hookName: string, data: Record<string, unknown>, tools?: PluginTools): Promise<void> {
     if (tools && process.platform !== "win32") {
       const file = join(tmpdir(), "entire-amp-hook-" + process.pid + "-" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".json");
+      // A command that runs and fails does not reject: the shell tool resolves
+      // with its exitCode, and with a stopCode when Amp stopped it (timeout).
+      let result: { exitCode?: unknown; stopCode?: unknown; stopReason?: unknown; output?: unknown } | undefined;
       try {
         writeFileSync(file, JSON.stringify(data), { mode: 0o600 });
-        await tools.call("shell_command", {
+        result = (await tools.call("shell_command", {
           command: "entire hooks amp " + hookName + " < '" + file.replace(/'/g, "'\\''") + "'",
           workdir: root,
           timeout_ms: 30_000,
-        });
-        return;
+        })) as typeof result;
       } catch (err) {
         amp.logger.log("entire hook via shell tool failed; spawning it directly", hookName, err);
       } finally {
         rmSync(file, { force: true });
+      }
+      if (result) {
+        if (result.exitCode === 0) return;
+        // The hook started and may have done part of its work before it was
+        // stopped or failed, so running it again could duplicate that work.
+        if (result.stopCode) {
+          amp.logger.log("entire hook stopped by the shell tool", hookName, result.stopCode, result.stopReason);
+          return;
+        }
+        if (typeof result.exitCode === "number" && result.exitCode !== 126 && result.exitCode !== 127) {
+          amp.logger.log("entire hook failed", hookName, result.exitCode, result.output);
+          return;
+        }
+        // 126/127 (or no exit code): the shell could not run entire at all.
+        amp.logger.log("shell tool could not run entire; spawning it directly", hookName, result.exitCode, result.output);
       }
     }
     return new Promise((resolve) => {
