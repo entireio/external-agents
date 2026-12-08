@@ -1,5 +1,6 @@
 [tools]
 go = "1.26.0"
+node = "24" # runs the generated plugin in hooks_test.go
 
 [tasks.build]
 description = "Build the entire-agent-amp binary"

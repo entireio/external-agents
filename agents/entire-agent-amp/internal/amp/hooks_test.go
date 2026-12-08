@@ -161,11 +161,6 @@ func TestGeneratePlugin(t *testing.T) {
 		`toolCallsInMessages`,
 		`amp.logger.log`,
 		`maxBuffer: Infinity`,
-		// Hooks run through the thread's shell tool so Entire records the
-		// process that runs the agent's git commits as the session owner.
-		`tools.call("shell_command"`,
-		`"entire hooks amp " + hookName`,
-		`}, ctx.tools);`,
 	} {
 		if !strings.Contains(plugin, snippet) {
 			t.Fatalf("plugin missing %q\n%s", snippet, plugin)
@@ -216,81 +211,88 @@ func TestTranscriptPathUsesSafePathSessionID(t *testing.T) {
 	}
 }
 
-// TestGeneratedPluginShellToolFallback runs the generated plugin's agent.end
-// handler under Node against a fake ctx.tools.call and a fake `entire` on PATH,
-// and checks when the plugin falls back to spawning `entire` directly.
-func TestGeneratedPluginShellToolFallback(t *testing.T) {
+// TestGeneratedPluginRunsHooksThroughShellTool runs the generated plugin under
+// Node with a fake ctx.tools.call and a fake `entire` on PATH, and checks which
+// hooks go through the shell tool and which are spawned directly.
+func TestGeneratedPluginRunsHooksThroughShellTool(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not installed")
 	}
-	if out, err := exec.Command(node, "--experimental-strip-types", "-e", "").CombinedOutput(); err != nil {
-		t.Skipf("node cannot strip TypeScript types: %s", out)
-	}
 
 	dir := t.TempDir()
-	write := func(name, content string, mode os.FileMode) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("package.json", `{"type":"module"}`, 0o600)
-	write("entire.ts", generatePlugin(), 0o600)
-	write("driver.mjs", `import { pathToFileURL } from "node:url";
-const [pluginPath, mode] = process.argv.slice(2);
+	marker := filepath.Join(dir, "spawned")
+	for name, content := range map[string]string{
+		"package.json": `{"type":"module"}`,
+		"entire.ts":    generatePlugin(),
+		"bin/entire":   "#!/bin/sh\ncat >/dev/null\necho \"$@\" >> '" + marker + "'\n",
+		"driver.mjs": `import { pathToFileURL } from "node:url";
+const [pluginPath, result] = process.argv.slice(2);
 const { default: plugin } = await import(pathToFileURL(pluginPath).href);
 const handlers = {};
-const logs = [];
 plugin({
   on: (name, handler) => { handlers[name] = handler; },
-  logger: { log: (...args) => logs.push(args.map(String).join(" ")) },
+  logger: { log: (...args) => console.log(args.map(String).join(" ")) },
   system: { workspaceRoot: null },
   helpers: { toolCallsInMessages: () => [], filesModifiedByToolCall: () => null, filePathFromURI: (u) => String(u) },
 });
-const tools = { call: async () => { if (mode === "throw") throw new Error("rejected"); return JSON.parse(mode); } };
-await handlers["agent.end"]({ id: "M-1", thread: { id: "T-1" }, message: "hi", status: "done", messages: [] }, { tools });
-console.log(JSON.stringify(logs));
-`, 0o600)
-	binDir := filepath.Join(dir, "bin")
-	if err := os.Mkdir(binDir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	marker := filepath.Join(dir, "spawned")
-	if err := os.WriteFile(filepath.Join(binDir, "entire"), []byte("#!/bin/sh\ncat >/dev/null\necho \"$@\" >> '"+marker+"'\n"), 0o700); err != nil {
-		t.Fatal(err)
+const tools = { call: async (_name, input) => {
+  console.log("TOOL " + input.command.split(" < ")[0]);
+  if (result === "throw") throw new Error("rejected");
+  return JSON.parse(result);
+} };
+const thread = { id: "T-1" };
+await handlers["agent.start"]({ id: "M-1", thread, message: "hi" }, { tools });
+await handlers["agent.end"]({ id: "M-1", thread, message: "hi", status: "done", messages: [] }, { tools });
+`,
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 
+	hooks := "hooks amp session.start\nhooks amp agent.start\nhooks amp agent.end"
+	viaTool := strings.ReplaceAll("entire "+hooks, "\n", "\nentire ")
 	for _, tc := range []struct {
 		name      string
 		result    string
-		wantSpawn bool
+		wantSpawn string
 		wantLog   string
 	}{
-		{"hook succeeded", `{"output":"","exitCode":0}`, false, ""},
-		{"hook exited non-zero", `{"output":"boom","exitCode":1}`, false, "entire hook failed agent.end 1"},
-		{"shell tool timed out", `{"output":"","exitCode":-1,"stopCode":"stop-timeout"}`, false, "entire hook stopped by the shell tool agent.end stop-timeout"},
-		{"entire not on shell PATH", `{"output":"entire: command not found","exitCode":127}`, true, "shell tool could not run entire"},
-		{"entire not executable", `{"output":"","exitCode":126}`, true, "shell tool could not run entire"},
-		{"tool call rejected", "throw", true, "entire hook via shell tool failed"},
+		{"hook succeeded", `{"output":"","exitCode":0}`, "", ""},
+		{"hook exited non-zero", `{"output":"boom","exitCode":1}`, "", "entire hook failed agent.end 1"},
+		{"shell tool timed out", `{"output":"","exitCode":-1,"stopCode":"stop-timeout"}`, "", "entire hook stopped by the shell tool agent.end stop-timeout"},
+		{"entire not on shell PATH", `{"output":"entire: command not found","exitCode":127}`, hooks, ""},
+		{"entire not executable", `{"output":"","exitCode":126}`, hooks, ""},
+		{"tool call rejected", "throw", hooks, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_ = os.Remove(marker)
 			cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", filepath.Join(dir, "driver.mjs"), filepath.Join(dir, "entire.ts"), tc.result)
-			cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("driver failed: %v\n%s", err, out)
 			}
-			spawned, _ := os.ReadFile(marker)
-			if got := len(spawned) > 0; got != tc.wantSpawn {
-				t.Fatalf("direct spawn = %v, want %v (spawned %q)\nlogs: %s", got, tc.wantSpawn, spawned, out)
+			var toolCalls []string
+			for _, line := range strings.Split(string(out), "\n") {
+				if cmd, ok := strings.CutPrefix(line, "TOOL "); ok {
+					toolCalls = append(toolCalls, cmd)
+				}
 			}
-			if tc.wantSpawn && strings.TrimSpace(string(spawned)) != "hooks amp agent.end" {
-				t.Fatalf("spawned entire with %q", spawned)
+			if got := strings.Join(toolCalls, "\n"); got != viaTool {
+				t.Fatalf("shell tool ran %q, want %q\n%s", got, viaTool, out)
+			}
+			spawned, _ := os.ReadFile(marker)
+			if got := strings.TrimSpace(string(spawned)); got != tc.wantSpawn {
+				t.Fatalf("spawned entire directly with %q, want %q\n%s", got, tc.wantSpawn, out)
 			}
 			if !strings.Contains(string(out), tc.wantLog) {
-				t.Fatalf("logs missing %q: %s", tc.wantLog, out)
+				t.Fatalf("output missing log %q:\n%s", tc.wantLog, out)
 			}
 		})
 	}

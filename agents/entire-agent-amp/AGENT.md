@@ -27,7 +27,7 @@ Amp has a TypeScript plugin system with lifecycle events for `agent.start` and `
 - Config file: `.amp/plugins/entire.ts`
 - Config format: TypeScript plugin running on Amp's Bun-provided runtime.
 - Hook registration: plugin default export receives `PluginAPI`, registers handlers with `amp.on(event, handler)`.
-- Hook execution: the plugin runs `entire hooks amp <event>` through the thread's `shell_command` tool (`ctx.tools.call`), so Entire records the Amp process that also runs the agent's shell commands as the session owner and links the agent's commits to the session. It spawns `entire` directly only when the shell could not run it (the call is rejected, or exits 126 or 127), and on Windows. A non-zero exit from the hook itself or a shell-tool timeout is logged, not retried.
+- Hook execution: through the thread's `shell_command` tool (`ctx.tools.call`), so the session owner Entire records is in the ancestry of the agent's commits. See the README for the fallback rules.
 - Hook names and protocol mapping:
 
 | Native Hook Name          | When It Fires                         | Protocol Event Type |

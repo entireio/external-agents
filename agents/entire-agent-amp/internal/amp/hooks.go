@@ -231,18 +231,15 @@ export default function (amp: PluginAPI) {
 
   const root = amp.system.workspaceRoot ? amp.helpers.filePathFromURI(amp.system.workspaceRoot) : process.cwd();
 
-  // Entire records the hook's first non-shell ancestor as the session owner,
-  // and links a commit to the session only when that owner is in the commit's
-  // process ancestry. The agent's git commit runs in the thread's shell tool,
-  // a sibling of this plugin runtime, so a hook spawned from here would make
-  // every agent commit look foreign and get no Entire-Checkpoint trailer.
-  // Running the hook through the same shell tool makes the process that runs
-  // the agent's commands the owner. Spawning directly remains the fallback.
+  // Entire links a commit to a session only when the session's owner, the
+  // hook's first non-shell ancestor, is in the commit's process ancestry. The
+  // agent commits from the shell tool, not from this plugin runtime, so hooks
+  // run through the shell tool too. The command uses POSIX shell syntax.
   async function fireHook(hookName: string, data: Record<string, unknown>, tools?: PluginTools): Promise<void> {
     if (tools && process.platform !== "win32") {
-      const file = join(tmpdir(), "entire-amp-hook-" + process.pid + "-" + Date.now() + "-" + Math.random().toString(36).slice(2) + ".json");
-      // A command that runs and fails does not reject: the shell tool resolves
-      // with its exitCode, and with a stopCode when Amp stopped it (timeout).
+      const file = join(tmpdir(), "entire-amp-hook-" + crypto.randomUUID() + ".json");
+      // A command that fails or times out resolves with its exitCode or a
+      // stopCode; only a call the tool could not make rejects.
       let result: { exitCode?: unknown; stopCode?: unknown; stopReason?: unknown; output?: unknown } | undefined;
       try {
         writeFileSync(file, JSON.stringify(data), { mode: 0o600 });
@@ -258,8 +255,7 @@ export default function (amp: PluginAPI) {
       }
       if (result) {
         if (result.exitCode === 0) return;
-        // The hook started and may have done part of its work before it was
-        // stopped or failed, so running it again could duplicate that work.
+        // The hook ran, perhaps partly, so running it again could duplicate work.
         if (result.stopCode) {
           amp.logger.log("entire hook stopped by the shell tool", hookName, result.stopCode, result.stopReason);
           return;
@@ -268,7 +264,7 @@ export default function (amp: PluginAPI) {
           amp.logger.log("entire hook failed", hookName, result.exitCode, result.output);
           return;
         }
-        // 126/127 (or no exit code): the shell could not run entire at all.
+        // 126, 127 or no exit code: the shell could not run entire.
         amp.logger.log("shell tool could not run entire; spawning it directly", hookName, result.exitCode, result.output);
       }
     }
