@@ -18,17 +18,22 @@ import (
 // Devin keeps one conversation per session and can carry it from one repository
 // to another. Its store does not say where a message was written, so the
 // messages alone cannot tell whose checkpoint they belong in. The hooks can: a
-// repository's hooks fire only while Devin runs in it. So a message is saved
-// only if this repository's hooks show that it was written here:
+// repository's hooks fire only while Devin runs in it. A message is left out
+// unless one of these shows that it was written here:
 //
-//   - When a turn ends here, what follows the last prompt.
-//   - Of a turn that was started here, what comes before the next prompt. The turn
+//   - The turn ended here with the ID it started with here. Every hook of a turn
+//     carries the same ID, and the next prompt gets another, so the turn was here
+//     from start to end, and all of it is saved.
+//   - It follows this turn's prompt directly, with no other message in the user's
+//     name in between. This is what is saved of a turn that has not ended, which
 //     may have been interrupted and the session resumed elsewhere, where the same
-//     store goes on. Whatever follows is settled at the next hook.
-//   - Between turns, nothing.
+//     store goes on. The prompt is recognized by its text and time.
+//   - A turn ended here that did not start here, as when a hook was missed. It is
+//     saved from the last message in the user's name on.
 //
 // Other messages are withheld: they keep a line, so that they are not taken for
 // new ones later, but no content, and a notice says that messages were left out.
+// While a turn is open they are left for the next hook to decide on.
 
 // turn is the session's latest turn in this repository.
 type turn struct {
@@ -39,6 +44,16 @@ type turn struct {
 	PromptID string `json:"prompt_id,omitempty"`
 	// PromptMessage is the ID of the prompt's message once it is on file.
 	PromptMessage string `json:"prompt_message,omitempty"`
+	// Settled is true if everything stored before the turn was dealt with when it
+	// started, so that what is new since then cannot be older than the turn.
+	Settled bool `json:"settled"`
+	// LeftPrompt is the ID of a message that was left undecided when the turn
+	// started, because it could be the turn's prompt (see leaveForLater).
+	LeftPrompt string `json:"left_prompt,omitempty"`
+	// Ended is when the turn's last hook ran, and EndID the prompt ID it carried,
+	// if the turn could not be recorded then.
+	Ended string `json:"ended,omitempty"`
+	EndID string `json:"end_id,omitempty"`
 	// Open is true from the prompt until the end of the turn is recorded. An
 	// interrupted turn stays open.
 	Open bool `json:"open"`
@@ -76,9 +91,14 @@ func writeTurn(sessionRef string, t turn) error {
 	return atomicWriteFile(sibling(sessionRef, turnExt), data, 0o600)
 }
 
-func openTurn(sessionRef, prompt, promptID string) error {
+// startTurn settles what came before the turn that prompt starts, and opens it.
+func startTurn(sessionRef, prompt, promptID string) error {
+	existing, _, _ := knownRecords(sessionRef)
+	left, err := settle(sessionRef, prompt)
 	return writeTurn(sessionRef, turn{
-		Started: time.Now().UTC().Format(time.RFC3339Nano), Prompt: hashPrompt(prompt), PromptID: promptID, Open: true,
+		LeftPrompt: left,
+		Started:    time.Now().UTC().Format(time.RFC3339Nano), Prompt: hashPrompt(prompt), PromptID: promptID, Open: true,
+		Settled: err == nil || len(existing) == 0 && errors.Is(err, errSessionNotFound),
 	})
 }
 
@@ -116,17 +136,24 @@ func knownRecords(sessionRef string) (records []record, known bool, err error) {
 	return nil, false, nil
 }
 
-// syncEndedTurn records the turn that just ended in this repository.
-func syncEndedTurn(sessionRef string) error {
+// syncEndedTurn records the turn that just ended in this repository. promptID is
+// the one its last hook carried.
+func syncEndedTurn(sessionRef, promptID string) error {
 	t := readTurn(sessionRef)
-	return syncRecords(sessionRef, boundary{settle: true}, func(current, fresh []record, known bool) (head, tail int) {
+	return syncTurnEnd(sessionRef, t, promptID, time.Time{})
+}
+
+// syncTurnEnd records turn t up to its end. If that was in the past, only messages
+// written before ended count.
+func syncTurnEnd(sessionRef string, t *turn, promptID string, ended time.Time) error {
+	return syncRecords(sessionRef, boundary{settle: true, ended: ended}, func(current, fresh []record, known bool) (head, tail int) {
+		if known && t.isWhole(promptID) {
+			return 0, t.start(fresh)
+		}
 		if known && t != nil && t.Open {
 			head = t.own(fresh)
 		}
-		if lastPrompt(current) < 0 {
-			return head, 0 // it was compacted away; all that is left came after it
-		}
-		return head, sinceLastPrompt(current, fresh)
+		return head, sinceLastUserMessage(current, fresh)
 	})
 }
 
@@ -134,23 +161,18 @@ func syncEndedTurn(sessionRef string) error {
 // for it when someone commits, which may be long after the turn was interrupted.
 func syncOpenTurn(sessionRef string) error {
 	t := readTurn(sessionRef)
-	return syncRecords(sessionRef, boundary{}, func(current, fresh []record, known bool) (head, tail int) {
-		switch {
-		case t != nil && t.Open && known:
-			return t.own(fresh), len(fresh)
-		case t == nil && !known: // no hook has fired at all
-			return 0, sinceLastPrompt(current, fresh)
+	if t != nil && t.Open && t.Ended != "" {
+		ended, err := time.Parse(time.RFC3339Nano, t.Ended)
+		if err != nil {
+			return err
 		}
-		return 0, len(fresh)
-	})
-}
-
-// syncBeforeTurn settles what happened before the turn that prompt starts, so
-// that it does not count as part of it. Only an interrupted turn leaves anything
-// to save. A prompt of "" means the session starts or resumes.
-func syncBeforeTurn(sessionRef, prompt string) error {
-	t := readTurn(sessionRef)
-	return syncRecords(sessionRef, boundary{settle: true, starting: true, prompt: prompt}, func(_, fresh []record, known bool) (head, tail int) {
+		if err := syncTurnEnd(sessionRef, t, t.EndID, ended); err != nil {
+			return err
+		}
+		t.Open = false
+		return writeTurn(sessionRef, *t)
+	}
+	return syncRecords(sessionRef, boundary{}, func(_, fresh []record, known bool) (head, tail int) {
 		if known && t != nil && t.Open {
 			head = t.own(fresh)
 		}
@@ -158,21 +180,71 @@ func syncBeforeTurn(sessionRef, prompt string) error {
 	})
 }
 
-// own returns how many of the messages not yet on file are certainly this
-// turn's: those up to the next prompt, once its own has been seen. Messages in the
-// user's name that the user did not type, just before the next prompt or at the
-// end, may already belong to what follows.
+// syncBeforeTurn settles what happened before the turn that prompt starts, so
+// that it does not count as part of it. Only an interrupted turn leaves anything
+// to save. A prompt of "" means the session starts or resumes.
+func syncBeforeTurn(sessionRef, prompt string) error {
+	_, err := settle(sessionRef, prompt)
+	return err
+}
+
+// settle is syncBeforeTurn. It returns the ID of the message left undecided.
+func settle(sessionRef, prompt string) (left string, err error) {
+	t := readTurn(sessionRef)
+	return left, syncRecords(sessionRef, boundary{settle: true, starting: true, prompt: prompt, left: &left}, func(_, fresh []record, known bool) (head, tail int) {
+		if known && t != nil && t.Open {
+			head = t.own(fresh)
+		}
+		return head, len(fresh)
+	})
+}
+
+// isWhole reports whether a hook with promptID shows that the turn was in this
+// repository from its start until now.
+func (t *turn) isWhole(promptID string) bool {
+	return t != nil && t.Open && t.Settled && promptID != "" && t.PromptID == promptID
+}
+
+// start returns where in fresh a whole turn begins. That is at once, unless the
+// message left undecided was an older prompt that was never answered.
+func (t *turn) start(fresh []record) int {
+	if t.LeftPrompt == "" || len(fresh) == 0 || fresh[0].ID != t.LeftPrompt || t.isPrompt(fresh[0]) {
+		return 0
+	}
+	for _, r := range fresh[1:] {
+		if r.Role != roleUser {
+			break
+		}
+		if !r.Synthetic {
+			return 1
+		}
+	}
+	return 0
+}
+
+// own returns how many of the messages not yet on file certainly belong to this
+// turn, without knowing how it ended: its prompt and what follows, up to the next
+// message in the user's name. Even one that the user did not type may have
+// started work elsewhere.
 func (t *turn) own(fresh []record) int {
-	started, n := t.PromptMessage != "", 0
+	started := t.PromptMessage != ""
+	if !started && !t.Settled {
+		return 0
+	}
+	n := 0
 	for i, r := range fresh {
-		if r.Role == roleUser {
-			if r.Synthetic {
-				continue
+		switch {
+		case r.Role != roleUser, r.Text == compactedText:
+			// Devin compacts in the middle of a turn, too.
+			if !started {
+				return 0
 			}
-			if started || hashPrompt(r.Text) != t.Prompt {
-				break
-			}
+		case started:
+			return n
+		case t.isPrompt(r):
 			started = true
+		case !r.Synthetic:
+			return 0
 		}
 		if started {
 			n = i + 1
@@ -181,10 +253,26 @@ func (t *turn) own(fresh []record) int {
 	return n
 }
 
-// sinceLastPrompt returns where in fresh the messages from the last prompt on
-// begin.
-func sinceLastPrompt(current, fresh []record) int {
-	start := lastPrompt(current)
+// promptDelay is how far apart the hook for a prompt and the prompt's message may
+// be. The same words sent later are another prompt.
+const promptDelay = time.Minute
+
+// isPrompt reports whether r is the prompt that started this turn.
+func (t *turn) isPrompt(r record) bool {
+	if r.Role != roleUser || r.Synthetic || hashPrompt(r.Text) != t.Prompt {
+		return false
+	}
+	started, err := time.Parse(time.RFC3339Nano, t.Started)
+	return err == nil && !r.Created.IsZero() && r.Created.Sub(started).Abs() <= promptDelay
+}
+
+// sinceLastUserMessage returns where in fresh the messages from the last one in
+// the user's name on begin.
+func sinceLastUserMessage(current, fresh []record) int {
+	start := len(current) - 1
+	for start >= 0 && current[start].Role != roleUser {
+		start--
+	}
 	if start < 0 {
 		return len(fresh)
 	}
@@ -193,15 +281,6 @@ func sinceLastPrompt(current, fresh []record) int {
 		n++
 	}
 	return n
-}
-
-func lastPrompt(records []record) int {
-	for i := len(records) - 1; i >= 0; i-- {
-		if records[i].Role == roleUser && !records[i].Synthetic {
-			return i
-		}
-	}
-	return -1
 }
 
 func idSet(records []record) map[string]bool {
@@ -222,6 +301,9 @@ type boundary struct {
 	// the turn, so it is left for later.
 	starting bool
 	prompt   string
+	left     *string // gets the ID of the message left for later
+	// ended is set when syncing late. Messages written after it are left alone.
+	ended time.Time
 }
 
 // syncRecords brings the transcript up to date with Devin's store. ours says
@@ -247,7 +329,18 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 	current := s.records
 	t := readTurn(sessionRef)
 	if n := len(current); n > 0 && at.starting && t.leaveForLater(current[n-1], at.prompt) {
+		if at.left != nil {
+			*at.left = current[n-1].ID
+		}
 		current = current[:n-1]
+	}
+	if !at.ended.IsZero() {
+		onFile := idSet(existing)
+		if i := slices.IndexFunc(current, func(r record) bool {
+			return !onFile[r.ID] && r.Role != roleNotice && (r.Created.IsZero() || r.Created.After(at.ended))
+		}); i >= 0 {
+			current = current[:i]
+		}
 	}
 
 	onFile := idSet(existing)
@@ -276,7 +369,7 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 	clearProblem(sessionRef)
 	if t != nil && t.Open && t.PromptMessage == "" {
 		for _, r := range saved {
-			if r.Role == roleUser && !r.Synthetic && hashPrompt(r.Text) == t.Prompt {
+			if t.isPrompt(r) {
 				t.PromptMessage = r.ID
 				return writeTurn(sessionRef, *t)
 			}
@@ -296,7 +389,7 @@ func (t *turn) leaveForLater(last record, prompt string) bool {
 	if hashPrompt(last.Text) == hashPrompt(prompt) {
 		return true
 	}
-	interrupted := t != nil && t.Open && t.PromptMessage == "" && hashPrompt(last.Text) == t.Prompt
+	interrupted := t != nil && t.Open && t.PromptMessage == "" && t.isPrompt(last)
 	return !last.Synthetic && !interrupted
 }
 
@@ -347,7 +440,7 @@ func withhold(records []record) []record {
 		what = "1 earlier message"
 	}
 	return append(out, notice("withheld-"+out[len(out)-1].ID,
-		what+" of this session not captured: written while Entire was not recording it in this repository."))
+		what+" of this session not captured: nothing shows for certain that Devin was working in this repository then."))
 }
 
 // mergeRecords updates the lines already on disk from the session's current

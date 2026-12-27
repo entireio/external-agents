@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
@@ -35,8 +36,11 @@ const (
 type record struct {
 	ID        string
 	Timestamp string
-	Role      string
-	Text      string
+	// Created is when Devin says it wrote the message. It is not in the
+	// transcript, where Timestamp may be only when the message was stored.
+	Created time.Time
+	Role    string
+	Text    string
 	// Synthetic marks user-role messages the user did not type, such as
 	// compaction summaries.
 	Synthetic bool

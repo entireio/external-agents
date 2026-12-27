@@ -90,40 +90,46 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 			return nil, nil // another copy of this hook reported it
 		}
 		event.Prompt = raw.Prompt
-		_ = syncBeforeTurn(ref, raw.Prompt)
-		_ = openTurn(ref, raw.Prompt, raw.PromptID)
+		_ = startTurn(ref, raw.Prompt, raw.PromptID)
 	case HookNameStop:
 		// Devin's payloads do not name the model. A missing model must not cost
 		// the turn its checkpoint.
 		event.Model = latestModel(raw.SessionID)
-		endTurn(ref)
+		endTurn(ref, raw.PromptID)
 	case HookNameSessionEnd:
-		_ = syncOpenTurn(ref) // an interrupted turn fires no Stop
+		// An interrupted turn fires no Stop. This may still be the end of it.
+		if t := readTurn(ref); t.isWhole(raw.PromptID) {
+			endTurn(ref, raw.PromptID)
+		} else {
+			_ = syncBeforeTurn(ref, "")
+		}
 		endSession(ref)
 	}
 	return event, nil
 }
 
 // endTurn records the turn that just ended and closes it. A turn that could not
-// be recorded stays open for PrepareTranscript to report.
-func endTurn(sessionRef string) {
+// be recorded stays open for PrepareTranscript to try again, and to report.
+func endTurn(sessionRef, promptID string) {
 	t := readTurn(sessionRef)
 	if t == nil {
 		t = &turn{Started: time.Now().UTC().Format(time.RFC3339Nano)}
 		_ = writeTurn(sessionRef, *t)
 	}
-	if syncEndedTurn(sessionRef) == nil {
+	if syncEndedTurn(sessionRef, promptID) == nil {
 		t.Open = false
-		_ = writeTurn(sessionRef, *t)
+	} else {
+		t.Open, t.Ended, t.EndID = true, time.Now().UTC().Format(time.RFC3339Nano), promptID
 	}
+	_ = writeTurn(sessionRef, *t)
 }
 
 // --- Hook installation ---
 
 // hooksFilePath returns the file behind .devin/hooks.v1.json, which need not
 // exist yet. Teams may link it to another file in the repository, but a link
-// that leaves the repository, or leads into its git directory, is refused: a
-// repository could commit one to have some other file rewritten.
+// that leaves the repository, or leads into its git directory or .entire, is
+// refused: a repository could commit one to have some other file rewritten.
 func hooksFilePath() (string, error) {
 	root, err := filepath.EvalSymlinks(protocol.RepoRoot())
 	if err != nil {
@@ -139,12 +145,13 @@ func hooksFilePath() (string, error) {
 	}
 	rel, err := filepath.Rel(root, target)
 	isGit := func(name string) bool { return strings.EqualFold(name, ".git") }
-	inGit := slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), isGit)
-	if dir, err := filepath.EvalSymlinks(gitCommonDir(root)); err == nil && !inGit { // it can have another name
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	refused := slices.ContainsFunc(parts, isGit) || strings.EqualFold(parts[0], ".entire")
+	if dir, err := filepath.EvalSymlinks(gitCommonDir(root)); err == nil && !refused { // it can have another name
 		inside, err := filepath.Rel(dir, target)
-		inGit = err == nil && filepath.IsLocal(inside)
+		refused = err == nil && filepath.IsLocal(inside)
 	}
-	if err != nil || !filepath.IsLocal(rel) || inGit {
+	if err != nil || !filepath.IsLocal(rel) || refused {
 		return "", fmt.Errorf("refusing %s: it links outside the repository's files", filepath.Join(".devin", HooksFileName))
 	}
 	return target, nil

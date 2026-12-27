@@ -600,3 +600,26 @@ func TestInstallHooks_RefusesLinksIntoASeparateGitDirectory(t *testing.T) {
 		t.Error("InstallHooks followed the link")
 	}
 }
+
+// Entire's own settings live there, and hooks written into them break it.
+func TestInstallHooks_RefusesLinksIntoEntiresDirectory(t *testing.T) {
+	repo := newRepo(t).repo
+	for _, dir := range []string{".devin", ".entire"} {
+		if err := os.MkdirAll(filepath.Join(repo, dir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := filepath.Join(repo, ".entire", "settings.local.json")
+	if err := os.WriteFile(settings, []byte(`{"enabled":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", ".entire", "settings.local.json"), filepath.Join(repo, ".devin", HooksFileName)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := New().InstallHooks(false, false); err == nil {
+		t.Error("InstallHooks followed the link")
+	}
+	if got := readString(t, settings); got != `{"enabled":true}` {
+		t.Errorf("settings changed: %s", got)
+	}
+}

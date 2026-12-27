@@ -45,6 +45,9 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   `.entire/metadata/<session>/` until the work is committed.
 - Only what Devin did in this repository. A session that began elsewhere, or before
   Entire was enabled, shows how many earlier messages were left out.
+  When it is not certain that a message belongs to this repository, it is left out
+  and counted too. That mostly concerns turns you interrupt, which may lack what
+  came after a reminder or a second message.
 
 If something could not be captured, the checkpoint's transcript says so in a line
 starting with `[Entire]`, and `.git/entire-devin/last-problem.json` holds the reason

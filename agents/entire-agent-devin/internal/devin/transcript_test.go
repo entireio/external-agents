@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
@@ -110,16 +111,11 @@ func prepare(t *testing.T, ref string) []byte {
 			t.Fatal(err)
 		}
 	}
-	prompt := ""
-	if s, err := loadSession(sessionIDFromRef(ref)); err == nil {
-		if i := lastPrompt(s.records); i >= 0 {
-			prompt = s.records[i].Text
-		}
-	}
-	if err := openTurn(ref, prompt, ""); err != nil {
+	started := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := writeTurn(ref, turn{Started: started, PromptID: "p", Settled: true, Open: true}); err != nil {
 		t.Fatal(err)
 	}
-	endTurn(ref)
+	endTurn(ref, "p")
 	if err := New().PrepareTranscript(ref); err != nil {
 		t.Fatalf("PrepareTranscript: %v", err)
 	}
@@ -269,9 +265,9 @@ func TestPrepareTranscript_IdenticalMessagesWithoutIDsAreKept(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	ref := filepath.Join(t.TempDir(), "s1.jsonl")
 	user := `{"role":"user","content":"continue","metadata":{"is_user_input":true}}`
-	putChain(t, db, "s1", user, user)
+	putChain(t, db, "s1", user, `{"role":"assistant","content":"done"}`, user)
 	first := prepare(t, ref)
-	if got := decodeRecords(first); len(got) != 2 {
+	if got := decodeRecords(first); len(got) != 3 {
 		t.Fatalf("records = %+v, want both messages", got)
 	}
 	if again := prepare(t, ref); !bytes.Equal(again, first) {
@@ -283,11 +279,8 @@ func TestPrepareTranscript_IdenticalMessagesWithoutIDsAreKept(t *testing.T) {
 func TestParseHook_InterruptedTurnStaysOutOfTheNextOne(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	c := newRepo(t)
-	interrupted := []string{
-		`{"message_id":"u1","role":"user","content":"first","metadata":{"is_user_input":true}}`,
-		`{"message_id":"a1","role":"assistant","content":"partial"}`,
-	}
-	next := `{"message_id":"u2","role":"user","content":"second","metadata":{"is_user_input":true}}`
+	interrupted := []string{userMsg("u1", "first"), assistantMsg("a1", "partial")}
+	next := userMsg("u2", "second")
 	for name, stored := range map[string][]string{
 		"prompt not stored yet": interrupted,
 		"prompt already stored": append(slices.Clone(interrupted), next),

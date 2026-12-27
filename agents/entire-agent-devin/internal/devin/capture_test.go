@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,10 +51,16 @@ func git(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
+var promptIDs = map[string]string{}
+
 // hook fires a hook for a session and returns the transcript path it reports.
 func (c *capture) hook(name, sessionID, prompt string) string {
 	c.t.Helper()
-	payload, err := json.Marshal(map[string]string{"session_id": sessionID, "prompt": prompt})
+	// All hooks of a turn share an ID, wherever they fire.
+	if name == HookNameUserPromptSubmit {
+		promptIDs[sessionID] = fmt.Sprintf("prompt-%d", rand.Int64())
+	}
+	payload, err := json.Marshal(map[string]string{"session_id": sessionID, "prompt_id": promptIDs[sessionID], "prompt": prompt})
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -77,12 +84,38 @@ func (c *capture) stop(sessionID string) (string, error) {
 	return string(data), err
 }
 
+// userMsg is a prompt typed just now.
 func userMsg(id, text string) string {
-	return fmt.Sprintf(`{"message_id":%q,"role":"user","content":%q,"metadata":{"is_user_input":true}}`, id, text)
+	return userMsgAt(id, text, time.Now())
+}
+
+func userMsgAt(id, text string, at time.Time) string {
+	return fmt.Sprintf(`{"message_id":%q,"role":"user","content":%q,"metadata":{"is_user_input":true,"created_at":%q}}`,
+		id, text, at.UTC().Format(time.RFC3339Nano))
+}
+
+// untypedMsg is a message in the user's name that the user did not type.
+func untypedMsg(id, text string) string {
+	return fmt.Sprintf(`{"message_id":%q,"role":"user","content":%q,"metadata":{"is_user_input":false}}`, id, text)
+}
+
+// fire runs a hook the way Devin does, with the ID that all hooks of a turn share.
+func (c *capture) fire(verb, promptID, prompt string) string {
+	c.t.Helper()
+	c.enter()
+	payload := fmt.Appendf(nil, `{"session_id":"s1","prompt_id":%q,"prompt":%q}`, promptID, prompt)
+	if _, err := New().ParseHook(verb, payload); err != nil {
+		c.t.Fatal(err)
+	}
+	ref, err := sessionRefForID("s1")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return ref
 }
 
 func assistantMsg(id, text string) string {
-	return fmt.Sprintf(`{"message_id":%q,"role":"assistant","content":%q,"metadata":{"generation_model":"m","metrics":{"input_tokens":1,"output_tokens":1}}}`, id, text)
+	return fmt.Sprintf(`{"message_id":%q,"role":"assistant","content":%q,"metadata":{"created_at":"2026-12-27T01:11:56Z","generation_model":"m","metrics":{"input_tokens":1,"output_tokens":1}}}`, id, text)
 }
 
 func toolMsgs(id, callID, output string) []string {
@@ -1056,4 +1089,301 @@ func TestCapture_StoredPromptDiffersFromTheHook(t *testing.T) {
 			wantText(t, visible(t, got), []string{"first", "reply-first", "second", "reply-second", "third", "reply-third"}, []string{"[Entire]"})
 		})
 	}
+}
+
+// Without proof that a message was written here it is left out, whoever's it is.
+func TestCapture_InterruptedHereThenWorkedElsewhere(t *testing.T) {
+	const long = time.Hour
+	for name, tc := range map[string]struct {
+		here, elsewhere []string // messages stored in A, then in B
+		want            []string
+	}{
+		"B starts with an untyped message": {
+			[]string{userMsg("u1", "ASK-A"), assistantMsg("a1", "REPLY-A")},
+			[]string{untypedMsg("x1", "UNTYPED-B"), assistantMsg("b1", "REPLY-B")},
+			[]string{"ASK-A", "REPLY-A"},
+		},
+		"the same, while a tool runs in A": {
+			append([]string{userMsg("u1", "ASK-A")}, toolMsgs("t", "call", "OUT-A")[:1]...),
+			[]string{untypedMsg("x1", "UNTYPED-B"), assistantMsg("b1", "REPLY-B")},
+			[]string{"ASK-A"},
+		},
+		"A's prompt never stored, the same words in B later": {
+			nil,
+			[]string{userMsgAt("u2", "ASK-A", time.Now().Add(long)), assistantMsg("b1", "REPLY-B")},
+			nil,
+		},
+		"the same, with no time on it": {
+			nil,
+			[]string{`{"message_id":"u2","role":"user","content":"ASK-A","metadata":{"is_user_input":true}}`, assistantMsg("b1", "REPLY-B")},
+			nil,
+		},
+		"A's prompt never stored, another one in B right away": {
+			nil,
+			[]string{userMsg("u2", "ASK-B"), assistantMsg("b1", "REPLY-B")},
+			nil,
+		},
+		"A's prompt never stored, B starts untyped": {
+			nil,
+			[]string{untypedMsg("x1", "UNTYPED-B"), assistantMsg("b1", "REPLY-B")},
+			nil,
+		},
+	} {
+		for _, next := range []string{"commit", "session end", "next prompt", "next turn"} {
+			t.Run(name+", "+next, func(t *testing.T) {
+				db := newStore(t, dataDir(t), "cli")
+				a, b := newRepo(t), newRepo(t)
+				a.fire(HookNameSessionStart, "", "")
+				ref := a.fire(HookNameUserPromptSubmit, "p1", "ASK-A")
+				putChain(t, db, "s1", tc.here...)
+				b.fire(HookNameSessionStart, "", "")
+				all := append(slices.Clone(tc.here), tc.elsewhere...)
+				putChain(t, db, "s1", all...)
+
+				a.enter()
+				switch next {
+				case "commit":
+				case "session end":
+					// Devin's last prompt was sent in B.
+					a.fire(HookNameSessionEnd, "p2", "")
+				default:
+					a.fire(HookNameUserPromptSubmit, "p3", "BACK-A")
+					if next == "next turn" {
+						putChain(t, db, "s1", append(all, userMsg("u3", "BACK-A"), assistantMsg("a3", "LAST-A"))...)
+						a.fire(HookNameStop, "p3", "")
+					}
+				}
+				if err := New().PrepareTranscript(ref); err != nil {
+					t.Fatal(err)
+				}
+				got := readString(t, ref)
+				wantText(t, got, append(tc.want, "[Entire]"), []string{"UNTYPED-B", "ASK-B", "REPLY-B"})
+				if next == "next turn" {
+					wantText(t, got, []string{"BACK-A", "LAST-A"}, nil)
+				}
+			})
+		}
+	}
+}
+
+// All hooks of a turn share an ID, so a turn that ends here with the ID it
+// started with was here throughout. Nothing of it is left out.
+func TestCapture_WholeTurnIsKept(t *testing.T) {
+	for name, ending := range map[string]string{"stop": HookNameStop, "session end": HookNameSessionEnd} {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			c.fire(HookNameSessionStart, "", "")
+			ref := c.fire(HookNameUserPromptSubmit, "p1", "ASK")
+			msgs := []string{
+				untypedMsg("x0", "CONTEXT"), userMsgAt("u1", "ASK in other words", time.Now().Add(-time.Hour)), assistantMsg("a1", "ONE"),
+				untypedMsg("x1", "REMINDER"), assistantMsg("a2", "TWO"),
+				userMsg("u2", "STEER"), assistantMsg("a3", "THREE"),
+				userMsg("u3", "STEER-AGAIN"), assistantMsg("a4", "FOUR"),
+			}
+			putChain(t, db, "s1", msgs[:3]...)
+			if err := New().PrepareTranscript(ref); err != nil { // a commit
+				t.Fatal(err)
+			}
+			putChain(t, db, "s1", msgs...)
+			c.fire(ending, "p1", "")
+			if err := New().PrepareTranscript(ref); err != nil {
+				t.Fatal(err)
+			}
+			wantText(t, visible(t, readString(t, ref)), []string{"ASK", "ONE", "TWO", "STEER", "THREE", "STEER-AGAIN", "FOUR"}, []string{"[Entire]"})
+		})
+	}
+}
+
+// If the prompt's hook could not read the store, what came before it was not
+// set apart, and the shared ID proves nothing about that.
+func TestCapture_StoreBusyWhenTheTurnStarts(t *testing.T) {
+	dir := dataDir(t)
+	db := newStore(t, dir, "cli")
+	a := newRepo(t)
+	a.fire(HookNameSessionStart, "", "")
+	msgs := []string{userMsg("u1", "ASK-B"), assistantMsg("b1", "REPLY-B")}
+	putChain(t, db, "s1", msgs...)
+	mustExec(t, db, `ALTER TABLE message_nodes RENAME TO away`)
+	ref := a.fire(HookNameUserPromptSubmit, "p1", "ASK-A")
+	mustExec(t, db, `ALTER TABLE away RENAME TO message_nodes`)
+	putChain(t, db, "s1", append(msgs, userMsg("u2", "ASK-A"), assistantMsg("a1", "REPLY-A"))...)
+	a.fire(HookNameStop, "p1", "")
+	wantText(t, readString(t, ref), []string{"ASK-A", "REPLY-A", "not captured"}, []string{"ASK-B", "REPLY-B"})
+}
+
+// Saving can fail when the turn ends. A later try knows as much as the first, but
+// nothing about what the session did in the meantime.
+func TestCapture_TurnThatCouldNotBeSavedAtItsEnd(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	a := newRepo(t)
+	a.fire(HookNameSessionStart, "", "")
+	a.fire(HookNameUserPromptSubmit, "p1", "in other words")
+	msgs := []string{userMsg("u1", "ASK-A"), assistantMsg("a1", "REPLY-A")}
+	putChain(t, db, "s1", msgs...)
+	mustExec(t, db, `ALTER TABLE message_nodes RENAME TO away`)
+	ref := a.fire(HookNameStop, "p1", "")
+	if err := New().PrepareTranscript(ref); err == nil {
+		t.Error("the failure was not reported")
+	}
+	mustExec(t, db, `ALTER TABLE away RENAME TO message_nodes`)
+	later := time.Now().Add(time.Hour)
+	putChain(t, db, "s1", append(msgs, userMsgAt("u2", "ASK-B", later),
+		strings.Replace(assistantMsg("b1", "REPLY-B"), "2026-12-27T01:11:56Z", later.UTC().Format(time.RFC3339), 1))...)
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, readString(t, ref), []string{"ASK-A", "REPLY-A"}, []string{"ASK-B", "REPLY-B"})
+}
+
+// A prompt interrupted before any reply is certain to be this repository's, and
+// is not mistaken for the next one.
+func TestCapture_PromptInterruptedBeforeAnyReply(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.fire(HookNameSessionStart, "", "")
+	c.fire(HookNameUserPromptSubmit, "p1", "FIRST")
+	msgs := []string{userMsg("u1", "FIRST")}
+	putChain(t, db, "s1", msgs...)
+	ref := c.fire(HookNameUserPromptSubmit, "p2", "SECOND")
+	putChain(t, db, "s1", append(msgs, userMsg("u2", "SECOND"), assistantMsg("a2", "REPLY"))...)
+	c.fire(HookNameStop, "p2", "")
+	wantText(t, readString(t, ref), []string{"FIRST", "SECOND", "REPLY"}, []string{"[Entire]"})
+}
+
+func TestCapture_CommitDuringATurnIgnoresSpacingInThePrompt(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.fire(HookNameSessionStart, "", "")
+	ref := c.fire(HookNameUserPromptSubmit, "p1", "fix  the bug")
+	putChain(t, db, "s1", userMsg("u1", "fix the bug\n"), assistantMsg("a1", "REPLY"))
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, readString(t, ref), []string{"fix the bug", "REPLY"}, []string{"[Entire]"})
+}
+
+func TestCapture_MessagesKeptByCompactionAreSavedOnce(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.fire(HookNameSessionStart, "", "")
+	c.fire(HookNameUserPromptSubmit, "p1", "ask")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "KEPT"))
+	addChain(t, db, "s1", true, summaryMsg, assistantMsg("a1", "KEPT"), assistantMsg("a2", "AFTER"))
+	ref := c.fire(HookNameStop, "p1", "")
+	got := readString(t, ref)
+	for _, text := range []string{"KEPT", "AFTER"} {
+		if n := strings.Count(got, `"`+text+`"`); n != 1 {
+			t.Errorf("%s is saved %d times", text, n)
+		}
+	}
+}
+
+func TestConversation_SummaryLinksInACircle(t *testing.T) {
+	node := messageNode{NodeID: 1, ChatMessage: summaryMsg}
+	done := make(chan int, 1)
+	go func() {
+		messages, _ := conversation([]messageNode{node}, sql.NullInt64{Int64: 1, Valid: true}, map[string]int64{"sum": 1})
+		done <- len(messages)
+	}()
+	select {
+	case n := <-done:
+		if n != 1 {
+			t.Errorf("%d messages, want 1", n)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("does not end")
+	}
+}
+
+// The transcript may only be removed when Entire has all of it.
+func TestSavedByEntire(t *testing.T) {
+	c := newRepo(t)
+	ref := c.fire(HookNameSessionStart, "", "")
+	const transcript = "0123456789"
+	if err := os.WriteFile(ref, []byte(transcript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(c.repo, ".git", "entire-sessions", "s1.json")
+	if err := os.MkdirAll(filepath.Dir(state), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for size, want := range map[int]bool{len(transcript): true, len(transcript) - 1: false} {
+		if err := os.WriteFile(state, fmt.Appendf(nil, `{"checkpoint_transcript_size":%d}`, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := savedByEntire(ref, info); got != want {
+			t.Errorf("checkpoint of %d bytes: saved = %t, want %t", size, got, want)
+		}
+	}
+	c.saveStoredCopy("s1", transcript)
+	stored := filepath.Join(c.repo, ".entire", "metadata", "s1", "full.jsonl")
+	for age, want := range map[time.Duration]bool{time.Minute: true, -time.Minute: false} {
+		at := info.ModTime().Add(age)
+		if err := os.Chtimes(stored, at, at); err != nil {
+			t.Fatal(err)
+		}
+		if got := savedByEntire(ref, info); got != want {
+			t.Errorf("copy made %v after the transcript: saved = %t, want %t", age, got, want)
+		}
+	}
+}
+
+func TestCapture_RefusesToWriteThroughLinks(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	ref := c.fire(HookNameSessionStart, "", "")
+	putChain(t, db, "s1", userMsg("u1", "ASK"), assistantMsg("a1", "REPLY"))
+	outside := t.TempDir()
+	if err := os.RemoveAll(filepath.Dir(ref)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Dir(ref)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	c.enter()
+	for _, verb := range []string{HookNameUserPromptSubmit, HookNameStop} {
+		_, _ = New().ParseHook(verb, []byte(`{"session_id":"s1","prompt_id":"p1","prompt":"ASK"}`))
+	}
+	if err := New().PrepareTranscript(ref); err == nil {
+		t.Error("the link was not reported")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("written through the link: %v", entries)
+	}
+}
+
+// A prompt sent elsewhere may be the last message when a turn starts here.
+func TestCapture_UnansweredPromptFromElsewhere(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.fire(HookNameSessionStart, "", "")
+	msgs := []string{userMsg("u1", "ASK-B")}
+	putChain(t, db, "s1", msgs...)
+	c.fire(HookNameUserPromptSubmit, "p2", "ASK-A")
+	putChain(t, db, "s1", append(msgs, userMsg("u2", "ASK-A"), assistantMsg("a2", "REPLY-A"))...)
+	ref := c.fire(HookNameStop, "p2", "")
+	wantText(t, readString(t, ref), []string{"ASK-A", "REPLY-A", "[Entire] 1 earlier message"}, []string{"ASK-B"})
+}
+
+// If the store could not be read when the turn started, the same words may have
+// been sent elsewhere just before.
+func TestCapture_CommitAfterTheStoreWasBusyAtTheStart(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	putChain(t, db, "s1", userMsg("u0", "older"), assistantMsg("a0", "answer"))
+	c.fire(HookNameSessionStart, "", "")
+	mustExec(t, db, `ALTER TABLE message_nodes RENAME TO away`)
+	ref := c.fire(HookNameUserPromptSubmit, "p1", "go on")
+	mustExec(t, db, `ALTER TABLE away RENAME TO message_nodes`)
+	putChain(t, db, "s1", userMsg("u0", "older"), assistantMsg("a0", "answer"), userMsg("u1", "go on"), assistantMsg("b1", "REPLY-B"),
+		userMsg("u2", "go on"), assistantMsg("a1", "REPLY-A"))
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, readString(t, ref), []string{"[Entire]"}, []string{"REPLY-B"})
 }
