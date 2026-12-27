@@ -97,7 +97,7 @@ var breakages = []breakage{
 		old: "func (a *Agent) PrepareTranscript(sessionRef string) error {", new: "func (a *Agent) PrepareTranscript(sessionRef string) error {\n\tif true {\n\t\treturn nil\n\t}",
 		test: "CommitAfterInterruptedTurn"},
 	{name: "messages of the running turn are withheld", file: syncGo,
-		old: "return t.own(fresh), len(fresh)", new: "return 0, len(fresh)",
+		old: "n := 0\n\tfor i, r := range fresh {", new: "n := 0\n\tfor i, r := range fresh[:0] {",
 		test: "CommitAfterInterruptedTurn"},
 	{name: "a store that can't be read is not mentioned", file: transcriptGo,
 		old: "return errors.Join(err, noteMissingTurn(sessionRef, t.Started, err))", new: "return err",
