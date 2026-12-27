@@ -23,7 +23,7 @@ below reaches the checkpoint intact. Where the simulated data comes from:
 | Session store tables and message fields | [`AGENT.md`](../../agents/entire-agent-devin/AGENT.md) and its captured test data, Devin CLI 3000.18.13 on macOS, 2026-12-26 |
 | `SessionStart`, `UserPromptSubmit`, `Stop`, `SessionEnd` payloads | The same `AGENT.md` |
 | `PreToolUse`, `PostToolUse`, `PostCompaction` payloads | Docs only: [lifecycle hooks](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks) |
-| Compaction leaves the old rows off the main chain | Inferred from `AGENT.md`, which saw this on resume. Live compaction has not been recorded |
+| Compaction starts a new chain whose summary row has `summarized_from` | The field is in Devin CLI 3000.18.13's own SQL for copying a session. That it sits on the summary is inferred. No compacted session has been recorded, so both cases are tested |
 | The stored prompt equals the prompt hooks receive | Not known, so both cases are tested |
 | Claude Code hooks also run | The same `AGENT.md` |
 | Cloud: no `SessionEnd` | Docs only: [hooks overview](https://docs.devin.ai/cli/extensibility/hooks/overview) |

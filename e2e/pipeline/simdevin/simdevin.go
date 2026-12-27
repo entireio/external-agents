@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -41,10 +42,18 @@ type Session struct {
 	// Stored turns a prompt as typed, which hooks receive, into the text kept in
 	// the store. Nil means they are the same.
 	Stored func(prompt string) string
+	// Unlinked leaves out the link from a compaction summary to the messages it
+	// was made from.
+	Unlinked bool
+	// ClaudeFirst runs Claude Code's hooks before Devin's own.
+	ClaudeFirst bool
 
 	messages []map[string]any
 	turn     int
 	nextID   int
+	lastNode int64
+	// summaryOf is set until the summary just made is stored.
+	summaryOf any
 }
 
 // HookRun is one executed hook command.
@@ -142,6 +151,9 @@ func (s *Session) End() error {
 // Compact replaces the conversation so far with a summary, as a new chain.
 func (s *Session) Compact(summary string) error {
 	s.messages = s.messages[:1]
+	if !s.Unlinked {
+		s.summaryOf = fmt.Sprintf(`{"summarized_from":%d}`, s.lastNode)
+	}
 	s.add("user", summary, map[string]any{"is_user_input": false})
 	if err := s.save(); err != nil {
 		return err
@@ -257,11 +269,16 @@ func (s *Session) save() error {
 		if i > 0 {
 			parent = base + int64(i) - 1
 		}
-		if _, err := tx.Exec(`INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, ?)`,
-			s.ID, base+int64(i), parent, string(raw), time.Now().Unix()); err != nil {
+		var metadata any
+		if i == 1 { // the summary follows the system message
+			metadata, s.summaryOf = s.summaryOf, nil
+		}
+		if _, err := tx.Exec(`INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at, metadata) VALUES (?, ?, ?, ?, ?, ?)`,
+			s.ID, base+int64(i), parent, string(raw), time.Now().Unix(), metadata); err != nil {
 			return err
 		}
 	}
+	s.lastNode = base + int64(len(s.messages)) - 1
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO sessions VALUES (?, ?)`, s.ID, base+int64(len(s.messages))-1); err != nil {
 		return err
 	}
@@ -312,10 +329,15 @@ func (s *Session) runHooks(event string, stdin []byte) error {
 	if err := readJSON(filepath.Join(s.Repo, ".claude", "settings.json"), &claude); err != nil {
 		return err
 	}
-	for _, src := range []struct {
+	type source struct {
 		name  string
 		hooks map[string][]matcher
-	}{{"devin", own}, {"claude", claude.Hooks}} {
+	}
+	sources := []source{{"devin", own}, {"claude", claude.Hooks}}
+	if s.ClaudeFirst {
+		slices.Reverse(sources)
+	}
+	for _, src := range sources {
 		for _, m := range src.hooks[event] {
 			for _, h := range m.Hooks {
 				cmd := exec.Command("sh", "-c", h.Command)

@@ -73,6 +73,7 @@ func TestPipeline_ResumeKeepsLinesAndScope(t *testing.T) {
 	c := w.commit("after").session(t, id)
 	wantIn(t, "after", c.scoped(t), "AFTER-RESUME", "RESUMED-REPLY")
 	wantNotIn(t, "after", c.scoped(t), "BEFORE-RESUME")
+	wantNotIn(t, "after", c.Compact, "[Entire]")
 	if n := strings.Count(c.Compact, "BEFORE-RESUME"); n == 0 {
 		t.Error("the resumed session lost its earlier turn")
 	}
@@ -113,29 +114,71 @@ func TestPipeline_CompactionKeepsEarlierMessages(t *testing.T) {
 	wantNotIn(t, "prompt.txt", c.Prompts, "SUMMARY-TEXT")
 }
 
-// A long turn can be compacted before it ends. Nothing has read its first part
-// from the store by then.
+// A long turn can be compacted before it ends, even more than once. Nothing has
+// read its first part from the store by then.
 func TestPipeline_CompactionInsideATurn(t *testing.T) {
 	t.Parallel()
 	for _, interrupted := range []bool{false, true} {
-		t.Run(fmt.Sprintf("interrupted=%t", interrupted), func(t *testing.T) {
-			t.Parallel()
-			w := newWorld(t)
-			s := w.session(id)
-			must(t, s.Start("startup"), s.Prompt("LONG-PROMPT"), s.Write("a.txt", "a\n"), s.Reply("BEFORE-COMPACTION"),
-				s.Compact("SUMMARY"), s.Reply("AFTER-COMPACTION"))
-			if interrupted {
-				turn(t, s, "NEXT-PROMPT", "b.txt", "NEXT-REPLY")
-			} else {
-				must(t, s.Stop())
-			}
-			c := w.commit("long turn").session(t, id)
-			wantIn(t, "compact", c.Compact, "AFTER-COMPACTION")
-			if !strings.Contains(c.Compact, "BEFORE-COMPACTION") && !strings.Contains(c.Compact, "[Entire]") {
-				t.Errorf("the part before compaction is missing and nothing says so:\n%s", clip(c.Compact))
-			}
-		})
+		for _, linked := range []bool{false, true} {
+			t.Run(fmt.Sprintf("interrupted=%t,linked=%t", interrupted, linked), func(t *testing.T) {
+				t.Parallel()
+				w := newWorld(t)
+				s := w.session(id)
+				s.Unlinked = !linked
+				must(t, s.Start("startup"))
+				turn(t, s, "EARLIER-PROMPT", "z.txt", "EARLIER-REPLY")
+				w.commit("earlier")
+				must(t, s.Prompt("LONG-PROMPT"), s.Write("a.txt", "a\n"), s.Reply("PART-ONE"),
+					s.Compact("SUMMARY-ONE"), s.Reply("PART-TWO"), s.Compact("SUMMARY-TWO"), s.Reply("PART-THREE"))
+				if interrupted {
+					turn(t, s, "NEXT-PROMPT", "b.txt", "NEXT-REPLY")
+				} else {
+					must(t, s.Stop())
+				}
+				got := w.commit("long turn").session(t, id).scoped(t)
+				wantNotIn(t, "scoped", got, "EARLIER-REPLY", "SUMMARY-")
+				if linked {
+					wantIn(t, "scoped", got, "LONG-PROMPT", "PART-ONE", "PART-TWO", "PART-THREE")
+					wantNotIn(t, "scoped", got, "not captured", "incomplete")
+				} else if !strings.Contains(got, "PART-ONE") && !strings.Contains(got, "incomplete") && !strings.Contains(got, "not captured") {
+					t.Errorf("the start of the turn is missing and nothing says so:\n%s", clip(got))
+				}
+				if interrupted {
+					wantIn(t, "scoped", got, "NEXT-PROMPT", "NEXT-REPLY")
+				}
+			})
+		}
 	}
+}
+
+// The transcript is removed when a session ends. By then Devin's store may no
+// longer link to the messages from before a compaction.
+func TestPipeline_ResumeAfterCompaction(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	s.Unlinked = true
+	must(t, s.Start("startup"))
+	turn(t, s, "FIRST-PROMPT", "a.txt", "FIRST-REPLY")
+	w.commit("before")
+	must(t, s.Compact("SUMMARY-TEXT"))
+	turn(t, s, "SECOND-PROMPT", "b.txt", "SECOND-REPLY")
+	must(t, s.End(), s.Start("resume"))
+	turn(t, s, "THIRD-PROMPT", "c.txt", "THIRD-REPLY")
+	c := w.commit("after").session(t, id)
+	wantIn(t, "compact", c.Compact, "FIRST-REPLY", "SECOND-REPLY", "THIRD-REPLY")
+	wantIn(t, "scoped", c.scoped(t), "SECOND-REPLY", "THIRD-REPLY")
+	wantNotIn(t, "scoped", c.scoped(t), "FIRST-REPLY")
+}
+
+func TestPipeline_CommitAfterAnInterruptedSession(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "FIRST-PROMPT", "a.txt", "FIRST-REPLY")
+	must(t, s.Prompt("CUT-PROMPT"), s.Write("b.txt", "b\n"), s.Reply("CUT-REPLY"), s.End())
+	wantIn(t, "compact", w.commit("after the session").session(t, id).Compact, "FIRST-REPLY", "CUT-PROMPT", "CUT-REPLY")
 }
 
 // Whether Devin stores a prompt exactly as hooks receive it is not known.
@@ -268,28 +311,39 @@ func TestPipeline_LostHooksLoseNoTurn(t *testing.T) {
 
 func TestPipeline_ClaudeHooksAlsoInstalled(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
-	w.entire("agent", "add", "claude-code")
-	s := w.session(id)
-	must(t, s.Start("startup"))
-	turn(t, s, "ONCE-PROMPT", "a.txt", "ok")
-	claude := false
-	for _, h := range s.HookLog {
-		claude = claude || h.Source == "claude"
-	}
-	if !claude {
-		t.Fatal("no Claude Code hook ran, so this test proves nothing")
-	}
-	cp := w.commit("once")
-	if len(cp.Sessions) != 1 {
-		t.Errorf("one conversation became %d sessions", len(cp.Sessions))
-	}
-	c := cp.session(t, id)
-	if c.Meta.Agent != "Devin" {
-		t.Errorf("agent = %q, want Devin", c.Meta.Agent)
-	}
-	if n := strings.Count(c.Prompts, "ONCE-PROMPT"); n != 1 {
-		t.Errorf("prompt.txt holds the prompt %d times, want 1:\n%s", n, c.Prompts)
+	// Devin doesn't document which hooks it runs first.
+	for _, claudeFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("claudeFirst=%t", claudeFirst), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.entire("agent", "add", "claude-code")
+			s := w.session(id)
+			s.ClaudeFirst = claudeFirst
+			must(t, s.Start("startup"))
+			turn(t, s, "ONCE-PROMPT", "a.txt", "ONCE-REPLY")
+			turn(t, s, "NEXT-PROMPT", "b.txt", "NEXT-REPLY")
+			claude := false
+			for _, h := range s.HookLog {
+				claude = claude || h.Source == "claude"
+			}
+			if !claude {
+				t.Fatal("no Claude Code hook ran, so this test proves nothing")
+			}
+			cp := w.commit("once")
+			if len(cp.Sessions) != 1 {
+				t.Errorf("one conversation became %d sessions", len(cp.Sessions))
+			}
+			c := cp.session(t, id)
+			if c.Meta.Agent != "Devin" {
+				t.Errorf("agent = %q, want Devin", c.Meta.Agent)
+			}
+			wantIn(t, "scoped", c.scoped(t), "ONCE-PROMPT", "ONCE-REPLY", "NEXT-PROMPT", "NEXT-REPLY")
+			for _, prompt := range []string{"ONCE-PROMPT", "NEXT-PROMPT"} {
+				if n := strings.Count(c.Prompts, prompt); n != 1 {
+					t.Errorf("prompt.txt holds %s %d times, want 1:\n%s", prompt, n, c.Prompts)
+				}
+			}
+		})
 	}
 }
 
