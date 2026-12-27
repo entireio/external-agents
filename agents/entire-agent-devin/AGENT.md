@@ -106,8 +106,9 @@ existing transcript is kept as is (it was restored from another machine).
 
 - **Double firing with Claude Code.** Devin also runs hooks from
   `.claude/settings.json` and `~/.claude/settings.json`. With this agent enabled
-  Entire still attributes the session to Devin. Each prompt is recorded twice in
-  the checkpoint's `prompt.txt` and turn count, because both hooks start a turn. Where only the Claude Code hooks
+  Entire still attributes the session to Devin. Each prompt is stored twice in
+  the checkpoint's `prompt.txt`, because both hooks record it; the transcript and
+  the web app show it once. Where only the Claude Code hooks
   are present, Entire tracks Devin sessions as Claude Code, without a transcript.
 - **Resuming on another machine.** Devin resumes from its own store, so restoring
   a checkpoint restores the transcript but not Devin's memory.
