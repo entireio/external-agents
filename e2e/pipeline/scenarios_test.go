@@ -732,3 +732,34 @@ func TestPipeline_CloudSameCommandAgain(t *testing.T) {
 		t.Errorf("the checkpoint holds the output %d times, want 2", n)
 	}
 }
+
+// Other sessions clean up after abandoned ones when they start. A turn that is
+// still running is not abandoned.
+func TestPipeline_CloudSecondSessionDuringATurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.cloud()
+	other := w.cloud()
+	other.ID = "blue-heron"
+	must(t, s.Start("startup"), s.Prompt("LONG-PROMPT"), s.Write("a.txt", "a\n"), s.Exec("echo EARLY-$((40+2))"))
+	must(t, other.Start("startup"))
+	turn(t, other, "OTHER-PROMPT", "b.txt", "OTHER-REPLY")
+	must(t, s.Reply("LONG-REPLY"), s.Stop())
+	c := w.commit("both")
+	wantIn(t, "long", c.session(t, id).Compact, "LONG-PROMPT", "EARLY-42", "LONG-REPLY")
+	wantNotIn(t, "long", c.session(t, id).Compact, "OTHER-")
+	wantIn(t, "other", c.session(t, "blue-heron").Compact, "OTHER-PROMPT", "OTHER-REPLY")
+	wantNotIn(t, "other", c.session(t, "blue-heron").Compact, "LONG-")
+}
+
+// A cloud session often sleeps, or ends, before anyone commits its first turn.
+func TestPipeline_CloudCommitAfterResume(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.cloud()
+	must(t, s.Start("startup"))
+	turn(t, s, "FIRST-PROMPT", "a.txt", "FIRST-REPLY")
+	must(t, s.End(), s.Start("resume"))
+	turn(t, s, "SECOND-PROMPT", "b.txt", "SECOND-REPLY")
+	wantIn(t, "compact", w.commit("both").session(t, id).Compact, "FIRST-PROMPT", "FIRST-REPLY", "SECOND-PROMPT", "SECOND-REPLY")
+}
