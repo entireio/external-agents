@@ -1,0 +1,60 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01MATHGEJFZE52VN7NS952XTC2",
+  "strategy": "manual-commit",
+  "branch": "devin-live-transcript",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "agents/entire-agent-devin/AGENT.md",
+    "agents/entire-agent-devin/README.md",
+    "agents/entire-agent-devin/go.mod",
+    "agents/entire-agent-devin/go.sum",
+    "agents/entire-agent-devin/internal/devin/agent.go",
+    "agents/entire-agent-devin/internal/devin/compact.go",
+    "agents/entire-agent-devin/internal/devin/compact_test.go",
+    "agents/entire-agent-devin/internal/devin/hooks.go",
+    "agents/entire-agent-devin/internal/devin/hooks_test.go",
+    "agents/entire-agent-devin/internal/devin/paths.go",
+    "agents/entire-agent-devin/internal/devin/paths_test.go",
+    "agents/entire-agent-devin/internal/devin/sqlite.go",
+    "agents/entire-agent-devin/internal/devin/sqlite_test.go",
+    "agents/entire-agent-devin/internal/devin/testdata/first-turn.json",
+    "agents/entire-agent-devin/internal/devin/testdata/resumed.json",
+    "agents/entire-agent-devin/internal/devin/transcript.go",
+    "agents/entire-agent-devin/internal/devin/transcript_test.go",
+    "agents/entire-agent-devin/internal/devin/types.go",
+    "agents/entire-agent-devin/scripts/verify-devin.sh",
+    "e2e/README.md",
+    "e2e/agents/devin.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 80,
+    "cache_creation_tokens": 320041,
+    "cache_read_tokens": 8568558,
+    "output_tokens": 64516,
+    "api_call_count": 38
+  },
+  "redaction": {
+    "replacements": 4,
+    "layers": {
+      "betterleaks": 2,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 2,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
