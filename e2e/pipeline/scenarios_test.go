@@ -1,0 +1,464 @@
+//go:build e2e
+
+package pipeline
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/entireio/external-agents/e2e/pipeline/simdevin"
+)
+
+const id = "amber-kite"
+
+// turn runs one whole turn that writes path.
+func turn(t *testing.T, s *simdevin.Session, prompt, path, reply string) {
+	t.Helper()
+	must(t, s.Prompt(prompt), s.Write(path, prompt+"\n"), s.Reply(reply), s.Stop())
+}
+
+func TestPipeline_SecondCheckpointHoldsOnlyItsOwnTurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "FIRST-PROMPT", "a.txt", "FIRST-REPLY")
+	first := w.commit("first").session(t, id)
+	turn(t, s, "SECOND-PROMPT", "b.txt", "SECOND-REPLY")
+	second := w.commit("second").session(t, id)
+
+	wantIn(t, "first", first.scoped(t), "FIRST-PROMPT", "FIRST-REPLY")
+	wantIn(t, "second", second.scoped(t), "SECOND-PROMPT", "SECOND-REPLY")
+	wantNotIn(t, "second", second.scoped(t), "FIRST-PROMPT", "FIRST-REPLY")
+	wantNotIn(t, "second prompt.txt", second.Prompts, "FIRST-PROMPT")
+	if got := second.Meta.TokenUsage; got.Calls != 2 || got.Input != 200 || got.Output != 20 || got.CacheRead != 2000 {
+		t.Errorf("second checkpoint must count only its own 2 model calls, got %+v", got)
+	}
+	if got := strings.Join(second.Meta.FilesTouched, ","); got != "b.txt" {
+		t.Errorf("second files_touched = %q, want b.txt", got)
+	}
+	if second.Meta.Model != "sim-model" {
+		t.Errorf("model = %q", second.Meta.Model)
+	}
+}
+
+func TestPipeline_CommitsMidTurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"), s.Prompt("MID-PROMPT"), s.Write("a.txt", "a\n"),
+		s.Exec("git add -A && git commit -qm one"), s.Write("b.txt", "b\n"),
+		s.Exec("git add -A && git commit -qm two"), s.Reply("AFTER-COMMITS"), s.Stop())
+	one, two := w.checkpointOf("HEAD~1"), w.checkpointOf("HEAD")
+	if one.ID == two.ID {
+		t.Fatalf("two commits share checkpoint %s", one.ID)
+	}
+	wantIn(t, "one", one.session(t, id).Compact, "MID-PROMPT", "a.txt")
+	wantIn(t, "two", two.session(t, id).Compact, "MID-PROMPT", "b.txt", "AFTER-COMMITS")
+}
+
+func TestPipeline_ResumeKeepsLinesAndScope(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "BEFORE-RESUME", "a.txt", "ok")
+	must(t, s.End())
+	w.commit("before")
+	must(t, s.Start("resume"))
+	turn(t, s, "AFTER-RESUME", "b.txt", "RESUMED-REPLY")
+	c := w.commit("after").session(t, id)
+	wantIn(t, "after", c.scoped(t), "AFTER-RESUME", "RESUMED-REPLY")
+	wantNotIn(t, "after", c.scoped(t), "BEFORE-RESUME")
+	if n := strings.Count(c.Compact, "BEFORE-RESUME"); n == 0 {
+		t.Error("the resumed session lost its earlier turn")
+	}
+}
+
+func TestPipeline_InterruptedTurnIsNotLost(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	// No Stop: Devin does not fire it for an interrupted turn.
+	must(t, s.Start("startup"), s.Prompt("INTERRUPTED-PROMPT"), s.Write("a.txt", "a\n"))
+	turn(t, s, "NEXT-PROMPT", "b.txt", "ok")
+	c := w.commit("both").session(t, id)
+	wantIn(t, "checkpoint", c.Compact, "INTERRUPTED-PROMPT", "NEXT-PROMPT", "a.txt", "b.txt")
+}
+
+func TestPipeline_CommitAfterInterruptedTurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"), s.Prompt("INTERRUPTED-PROMPT"), s.Write("a.txt", "INTERRUPTED-WORK\n"))
+	c := w.commit("without a stop").session(t, id)
+	wantIn(t, "checkpoint", c.Compact, "INTERRUPTED-PROMPT", "a.txt")
+}
+
+func TestPipeline_CompactionKeepsEarlierMessages(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "BEFORE-COMPACTION", "a.txt", "ok")
+	w.commit("before")
+	must(t, s.Prompt("DURING-COMPACTION"), s.Compact("SUMMARY-TEXT"), s.Write("b.txt", "b\n"), s.Reply("AFTER-COMPACTION"), s.Stop())
+	c := w.commit("after").session(t, id)
+	wantIn(t, "whole transcript", c.Compact, "BEFORE-COMPACTION", "AFTER-COMPACTION")
+	wantIn(t, "scoped", c.scoped(t), "AFTER-COMPACTION")
+	wantNotIn(t, "scoped", c.scoped(t), "BEFORE-COMPACTION")
+	wantNotIn(t, "prompt.txt", c.Prompts, "SUMMARY-TEXT")
+}
+
+func TestPipeline_TwoSessionsKeepTheirOwnContent(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	a, b := w.session("amber-kite"), w.session("blue-heron")
+	b.Store = "cli-next" // Devin Desktop's store
+	must(t, a.Start("startup"), b.Start("startup"), a.Prompt("ALPHA-PROMPT"), b.Prompt("BRAVO-PROMPT"),
+		a.Write("a.txt", "a\n"), b.Write("b.txt", "b\n"), a.Stop(), b.Stop())
+	cp := w.commit("both")
+	ca, cb := cp.session(t, "amber-kite"), cp.session(t, "blue-heron")
+	wantIn(t, "a", ca.Compact, "ALPHA-PROMPT")
+	wantNotIn(t, "a", ca.Compact, "BRAVO-PROMPT")
+	wantIn(t, "b", cb.Compact, "BRAVO-PROMPT")
+	wantNotIn(t, "b", cb.Compact, "ALPHA-PROMPT")
+}
+
+func TestPipeline_UnicodeSurvives(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	text := "修复登录 🚀 naïve <b>&amp;</b> \u2028 end"
+	must(t, s.Start("startup"), s.Prompt(text), s.Write("a.txt", "a\n"), s.Reply("好的 ✅"), s.Stop())
+	c := w.commit("unicode").session(t, id)
+	wantIn(t, "prompt.txt", c.Prompts, "修复登录 🚀 naïve <b>&amp;</b>")
+	wantIn(t, "compact", c.Compact, "修复登录 🚀 naïve", "好的 ✅")
+}
+
+func TestPipeline_LargeAndBinaryOutput(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"), s.Prompt("BIG-PROMPT"), s.Write("a.txt", "a\n"),
+		s.ToolOutput("exec", strings.Repeat("filler line of output\n", 200_000)+"BIG-OUTPUT-END"),
+		s.ToolOutput("exec", "BINARY-START\x00\x01\xff\xfeBINARY-END"),
+		s.Reply("BIG-REPLY"), s.Stop())
+	c := w.commit("big").session(t, id)
+	for _, want := range []string{"BIG-PROMPT", "BIG-OUTPUT-END", "BINARY-START", "BINARY-END", "BIG-REPLY"} {
+		if !strings.Contains(c.Compact, want) {
+			t.Errorf("transcript.jsonl (%d bytes) lost %s", len(c.Compact), want)
+		}
+	}
+}
+
+func TestPipeline_SecretsAreRedacted(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	// Made-up values in real formats, split so that secret scanners skip this file.
+	token := "ghp_" + "x7Kq2LmN9pRsT4vWyZ1aB3cD5eF6gH8jK0Lm"
+	awsKey := "AKIA" + "Q3EGR7TVN5WXKM2J"
+	must(t, s.Start("startup"), s.Prompt("SECRET-PROMPT use "+token), s.Write("a.txt", "a\n"),
+		s.ToolOutput("exec", "AWS_ACCESS_KEY_ID="+awsKey+"\nGITHUB_TOKEN="+token), s.Reply("KEPT-REPLY "+token), s.Stop())
+	cp := w.commit("secret")
+	c := cp.session(t, id)
+	wantIn(t, "compact", c.Compact, "SECRET-PROMPT", "KEPT-REPLY")
+	for name, got := range map[string]string{"full": c.Full, "compact": c.Compact, "prompt.txt": c.Prompts, "metadata": c.RawMeta} {
+		wantNotIn(t, name, got, token, awsKey)
+	}
+	if objects, err := w.try(w.repo, "sh", "-c", "git cat-file --batch-all-objects --batch | grep -acF '"+token+"'"); err == nil {
+		t.Errorf("the token is in %s git objects", strings.TrimSpace(objects))
+	}
+}
+
+func TestPipeline_ClaudeHooksAlsoInstalled(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.entire("agent", "add", "claude-code")
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "ONCE-PROMPT", "a.txt", "ok")
+	claude := false
+	for _, h := range s.HookLog {
+		claude = claude || h.Source == "claude"
+	}
+	if !claude {
+		t.Fatal("no Claude Code hook ran, so this test proves nothing")
+	}
+	cp := w.commit("once")
+	if len(cp.Sessions) != 1 {
+		t.Errorf("one conversation became %d sessions", len(cp.Sessions))
+	}
+	c := cp.session(t, id)
+	if c.Meta.Agent != "Devin" {
+		t.Errorf("agent = %q, want Devin", c.Meta.Agent)
+	}
+	if n := strings.Count(c.Prompts, "ONCE-PROMPT"); n != 1 {
+		t.Errorf("prompt.txt holds the prompt %d times, want 1:\n%s", n, c.Prompts)
+	}
+}
+
+func TestPipeline_UnreadableStoreIsNotShownAsCaptured(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "FIRST-PROMPT", "a.txt", "FIRST-REPLY")
+	w.commit("first")
+	must(t, s.Prompt("SECOND-PROMPT"), s.Write("b.txt", "b\n"))
+	must(t, os.WriteFile(s.StorePath(), []byte("not a database, damaged on purpose"), 0o600))
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(s.StorePath() + suffix)
+	}
+	must(t, s.Stop())
+	w.git("add", "-A")
+	w.git("commit", "-q", "-m", "second")
+	if w.trailer("HEAD") == "" {
+		return // honestly unlinked
+	}
+	out := strings.ToLower(w.entire("checkpoint", "explain", w.trailer("HEAD")))
+	for _, honest := range []string{"unavailable", "not captured", "incomplete"} {
+		if strings.Contains(out, honest) {
+			return
+		}
+	}
+	t.Errorf("the second turn was never read, but nothing says so:\n%s", clip(out))
+}
+
+func TestPipeline_WithoutALocalStore(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	s.DataHome = "" // cloud, as the plan expects it
+	must(t, s.Start("startup"), s.Prompt("CLOUD-PROMPT"), s.Write("a.txt", "a\n"), s.Exec("echo CLOUD-OUTPUT"), s.Reply("CLOUD-REPLY"), s.Stop())
+	c := w.commit("cloud").session(t, id)
+	wantIn(t, "compact", c.Compact, "CLOUD-PROMPT", "CLOUD-OUTPUT", "CLOUD-REPLY")
+}
+
+func TestPipeline_GitHistoryEdits(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(w *world){
+		"amend": func(w *world) { w.git("commit", "-q", "--amend", "--no-edit", "--date=2001-01-01T00:00:00Z") },
+		"rebase": func(w *world) {
+			w.git("checkout", "-q", "-b", "other", "HEAD~1")
+			w.git("commit", "-q", "--allow-empty", "-m", "other")
+			w.git("rebase", "-q", "other", "main")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			s := w.session(id)
+			must(t, s.Start("startup"))
+			turn(t, s, "HISTORY-PROMPT", "a.txt", "ok")
+			before, sha := w.commit("one"), w.git("rev-parse", "HEAD")
+			edit(w)
+			if w.git("rev-parse", "HEAD") == sha {
+				t.Fatal("history did not change, so this test proves nothing")
+			}
+			after := w.checkpointOf("HEAD")
+			if after.ID != before.ID {
+				t.Errorf("checkpoint changed from %s to %s", before.ID, after.ID)
+			}
+			wantIn(t, "checkpoint", after.session(t, id).Compact, "HISTORY-PROMPT")
+		})
+	}
+}
+
+func TestPipeline_WorktreeAndDetachedHead(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"worktree": {"-b", "side"},
+		"detached": {"--detach"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.git("add", "-A")
+			w.git("commit", "-q", "-m", "enable entire")
+			local, err := os.ReadFile(filepath.Join(w.repo, ".entire", "settings.local.json"))
+			must(t, err)
+			tree := filepath.Join(w.root, "side tree")
+			w.git(append(append([]string{"worktree", "add", "-q"}, args...), tree)...)
+			// The setting is untracked, so a new worktree starts without it.
+			must(t, os.WriteFile(filepath.Join(tree, ".entire", "settings.local.json"), local, 0o600))
+			w.repo = tree
+			s := w.session(id)
+			must(t, s.Start("startup"))
+			turn(t, s, "TREE-PROMPT", "a.txt", "ok")
+			wantIn(t, "checkpoint", w.commit("in tree").session(t, id).Compact, "TREE-PROMPT")
+		})
+	}
+}
+
+func TestPipeline_PushCarriesTheCheckpoint(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	remote := filepath.Join(w.root, "remote.git")
+	w.git("init", "-q", "--bare", remote)
+	w.git("remote", "add", "origin", remote)
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "PUSHED-PROMPT", "a.txt", "ok")
+	cp := w.commit("push me")
+	out := w.git("push", "-u", "origin", "main")
+	got, err := w.try(remote, "git", "show", cp.Ref+":0/transcript.jsonl")
+	if err != nil {
+		t.Fatalf("the remote has no %s: %v\npush said:\n%s", cp.Ref, err, out)
+	}
+	wantIn(t, "remote", got, "PUSHED-PROMPT")
+}
+
+func TestPipeline_RejectedPushKeepsTheCheckpoint(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.git("remote", "add", "origin", filepath.Join(w.root, "does-not-exist.git"))
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "REJECTED-PROMPT", "a.txt", "ok")
+	w.commit("one")
+	if _, err := w.try(w.repo, "git", "push", "origin", "main"); err == nil {
+		t.Fatal("the push went through, so this test proves nothing")
+	}
+	wantIn(t, "checkpoint", w.checkpointOf("HEAD").session(t, id).Compact, "REJECTED-PROMPT")
+}
+
+func TestPipeline_NoPromptNoSession(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"), s.End())
+	must(t, os.WriteFile(filepath.Join(w.repo, "human.txt"), []byte("typed by a person\n"), 0o644))
+	w.git("add", "human.txt")
+	w.git("commit", "-q", "-m", "human work")
+	if got := w.trailer("HEAD"); got != "" {
+		t.Errorf("a commit Devin had no part in is linked to checkpoint %s", got)
+	}
+}
+
+func TestPipeline_LongSession(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"), s.Prompt("LONG-PROMPT"), s.Write("a.txt", "a\n"))
+	for i := range 400 {
+		must(t, s.Note(fmt.Sprintf("STEP-%04d", i)))
+	}
+	must(t, s.Reply("LONG-END"), s.Stop())
+	c := w.commit("long").session(t, id)
+	for _, want := range []string{"LONG-PROMPT", "STEP-0000", "STEP-0399", "LONG-END"} {
+		if !strings.Contains(c.Compact, want) {
+			t.Errorf("a %d byte transcript lost %s", len(c.Compact), want)
+		}
+	}
+}
+
+func TestPipeline_SquashMergeKeepsTheLink(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.git("add", "-A")
+	w.git("commit", "-q", "-m", "enable entire")
+	w.git("checkout", "-q", "-b", "feature")
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "SQUASHED-PROMPT", "a.txt", "ok")
+	cp := w.commit("feature work")
+	w.git("checkout", "-q", "main")
+	w.git("merge", "-q", "--squash", "feature")
+	w.git("commit", "-q", "--no-edit")
+	if body := w.git("log", "-1", "--format=%B"); !strings.Contains(body, cp.ID) {
+		t.Errorf("the squash commit does not name checkpoint %s:\n%s", cp.ID, body)
+	}
+}
+
+func TestPipeline_AttachAfterwards(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	s.Deliver = func(string) int { return 0 } // no hook ever ran
+	must(t, s.Start("startup"))
+	turn(t, s, "MISSED-PROMPT", "a.txt", "MISSED-REPLY")
+	w.git("add", "-A")
+	w.git("commit", "-q", "-m", "not captured")
+	if got := w.trailer("HEAD"); got != "" {
+		t.Fatalf("already linked to %s, so this test proves nothing", got)
+	}
+	w.entire("session", "attach", id, "--agent", "devin", "--force")
+	wantIn(t, "attached", w.checkpointOf("HEAD").session(t, id).Compact, "MISSED-PROMPT", "MISSED-REPLY")
+}
+
+func TestPipeline_ForgedSessionIDStaysInside(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	// The agent finds a session by the file name in its path. A stored session
+	// called "escaped" is what makes a path that climbs out get written.
+	real := w.session("escaped")
+	real.Deliver = func(string) int { return 0 }
+	must(t, real.Prompt("REAL-PROMPT"))
+	forged := w.session("../../../../escaped")
+	forged.DataHome = ""
+	must(t, forged.Start("startup"), forged.Prompt("FORGED-PROMPT"), forged.Stop())
+	if len(forged.HookLog) == 0 {
+		t.Fatal("no hook ran, so this test proves nothing")
+	}
+	inside := filepath.Join(w.repo, ".entire", "tmp", "devin") + string(filepath.Separator)
+	must(t, filepath.WalkDir(w.root, func(path string, _ os.DirEntry, err error) error {
+		if err == nil && strings.Contains(filepath.Base(path), "escaped") && !strings.HasPrefix(path, inside) {
+			t.Errorf("a forged session ID wrote %s", path)
+		}
+		return err
+	}))
+}
+
+// cloud is a session with hooks but no local store, which is what Devin's docs
+// describe for cloud: no SessionEnd, and a resume each time the machine wakes.
+func (w *world) cloud() *simdevin.Session {
+	s := w.session(id)
+	s.DataHome = ""
+	return s
+}
+
+func TestPipeline_CloudSleepAndWake(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.cloud()
+	must(t, s.Start("startup"))
+	turn(t, s, "BEFORE-SLEEP", "a.txt", "ok")
+	w.commit("before")
+	must(t, s.Start("resume")) // no SessionEnd in cloud
+	turn(t, s, "AFTER-WAKE", "b.txt", "WAKE-REPLY")
+	c := w.commit("after").session(t, id)
+	wantIn(t, "scoped", c.scoped(t), "AFTER-WAKE", "WAKE-REPLY")
+	wantNotIn(t, "scoped", c.scoped(t), "BEFORE-SLEEP")
+	wantIn(t, "whole transcript", c.Compact, "BEFORE-SLEEP")
+}
+
+func TestPipeline_CloudRepeatedEventsAreNotDuplicated(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.cloud()
+	s.Deliver = func(string) int { return 2 }
+	must(t, s.Start("startup"), s.Prompt("TWICE-PROMPT"), s.Write("a.txt", "a\n"), s.Exec("echo TWICE-OUTPUT"), s.Reply("TWICE-REPLY"), s.Stop())
+	c := w.commit("twice").session(t, id)
+	for what, got := range map[string]string{"prompt.txt": c.Prompts, "transcript.jsonl": c.Compact} {
+		if n := strings.Count(got, "TWICE-PROMPT"); n != 1 {
+			t.Errorf("%s holds the prompt %d times, want 1:\n%s", what, n, clip(got))
+		}
+	}
+	if n := strings.Count(c.Compact, "TWICE-REPLY"); n != 1 {
+		t.Errorf("transcript.jsonl holds the reply %d times, want 1", n)
+	}
+}
+
+func TestPipeline_CloudCommitMidTurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.cloud()
+	must(t, s.Start("startup"), s.Prompt("CLOUD-MID"), s.Write("a.txt", "a\n"),
+		s.Exec("git add -A && git commit -qm mid"), s.Reply("CLOUD-AFTER"), s.Stop())
+	wantIn(t, "checkpoint", w.checkpointOf("HEAD").session(t, id).Compact, "CLOUD-MID", "a.txt", "CLOUD-AFTER")
+}

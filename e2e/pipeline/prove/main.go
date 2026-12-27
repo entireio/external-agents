@@ -1,0 +1,192 @@
+// Command prove shows that the pipeline tests can fail. It breaks one thing at
+// a time in a throwaway copy of the source and expects the named test to fail:
+//
+//	go run ./pipeline/prove                # break entire-agent-devin
+//	go run ./pipeline/prove -cli <checkout> # also break the Entire CLI
+//
+// A break whose text is no longer in the source is an error, not a pass: update
+// it with the code it guards.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+type breakage struct {
+	name     string
+	inCLI    bool
+	file     string // relative to the agent directory or the CLI checkout
+	old, new string
+	test     string
+}
+
+const (
+	transcriptGo = "internal/devin/transcript.go"
+	formatGo     = "internal/devin/format.go"
+	hooksGo      = "internal/devin/hooks.go"
+	sqliteGo     = "internal/devin/sqlite.go"
+	pathsGo      = "internal/devin/paths.go"
+)
+
+var breakages = []breakage{
+	{name: "replies are written without their text", file: formatGo,
+		old: `contentBlock{Type: "text", Text: r.Text}`, new: `contentBlock{Type: "text"}`,
+		test: "KnownSentenceReachesTheCheckpoint"},
+	{name: "tool output is dropped", file: formatGo,
+		old: `&toolResult{Output: r.Text, Status: status}`, new: `&toolResult{Status: status}`,
+		test: "LargeAndBinaryOutput"},
+	{name: "Devin's system prompt is captured", file: sqliteGo,
+		old: "\tdefault:\n\t\treturn record{}, false, nil", new: "\tdefault:\n\t\tr.Role = roleUser",
+		test: "KnownSentenceReachesTheCheckpoint"},
+	{name: "tokens of earlier checkpoints are counted again", file: transcriptGo,
+		old: "recordsFrom(decodeRecords(data), offset)", new: "recordsFrom(decodeRecords(data), offset*0)",
+		test: "SecondCheckpointHoldsOnlyItsOwnTurn"},
+	{name: "messages are keyed by node ID", file: sqliteGo,
+		old: "ID:        msg.MessageID,", new: "ID:        fmt.Sprint(n.NodeID),",
+		test: "ResumeKeepsLinesAndScope"},
+	{name: "compacted messages are forgotten", file: transcriptGo,
+		old: "merged := append([]record(nil), existing...)", new: "merged := append([]record(nil), existing[:0]...)",
+		test: "CompactionKeepsEarlierMessages"},
+	{name: "the model is not reported", file: hooksGo,
+		old: "event.Model = latestModel(event.SessionID)", new: "",
+		test: "SecondCheckpointHoldsOnlyItsOwnTurn"},
+	{name: "Desktop's store is not read", file: sqliteGo,
+		old: `filepath.Join(dataDir, "cli-next", "sessions.db"),`, new: "",
+		test: "TwoSessionsKeepTheirOwnContent"},
+	{name: "all sessions share one transcript", file: pathsGo,
+		old: "\tsafe := sessionIDPathSanitizer", new: "\tsessionID = \"amber-kite\"\n\tsafe := sessionIDPathSanitizer",
+		test: "TwoSessionsKeepTheirOwnContent"},
+	{name: "session IDs go into paths as they are", file: pathsGo,
+		old: "\tsafe := sessionIDPathSanitizer.ReplaceAllString(sessionID, \"_\")", new: "\tsafe := sessionID",
+		test: "ForgedSessionIDStaysInside"},
+	{name: "text is cut to ASCII", file: sqliteGo,
+		old: "if json.Unmarshal(raw, &text) == nil {\n\t\treturn text", new: "if json.Unmarshal(raw, &text) == nil {\n\t\treturn strings.Map(func(r rune) rune {\n\t\t\tif r > 127 {\n\t\t\t\treturn '?'\n\t\t\t}\n\t\t\treturn r\n\t\t}, text)",
+		test: "UnicodeSurvives"},
+	{name: "only the last messages are kept", file: transcriptGo,
+		old: "\treturn merged\n}", new: "\treturn merged[max(0, len(merged)-50):]\n}",
+		test: "LongSession"},
+	{name: "a missing CLI is an error", file: hooksGo,
+		old: "if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi", new: "entire hooks devin %s",
+		test: "MissingCLIDoesNotBreakDevin"},
+	{name: "uninstall removes the user's hooks", file: hooksGo,
+		old: "if len(others) == 0 {\n\t\t\tdelete(hooks, h.event)", new: "if len(others) >= 0 {\n\t\t\tdelete(hooks, h.event)",
+		test: "UserHooksSurviveInstallAndUninstall"},
+	{name: "uninstall does nothing", file: hooksGo,
+		old: "if len(installed) == 0 {\n\t\t\tcontinue", new: "if len(installed) >= 0 {\n\t\t\tcontinue",
+		test: "UninstallLeavesNoHooks"},
+	{name: "a turn is only read when it stops", file: transcriptGo,
+		old: "func (a *Agent) PrepareTranscript(sessionRef string) error {", new: "func (a *Agent) PrepareTranscript(sessionRef string) error {\n\tif true {\n\t\treturn nil\n\t}",
+		test: "CommitAfterInterruptedTurn"},
+	{name: "a turn is only read when it stops (commit inside a turn)", file: transcriptGo,
+		old: "func (a *Agent) PrepareTranscript(sessionRef string) error {", new: "func (a *Agent) PrepareTranscript(sessionRef string) error {\n\tif true {\n\t\treturn nil\n\t}",
+		test: "CommitsMidTurn"},
+	{name: "redaction is off", inCLI: true, file: "redact/redact.go",
+		old: "func JSONLBytes(b []byte) (RedactedBytes, error) {", new: "func JSONLBytes(b []byte) (RedactedBytes, error) {\n\tif true {\n\t\treturn AlreadyRedacted(b), nil\n\t}",
+		test: "SecretsAreRedacted"},
+}
+
+func main() {
+	cli := flag.String("cli", "", "entireio/cli checkout; enables the breakages in the CLI")
+	only := flag.String("only", "", "run only breakages whose name contains this")
+	flag.Parse()
+	if err := run(*cli, *only); err != nil {
+		fmt.Fprintln(os.Stderr, "prove:", err)
+		os.Exit(1)
+	}
+}
+
+func run(cli, only string) error {
+	agentDir, err := filepath.Abs(filepath.Join("..", "agents", "entire-agent-devin"))
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(agentDir); err != nil {
+		return fmt.Errorf("run this from the e2e directory: %w", err)
+	}
+	ran, bad := 0, 0
+	for _, b := range breakages {
+		if !strings.Contains(b.name, only) {
+			continue
+		}
+		src := agentDir
+		if b.inCLI {
+			if cli == "" {
+				fmt.Printf("SKIPPED  %s (needs -cli)\n", b.name)
+				continue
+			}
+			src = cli
+		}
+		ran++
+		reason, err := prove(b, src)
+		if err != nil {
+			bad++
+			fmt.Printf("NOT PROVEN  %s -> %s: %v\n", b.name, b.test, err)
+			continue
+		}
+		fmt.Printf("fails as it should  %s -> %s\n    %s\n", b.name, b.test, reason)
+	}
+	if ran == 0 {
+		return errors.New("nothing ran")
+	}
+	if bad > 0 {
+		return fmt.Errorf("%d of %d breakages not caught", bad, ran)
+	}
+	fmt.Printf("%d breakages, all caught\n", ran)
+	return nil
+}
+
+// prove returns the first message of the failing test.
+func prove(b breakage, src string) (string, error) {
+	tmp, err := os.MkdirTemp("", "entire-prove-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmp)
+	if err := os.CopyFS(filepath.Join(tmp, "src"), os.DirFS(src)); err != nil {
+		return "", err
+	}
+	path := filepath.Join(tmp, "src", filepath.FromSlash(b.file))
+	code, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	if n := strings.Count(string(code), b.old); n != 1 {
+		return "", fmt.Errorf("the text to break is in %s %d times, want once", b.file, n)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(code), b.old, b.new, 1)), 0o600); err != nil {
+		return "", err
+	}
+
+	env := append(os.Environ(), "E2E_DEVIN_AGENT_DIR="+filepath.Join(tmp, "src"))
+	pkg := "./cmd/entire-agent-devin"
+	bin := filepath.Join(tmp, "entire")
+	if b.inCLI {
+		env = append(os.Environ(), "E2E_ENTIRE_BIN="+bin)
+		pkg = "./cmd/entire"
+	}
+	build := exec.Command("go", "build", "-o", bin, pkg)
+	build.Dir = filepath.Join(tmp, "src")
+	if out, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("the broken copy does not build: %w\n%s", err, out)
+	}
+
+	test := exec.Command("go", "test", "-tags=e2e", "-count=1", "-run", "^TestPipeline_"+b.test+"$", "./pipeline")
+	test.Env = env
+	out, err := test.CombinedOutput()
+	if err == nil {
+		return "", errors.New("the test still passes")
+	}
+	// Only an assertion counts. A crash or a build error proves nothing.
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "_test.go:") {
+			return strings.TrimSpace(line), nil
+		}
+	}
+	return "", fmt.Errorf("the test failed without an assertion:\n%s", out)
+}

@@ -40,6 +40,15 @@ mise run test:e2e
 mise run test:e2e:lifecycle
 ```
 
+### Pipeline tests
+
+Simulated Devin sessions through the real Entire CLI, with no login or model.
+See [`pipeline/README.md`](pipeline/README.md).
+
+```bash
+mise run test:e2e:pipeline
+```
+
 ### Single test
 
 ```bash

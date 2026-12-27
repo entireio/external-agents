@@ -24,6 +24,11 @@ description = "Run e2e lifecycle tests (pass E2E_AGENT=<name> to target a specif
 dir = "e2e"
 run = "env GOCACHE=/tmp/go-build-cache go test -tags=e2e -v -count=1 -run TestLifecycle ./..."
 
+[tasks."test:e2e:pipeline"]
+description = "Run simulated Devin sessions through the real Entire CLI (no login needed)"
+dir = "e2e"
+run = "go test -tags=e2e -count=1 ./pipeline"
+
 [tasks."test:ci"]
 description = "Run CI test suite"
 run = "mise run test"
