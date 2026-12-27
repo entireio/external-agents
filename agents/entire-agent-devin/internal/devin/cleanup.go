@@ -41,7 +41,13 @@ func sibling(sessionRef, ext string) string {
 // savedByEntire reports whether Entire holds the transcript as it is now. It
 // copies it at the end of every turn, builds later checkpoints from that copy
 // when the transcript is gone, and drops the copy once a checkpoint has it all.
+//
+// Hook events noted during a turn (see hook_capture.go) are not in a copy that is
+// certain to have them all until the turn ends and they are removed.
 func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
+	if hasEvents(sessionRef) {
+		return false
+	}
 	if transcript.Size() == 0 {
 		return true
 	}
@@ -59,11 +65,23 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 	return err == nil && json.Unmarshal(data, &state) == nil && state.CheckpointTranscriptSize == transcript.Size()
 }
 
-// removeTranscript replaces a transcript with its index.
+func hasEvents(sessionRef string) bool {
+	_, err := os.Lstat(sibling(sessionRef, eventsExt))
+	return err == nil
+}
+
+// removeTranscript replaces a transcript with its index. If hook events are
+// removed with it, the index says so, unless Devin's store has the session and
+// can bring them back.
 func removeTranscript(sessionRef string) error {
 	records, err := readRecords(sessionRef)
 	if err != nil {
 		return err
+	}
+	if stored, err := sessionIsStored(sessionIDFromRef(sessionRef)); hasEvents(sessionRef) && (!stored || err != nil) {
+		n := notice("hooks-expired-"+time.Now().UTC().Format("20060102T150405"),
+			"Incomplete: part of this session is missing here. A turn did not end, and what had been recorded of it was removed after a day.")
+		records = append(records, n)
 	}
 	for i, r := range records {
 		if r.Role != roleNotice && r.Role != roleWithheld {
@@ -77,7 +95,7 @@ func removeTranscript(sessionRef string) error {
 	if err := atomicWriteFile(sibling(sessionRef, indexExt), data, 0o600); err != nil {
 		return err
 	}
-	return errors.Join(os.Remove(sessionRef), removeIfPresent(sibling(sessionRef, eventsExt)))
+	return errors.Join(removeIfPresent(sessionRef), removeIfPresent(sibling(sessionRef, eventsExt)))
 }
 
 func removeIfPresent(path string) error {
@@ -119,8 +137,17 @@ func sweepSessions(current string) {
 		age := time.Since(info.ModTime())
 		switch filepath.Ext(path) {
 		case transcriptExt:
+			if events, err := os.Lstat(sibling(path, eventsExt)); err == nil {
+				age = min(age, time.Since(events.ModTime()))
+			}
 			if savedByEntire(path, info) || age > unsavedTranscriptAge {
 				_ = removeTranscript(path)
+			}
+		case eventsExt:
+			// Normally removed with the transcript, which says that they are gone.
+			ref := sibling(path, transcriptExt)
+			if _, err := os.Lstat(ref); errors.Is(err, os.ErrNotExist) && age > unsavedTranscriptAge {
+				_ = removeTranscript(ref)
 			}
 		case indexExt, turnExt:
 			if age > indexAge {

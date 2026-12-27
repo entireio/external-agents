@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -98,8 +99,9 @@ func noteEvent(sessionRef, kind string, raw hookPayload, payload []byte) error {
 }
 
 // toolOutput reads a tool_response, documented as an object with success, output
-// and error. Anything else is kept as it is.
+// and error. Anything else is kept as it is, without images.
 func toolOutput(raw json.RawMessage) (output string, failed bool) {
+	raw = withoutImages(raw)
 	var response struct {
 		Success *bool   `json:"success"`
 		Output  *string `json:"output"`
@@ -122,12 +124,77 @@ func toolOutput(raw json.RawMessage) (output string, failed bool) {
 	return string(raw), false
 }
 
+// minImageData is the length from which base64 counts as a file's content. Keys
+// and signatures are shorter.
+const minImageData = 4096
+
+var (
+	base64Text = regexp.MustCompile(`^[A-Za-z0-9+/_\-\s]+=*\s*$`)
+	dataURL    = regexp.MustCompile(`(data:[A-Za-z0-9.+/-]+;base64,)[A-Za-z0-9+/_-]+=*`)
+)
+
+// withoutImages replaces images, and other files in base64, by a note. How Devin
+// reports an image is not documented, so they are found by their content.
+func withoutImages(raw json.RawMessage) json.RawMessage {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
+		return raw
+	}
+	changed := false
+	note := func(n int) string {
+		changed = true
+		return fmt.Sprintf("[%d bytes of image or file data left out by Entire]", n)
+	}
+	var walk func(any) any
+	walk = func(v any) any {
+		switch v := v.(type) {
+		case map[string]any:
+			for name := range v {
+				v[name] = walk(v[name])
+			}
+		case []any:
+			for i := range v {
+				v[i] = walk(v[i])
+			}
+		case string:
+			// A long word is not enough: it takes the variety of real data.
+			if len(v) >= minImageData && len(strings.Fields(v)) <= len(v)/60+1 && base64Text.MatchString(v) && strings.ContainsAny(v, "0123456789") {
+				return note(len(v))
+			}
+			return dataURL.ReplaceAllStringFunc(v, func(url string) string {
+				head, data, _ := strings.Cut(url, ",")
+				return head + "," + note(len(data))
+			})
+		}
+		return v
+	}
+	value = walk(value)
+	if !changed {
+		return raw
+	}
+	data, err := marshalJSON(value)
+	if err != nil {
+		return raw
+	}
+	return data
+}
+
 // readEvents returns the noted events in order, each once.
 func readEvents(sessionRef string) ([]hookEvent, error) {
-	data, err := os.ReadFile(sibling(sessionRef, eventsExt))
+	path := sibling(sessionRef, eventsExt)
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("refusing to read %s: not a regular file", path)
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +306,7 @@ func writeFromEvents(sessionRef string, existing []record, events []hookEvent) e
 	records := slices.Clone(existing)
 	if slices.ContainsFunc(records, func(r record) bool { return r.Role == roleCleared }) {
 		// Devin's store could fill these lines again. The hooks cannot.
-		if n := notice("hooks-earlier", "The earlier part of this session is only in its earlier checkpoints."); !idSet(records)[n.ID] {
+		if n := notice("hooks-earlier", "The earlier part of this session is not here. What was saved of it is in its earlier checkpoints."); !idSet(records)[n.ID] {
 			records = append(records, n)
 		}
 	}
