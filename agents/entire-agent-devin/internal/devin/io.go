@@ -7,7 +7,7 @@ import (
 )
 
 // atomicWriteFile writes data to path via a temp file + rename, so a crash
-// mid-write cannot leave a partially written transcript behind.
+// mid-write cannot leave a partially written file behind.
 func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".devin-write-*")

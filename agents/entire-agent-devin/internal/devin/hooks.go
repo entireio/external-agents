@@ -247,7 +247,16 @@ func writeHooksFile(path string, hooks map[string]json.RawMessage) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return fmt.Errorf("create .devin directory: %w", err)
 	}
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+	// The file also holds the user's hooks, so replace it whole, keeping its
+	// mode and, if it is a symlink, the link.
+	mode := os.FileMode(0o600)
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+		if info, err := os.Stat(path); err == nil {
+			mode = info.Mode().Perm()
+		}
+	}
+	if err := atomicWriteFile(path, buf.Bytes(), mode); err != nil {
 		return fmt.Errorf("write hooks: %w", err)
 	}
 	return nil

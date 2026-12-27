@@ -386,3 +386,33 @@ func TestInstallHooks_NullFile(t *testing.T) {
 		t.Errorf("InstallHooks = %d, %v", n, err)
 	}
 }
+
+func TestInstallHooks_KeepsModeAndSymlink(t *testing.T) {
+	path := writeHooks(t, `{}`)
+	target := filepath.Join(t.TempDir(), "shared.json")
+	if err := os.Rename(path, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.Chmod(target, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New().InstallHooks(false, false); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("symlink was replaced: %v, %v", info, err)
+	}
+	if info, err := os.Stat(target); err != nil || info.Mode() != before.Mode() {
+		t.Errorf("mode = %v, %v, want %v", info.Mode(), err, before.Mode())
+	}
+	if !New().AreHooksInstalled() {
+		t.Error("hooks not installed")
+	}
+}
