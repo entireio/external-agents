@@ -1,0 +1,47 @@
+why are we dependent on the two and what are tehy?
+
+---
+
+why are we dependent on the two and what are tehy?
+
+---
+
+so we fix both 78 and 52?
+
+---
+
+so we fix both 78 and 52?
+
+---
+
+okay sounds good yes, but have we tested with real devin session?
+
+---
+
+okay sounds good yes, but have we tested with real devin session?
+
+---
+
+can you show me the checkpointed devin session you tested with on entire?
+
+---
+
+can you show me the checkpointed devin session you tested with on entire?
+
+---
+
+<task-notification>
+<task-id>ba1u73yno</task-id>
+<tool-use-id>toolu_01QmvdvwckyzguURiMw2TPRN</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/ba1u73yno.output</output-file>
+<status>completed</status>
+<summary>Background command "Check CI and issue linking on the new PR" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+yes
+
+---
+
+none of the prompts are available
