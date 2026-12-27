@@ -361,6 +361,9 @@ func (n messageNode) toRecord() (r record, keep bool) {
 		Role:      msg.Role,
 		Text:      contentText(msg.Content),
 	}
+	if at, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil {
+		r.Created = at
+	}
 	if r.Timestamp == "" {
 		r.Timestamp = time.Unix(n.CreatedAt, 0).UTC().Format(time.RFC3339)
 	}

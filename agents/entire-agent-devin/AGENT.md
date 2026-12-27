@@ -94,8 +94,22 @@ repository it falls back to `.entire/tmp/entire-devin`. Next to it:
 **Which messages are saved.** A Devin session can move between repositories, and the
 store does not record where a message was written. So a message is saved only if this
 repository's hooks show that it was written here (the rules are in `sync.go`). Any
-other keeps a line with no content, and a notice gives their number. A commit during a
-turn saves up to the next prompt; the rest follows when the turn ends.
+other keeps a line with no content, and a notice gives their number.
+
+What counts as showing it:
+
+- The turn ended with the `prompt_id` it started with here. All of it is saved.
+- For a turn that has not ended (a commit during it, or an interrupted one), the
+  prompt's message has the hook's text and was stored within a minute of it. It is
+  saved with what follows, up to the next message in the user's name. That includes
+  messages the user did not type, such as reminders. The rest follows when the turn
+  ends, and stays out if it never does.
+- If the start of a turn was missed, only what follows the last message in the
+  user's name is saved.
+
+Two cases cannot be told apart: the same prompt sent in another repository within a
+minute while the first was never stored, and work that goes on in another repository
+with no new message in the user's name.
 
 **Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
 removed once Entire's own copy or a checkpoint has all of it (`cleanup.go`), or after
@@ -139,11 +153,10 @@ transcript is kept under 9 MB (`size.go`).
 
 - **Double firing with Claude Code.** Devin also runs hooks from
   `.claude/settings.json` and `~/.claude/settings.json`. With this agent enabled
-  Entire still attributes the session to Devin. Each prompt is stored twice in
-  the checkpoint's `prompt.txt`, because both hooks record it; the transcript and
-  the web app show it once. That is decided in Entire, which appends to
-  `prompt.txt` before it knows that another agent reported the same prompt. Where only the Claude Code hooks
-  are present, Entire tracks Devin sessions as Claude Code, without a transcript.
+  Entire still attributes the session to Devin. Both hooks report each prompt, and
+  Entire 0.14.1 then has it twice in the checkpoint's `prompt.txt`; the transcript
+  and the web app show it once. Where only the Claude Code hooks are present, Entire
+  tracks Devin sessions as Claude Code, without a transcript.
 - **Resuming on another machine.** Devin resumes from its own store, so restoring
   a checkpoint restores the transcript but not Devin's memory.
 - **`DEVIN_SESSION_STORE=files`** (experimental) bypasses SQLite and is not
@@ -152,8 +165,8 @@ transcript is kept under 9 MB (`size.go`).
   chain_node_id, updated_at)`) that are not read. The session shows what a subagent
   was asked and what it reported. Its inner steps and its tokens are missing, and
   nothing in the checkpoint says so. Entire still sees its file changes through git.
-- **Several repositories in one session.** Hooks of each workspace directory run (per
-  the changelog), and each repository then gets the whole session.
+- **Several repositories in one session.** Hooks of each workspace directory run
+  ([changelog](https://docs.devin.ai/cli/changelog/stable)), and each repository then gets the whole session.
 - *(unverified)* `apply_patch` edits, which GPT models use and which need a paid
   plan, are expected in `file_operations` like other edits.
 - *(unverified)* Live compaction, resuming in another repository, Devin Desktop and
