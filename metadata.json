@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01MATMFSKQG4FFPFFJ4ACG6GKW",
+  "strategy": "manual-commit",
+  "branch": "devin-live-transcript",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "agents/entire-agent-devin/internal/devin/hooks.go",
+    "agents/entire-agent-devin/internal/devin/hooks_test.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 134532,
+    "cache_read_tokens": 1194612,
+    "output_tokens": 4147,
+    "api_call_count": 6
+  },
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 4,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 10,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
