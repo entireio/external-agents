@@ -77,7 +77,14 @@ func removeTranscript(sessionRef string) error {
 	if err := atomicWriteFile(sibling(sessionRef, indexExt), data, 0o600); err != nil {
 		return err
 	}
-	return os.Remove(sessionRef)
+	return errors.Join(os.Remove(sessionRef), removeIfPresent(sibling(sessionRef, eventsExt)))
+}
+
+func removeIfPresent(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // endSession removes the transcript of a session that ended, unless Entire has

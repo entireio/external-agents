@@ -59,11 +59,18 @@ until that session is captured again.
   first if a session started from a desktop app is not captured.
 - Devin resumes from its own store, so a restored checkpoint brings back the
   transcript but not Devin's memory of the conversation.
-- Cloud sessions are not captured beyond the prompt: they have no local session
-  store. Their checkpoints say so.
+- Without a local session store, which cloud sessions are not documented to have,
+  the transcript is made from what hooks report: prompts, tool calls with their
+  output, and the last reply of each turn. What Devin wrote in between, its thinking,
+  the model and token counts are missing, and each turn says so. This follows Devin's
+  documentation and has not been tried in a cloud session. In the cloud, Devin runs
+  the hooks of plugins, so a plugin has to declare them.
 - In a session over about 9 MB, long tool output loses its middle, and if that is
   not enough the oldest messages lose their text. Each cut is marked. Entire
   accepts at most 10 MB from an agent.
+- One session working in two repositories at the same moment could save the other
+  repository's messages in this one. Devin's changelog says that a session runs in one
+  place at a time, so this should not happen. It has not been tried.
 - A session that has several repositories open at once is saved in each of them that
   has Entire's hooks.
 - `entire session attach` does not find Devin sessions that no hook recorded.

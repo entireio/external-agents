@@ -68,6 +68,13 @@ func (c *capture) hook(name, sessionID, prompt string) string {
 	if err != nil {
 		c.t.Fatalf("%s: %v", name, err)
 	}
+	if event == nil { // a repeated hook
+		ref, err := sessionRefForID(sessionID)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		return ref
+	}
 	return event.SessionRef
 }
 
@@ -498,8 +505,8 @@ func TestCapture_MissingDataIsVisible(t *testing.T) {
 		notice  string
 		kept    []string
 	}{
-		{"no database", func(*testing.T, string) {}, true, "database was not found", nil},
-		{"session not in the database", func(t *testing.T, dir string) { newStore(t, dir, "cli") }, true, "does not have this session", nil},
+		{"no database", func(*testing.T, string) {}, false, "recorded from Devin's hooks", []string{"ask"}},
+		{"session not in the database", func(t *testing.T, dir string) { newStore(t, dir, "cli") }, false, "recorded from Devin's hooks", []string{"ask"}},
 		{"database unreadable", func(t *testing.T, dir string) {
 			newStore(t, dir, "cli")
 			for _, suffix := range []string{"-wal", "-shm"} {
@@ -1393,4 +1400,42 @@ func TestCapture_CommitAfterTheStoreWasBusyAtTheStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantText(t, readString(t, ref), []string{"[Entire]"}, []string{"REPLY-B"})
+}
+
+// Two hooks without an ID are not known to belong to the same turn.
+func TestCapture_HooksWithoutPromptIDs(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.fire(HookNameSessionStart, "", "")
+	c.fire(HookNameUserPromptSubmit, "", "ASK-A")
+	putChain(t, db, "s1", userMsg("u1", "ASK-A"), assistantMsg("a1", "REPLY-A"),
+		userMsg("u2", "ASK-B"), assistantMsg("a2", "REPLY-B"),
+		userMsg("u3", "BACK"), assistantMsg("a3", "LAST-A"))
+	ref := c.fire(HookNameStop, "", "")
+	wantText(t, readString(t, ref), []string{"ASK-A", "REPLY-A", "BACK", "LAST-A"}, []string{"ASK-B", "REPLY-B"})
+}
+
+// If the start of a turn was missed, a message that nobody typed may have started it.
+func TestCapture_MissedStartOfATurnNobodyTyped(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.fire(HookNameSessionStart, "", "")
+	putChain(t, db, "s1", userMsg("u1", "ASK-B"), assistantMsg("a1", "REPLY-B"), untypedMsg("u2", "AUTO"), assistantMsg("a2", "LAST"))
+	ref := c.fire(HookNameStop, "p9", "")
+	wantText(t, readString(t, ref), []string{"LAST"}, []string{"ASK-B", "REPLY-B"})
+}
+
+// What stands before the turn's prompt is not part of it.
+func TestCapture_CommitWithOlderMessagesBeforeThePrompt(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.fire(HookNameSessionStart, "", "")
+	msgs := []string{userMsg("u1", "ASK-B")}
+	putChain(t, db, "s1", msgs...)
+	ref := c.fire(HookNameUserPromptSubmit, "p1", "ASK-A")
+	putChain(t, db, "s1", append(msgs, assistantMsg("a1", "REPLY-B"), userMsg("u2", "ASK-A"), assistantMsg("a2", "REPLY-A"))...)
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, readString(t, ref), []string{"[Entire]"}, []string{"ASK-B", "REPLY-B"})
 }

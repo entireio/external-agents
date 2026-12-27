@@ -130,8 +130,8 @@ func TestInstallHooks_FreshInstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("InstallHooks: %v", err)
 	}
-	if count != 4 {
-		t.Errorf("count = %d, want 4", count)
+	if count != 5 {
+		t.Errorf("count = %d, want 5", count)
 	}
 
 	rawHooks := installedHooks(t, repoDir)
@@ -269,8 +269,8 @@ func TestInstallHooks_Force(t *testing.T) {
 	if err != nil {
 		t.Fatalf("force InstallHooks: %v", err)
 	}
-	if count != 4 {
-		t.Errorf("force install count = %d, want 4", count)
+	if count != 5 {
+		t.Errorf("force install count = %d, want 5", count)
 	}
 
 	rawHooks := installedHooks(t, repoDir)
@@ -331,8 +331,8 @@ func TestInstallHooks_ReplacesOutdatedEntireHooks(t *testing.T) {
 	} {
 		quoted, _ := json.Marshal(old)
 		path := writeHooks(t, `{"Stop":[{"matcher":"","hooks":[{"type":"command","command":`+string(quoted)+`}]}]}`)
-		if n, err := New().InstallHooks(false, false); err != nil || n != 4 {
-			t.Fatalf("InstallHooks = %d, %v, want 4 changed", n, err)
+		if n, err := New().InstallHooks(false, false); err != nil || n != 5 {
+			t.Fatalf("InstallHooks = %d, %v, want 5 changed", n, err)
 		}
 		got := readString(t, path)
 		if strings.Contains(got, "/Users/") || strings.Count(got, "entire hooks devin stop") != 1 {
@@ -394,7 +394,7 @@ func TestHooks_UnreadableConfigurationIsLeftAlone(t *testing.T) {
 
 func TestInstallHooks_NullFile(t *testing.T) {
 	writeHooks(t, `null`)
-	if n, err := New().InstallHooks(false, false); err != nil || n != 4 {
+	if n, err := New().InstallHooks(false, false); err != nil || n != 5 {
 		t.Errorf("InstallHooks = %d, %v", n, err)
 	}
 }

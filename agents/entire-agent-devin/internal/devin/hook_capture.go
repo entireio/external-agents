@@ -1,0 +1,260 @@
+package devin
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Capture without Devin's session store
+//
+// A cloud session has no local store that anyone has documented, so what its
+// hooks report is all there is: prompts, tool calls, and the last reply of each
+// turn. Each event is noted in a file as it happens. If the store turns out to
+// have the session, it is used and the notes are dropped, because it has more.
+// Otherwise the transcript is made from the notes, and every turn says so.
+//
+// The payload fields are from Devin's documentation. No cloud session has been
+// recorded.
+
+// eventsExt holds the noted events, one JSON object per line. Like the
+// transcript it is unredacted. It is removed when the turn ends.
+const eventsExt = ".events"
+
+// maxEventText is how much of one text of an event is kept.
+const maxEventText = 256 << 10
+
+// repeatWindow is how close together two equal events must be to count as one
+// event reported by two copies of the hook. Devin gives tool calls no ID, and an
+// agent may well run the same command twice.
+const repeatWindow = 2 * time.Second
+
+const (
+	eventPrompt = "prompt"
+	eventTool   = "tool"
+	eventReply  = "reply"
+	eventBroken = "broken"
+)
+
+type hookEvent struct {
+	Time     time.Time       `json:"time"`
+	Kind     string          `json:"kind"`
+	PromptID string          `json:"prompt_id,omitempty"`
+	Hash     string          `json:"hash"` // of the payload
+	Text     string          `json:"text,omitempty"`
+	Tool     string          `json:"tool,omitempty"`
+	Input    json.RawMessage `json:"input,omitempty"`
+	Failed   bool            `json:"failed,omitempty"`
+}
+
+// noteEvent notes a hook event, unless Devin's store has the session. Once one
+// event is noted the next ones are too: the store may only have been late, and
+// what is right is decided when the transcript is written.
+func noteEvent(sessionRef, kind string, raw hookPayload, payload []byte) error {
+	path := sibling(sessionRef, eventsExt)
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to write to %s: not a regular file", path)
+		}
+	} else if stored, err := sessionIsStored(sessionIDFromRef(sessionRef)); stored || err != nil {
+		return err
+	}
+	sum := sha256.Sum256(payload)
+	e := hookEvent{Time: time.Now().UTC(), Kind: kind, PromptID: raw.PromptID, Hash: hex.EncodeToString(sum[:8])}
+	if t := readTurn(sessionRef); e.PromptID == "" && t != nil {
+		e.PromptID = t.Started
+	}
+	switch kind {
+	case eventPrompt:
+		e.Text = raw.Prompt
+	case eventReply:
+		e.Text = raw.LastAssistantMessage
+	case eventTool:
+		e.Tool, e.Input = raw.ToolName, raw.ToolInput
+		e.Text, e.Failed = toolOutput(raw.ToolResponse)
+		if len(e.Input) > maxEventText {
+			e.Input = shortenInput(e.Input, maxEventText)
+		}
+	}
+	e.Text = shortenText(e.Text, maxEventText)
+	line, err := marshalJSON(e)
+	if err != nil {
+		return err
+	}
+	// One write, so that tools running side by side do not mix their lines.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(line, '\n'))
+	return errors.Join(err, f.Close())
+}
+
+// toolOutput reads a tool_response, documented as an object with success, output
+// and error. Anything else is kept as it is.
+func toolOutput(raw json.RawMessage) (output string, failed bool) {
+	var response struct {
+		Success *bool   `json:"success"`
+		Output  *string `json:"output"`
+		Error   *string `json:"error"`
+	}
+	if json.Unmarshal(raw, &response) == nil && (response.Success != nil || response.Output != nil || response.Error != nil) {
+		failed = response.Success != nil && !*response.Success
+		if response.Output != nil {
+			output = *response.Output
+		}
+		if response.Error != nil && *response.Error != "" {
+			output = strings.TrimPrefix(output+"\n"+*response.Error, "\n")
+		}
+		return output, failed
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return text, false
+	}
+	return string(raw), false
+}
+
+// readEvents returns the noted events in order, each once.
+func readEvents(sessionRef string) ([]hookEvent, error) {
+	data, err := os.ReadFile(sibling(sessionRef, eventsExt))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var events []hookEvent
+	last := map[string]time.Time{}
+	for line := range bytes.Lines(data) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var e hookEvent
+		if json.Unmarshal(line, &e) != nil {
+			events = append(events, hookEvent{Kind: eventBroken, Hash: hashText(string(line))})
+			continue
+		}
+		key := e.Kind + e.Hash
+		seen, repeated := last[key]
+		last[key] = e.Time
+		// A prompt ID names one turn, which has a prompt and a last reply once.
+		if repeated && (e.Kind != eventTool && e.PromptID != "" || e.Time.Sub(seen).Abs() < repeatWindow) {
+			continue
+		}
+		events = append(events, e)
+	}
+	return events, nil
+}
+
+const hookRecordPrefix = "hook-"
+
+func isHookRecord(r record) bool {
+	return strings.HasPrefix(r.ID, hookRecordPrefix)
+}
+
+// recordID names the record of an event. onFile has what is already in the
+// transcript, and used the IDs given out in this run. An event that is on file
+// gets the same ID again. A tool call that merely looks the same gets another.
+func (e hookEvent) recordID(onFile map[string]record, used map[string]bool) string {
+	base := hookRecordPrefix + e.Kind + "-" + hashText(e.PromptID+"\x00"+e.Hash)
+	for n := 1; ; n++ {
+		id := base
+		if n > 1 {
+			id = fmt.Sprintf("%s-%d", base, n)
+		}
+		if used[id] {
+			continue
+		}
+		if r, ok := onFile[id]; ok && e.Kind == eventTool {
+			at, err := time.Parse(time.RFC3339Nano, r.Timestamp)
+			if err != nil || e.Time.Sub(at).Abs() >= repeatWindow {
+				continue
+			}
+		}
+		used[id] = true
+		return id
+	}
+}
+
+// recordsFromEvents turns events into transcript records.
+func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
+	var records []record
+	used := map[string]bool{}
+	marked := map[string]bool{}
+	for _, e := range events {
+		id := e.recordID(onFile, used)
+		at := e.Time.Format(time.RFC3339Nano)
+		mark := func() {
+			if !marked[e.PromptID] {
+				marked[e.PromptID] = true
+				records = append(records, notice("hooks-"+hashText(e.PromptID),
+					"This turn is incomplete: Devin's session database was not available, so it was recorded from Devin's hooks. What Devin wrote before its last reply, its thinking, the model and the token counts are missing."))
+			}
+		}
+		switch e.Kind {
+		case eventPrompt:
+			records = append(records, record{ID: id, Timestamp: at, Role: roleUser, Text: e.Text})
+			mark()
+		case eventTool:
+			mark()
+			result := record{ID: id + "-result", Timestamp: at, Role: roleTool, ToolCallID: id, Text: e.Text, Failed: e.Failed}
+			if path := changedFile(e); path != "" {
+				result.Files = []string{path}
+			}
+			records = append(records,
+				record{ID: id, Timestamp: at, Role: roleAssistant, ToolCalls: []recordToolCall{{ID: id, Name: e.Tool, Input: e.Input}}}, result)
+		case eventReply:
+			mark()
+			if e.Text != "" {
+				records = append(records, record{ID: id, Timestamp: at, Role: roleAssistant, Text: e.Text})
+			}
+		case eventBroken:
+			records = append(records, notice(id, "Incomplete: one event here could not be read."))
+		}
+	}
+	return records
+}
+
+func changedFile(e hookEvent) string {
+	var input struct {
+		FilePath string `json:"file_path"`
+	}
+	if e.Failed || !isFileModificationTool(e.Tool) || json.Unmarshal(e.Input, &input) != nil {
+		return ""
+	}
+	return input.FilePath
+}
+
+// writeFromEvents brings the transcript up to date from the noted events.
+func writeFromEvents(sessionRef string, existing []record, events []hookEvent) error {
+	records := slices.Clone(existing)
+	if slices.ContainsFunc(records, func(r record) bool { return r.Role == roleCleared }) {
+		// Devin's store could fill these lines again. The hooks cannot.
+		if n := notice("hooks-earlier", "The earlier part of this session is only in its earlier checkpoints."); !idSet(records)[n.ID] {
+			records = append(records, n)
+		}
+	}
+	onFile := make(map[string]record, len(records))
+	for _, r := range records {
+		onFile[r.ID] = r
+	}
+	for _, r := range recordsFromEvents(events, onFile) {
+		if _, ok := onFile[r.ID]; !ok {
+			records = append(records, r)
+		}
+	}
+	if err := writeRecords(sessionRef, records); err != nil {
+		return err
+	}
+	clearProblem(sessionRef)
+	return nil
+}

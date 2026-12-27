@@ -108,6 +108,35 @@ func loadSession(sessionID string) (*storedSession, error) {
 	return nil, fmt.Errorf("%w: %q", errSessionNotFound, sessionID)
 }
 
+// sessionIsStored reports whether loadSession would find the session, without
+// reading it. It fails if a store cannot be read.
+func sessionIsStored(sessionID string) (bool, error) {
+	dataDirs, err := devinDataDirs()
+	if err != nil {
+		return false, err
+	}
+	var failures []error
+	for _, path := range sessionsDBCandidates(dataDirs) {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		db, err := openSessionsDBReadOnly(path)
+		if err != nil {
+			return false, err
+		}
+		var one int
+		err = db.QueryRow(`SELECT 1 FROM sessions WHERE id = ?`, sessionID).Scan(&one)
+		_ = db.Close()
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			failures = append(failures, fmt.Errorf("%s: %w", path, err))
+		}
+	}
+	return false, errors.Join(failures...)
+}
+
 // latestModel returns the model behind the session's most recent reply, or "".
 func latestModel(sessionID string) string {
 	s, err := loadSession(sessionID)
