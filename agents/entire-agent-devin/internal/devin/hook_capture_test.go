@@ -344,7 +344,7 @@ func TestHookCapture_ResumeAfterRemoval(t *testing.T) {
 	c.prompt("s1", "p2", "second")
 	c.send(HookNameStop, stopPayload("s1", "p2", "done"))
 	got := readString(t, ref)
-	wantText(t, visible(t, got), []string{"second", "earlier checkpoints"}, []string{"first"})
+	wantText(t, visible(t, got), []string{"second", "earlier checkpoints"}, []string{"first", "missing here"})
 	if len(decodeRecords([]byte(got))) <= n {
 		t.Error("lines moved")
 	}
@@ -391,5 +391,127 @@ func TestParseHook_StopReportedTwiceCountsOnce(t *testing.T) {
 				t.Errorf("the next turn was not reported: %v", err)
 			}
 		})
+	}
+}
+
+// Another session starting in the repository cleans up after ended ones. It must
+// not take a running turn for one: hooks cannot report it again.
+func TestHookCapture_SecondSessionDuringATurn(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("commit during the turn=%v", commit), func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.prompt("s1", "p1", "ask")
+			c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{"command":"one"}`, `{"output":"STEP1"}`))
+			if commit {
+				if err := New().PrepareTranscript(ref); err != nil {
+					t.Fatal(err)
+				}
+				c.saveStoredCopy("s1", readString(t, ref))
+				c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{"command":"two"}`, `{"output":"STEP2"}`))
+			}
+			c.hook(HookNameSessionStart, "s2", "")
+			c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{"command":"three"}`, `{"output":"STEP3"}`))
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+			want := []string{"ask", "STEP1", "STEP3", "done"}
+			if commit {
+				want = append(want, "STEP2")
+			}
+			wantText(t, visible(t, readString(t, ref)), want, []string{"earlier checkpoints", "missing here"})
+		})
+	}
+}
+
+// A turn that never ended is given up after a day, and the session says so.
+func TestHookCapture_AbandonedTurnIsRemovedAfterADay(t *testing.T) {
+	for _, withTranscript := range []bool{true, false} {
+		t.Run(fmt.Sprintf("transcript=%v", withTranscript), func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "LOST")
+			c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{"command":"one"}`, `{"output":"STEP1"}`))
+			old := time.Now().Add(-25 * time.Hour)
+			if withTranscript {
+				if err := New().PrepareTranscript(ref); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(ref, old, old); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := removeIfPresent(ref); err != nil {
+				t.Fatal(err)
+			}
+			c.hook(HookNameSessionStart, "s2", "")
+			if !hasEvents(ref) {
+				t.Fatal("recent events were removed")
+			}
+			if err := os.Chtimes(sibling(ref, eventsExt), old, old); err != nil {
+				t.Fatal(err)
+			}
+			c.hook(HookNameSessionStart, "s3", "")
+			if hasEvents(ref) {
+				t.Fatal("day-old events are still there")
+			}
+			if left := c.copies("STEP1"); len(left) != 0 {
+				t.Errorf("raw content is left in %v", left)
+			}
+			c.prompt("s1", "p2", "second")
+			c.send(HookNameStop, stopPayload("s1", "p2", "done"))
+			wantText(t, visible(t, readString(t, ref)), []string{"missing here", "second"}, []string{"LOST"})
+		})
+	}
+}
+
+// An interrupted turn fires no Stop. When the session ends, its notes move to the
+// transcript instead of lying about for a day.
+func TestHookCapture_SessionEndDuringATurn(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ask")
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{"command":"one"}`, `{"output":"STEP1"}`))
+	c.hook(HookNameSessionEnd, "s1", "")
+	if hasEvents(ref) {
+		t.Error("the notes are still there")
+	}
+	wantText(t, visible(t, readString(t, ref)), []string{"ask", "STEP1"}, nil)
+}
+
+func TestHookCapture_ImagesAreLeftOut(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	image := strings.Repeat("iVBORw0KGgo5", 2000)
+	ref := c.prompt("s1", "p1", "ask")
+	for i, response := range []string{
+		`{"success":true,"output":[{"type":"image","data":"` + image + `"},{"type":"text","text":"CAPTION"}]}`,
+		`{"success":true,"output":"before data:image/png;base64,` + image + ` AFTER"}`,
+		`"` + image + `"`,
+		`{"success":true,"output":"sha ` + strings.Repeat("ab12", 16) + `"}`,
+	} {
+		c.send(HookNamePostToolUse, toolPayload("s1", "p1", fmt.Sprintf("tool%d", i), `{}`, response))
+	}
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	got := visible(t, readString(t, ref))
+	wantText(t, got, []string{"CAPTION", "before data:image/png;base64,[", "AFTER", strings.Repeat("ab12", 16)}, []string{"iVBORw0KGgo5"})
+	if n := strings.Count(got, "image or file data left out by Entire"); n != 3 {
+		t.Errorf("%d notes, want 3", n)
+	}
+}
+
+func TestReadEvents_RefusesALink(t *testing.T) {
+	dataDir(t)
+	ref := newRepo(t).prompt("s1", "p1", "ask")
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeIfPresent(sibling(ref, eventsExt)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, sibling(ref, eventsExt)); err != nil {
+		t.Skip(err)
+	}
+	if events, err := readEvents(ref); err == nil {
+		t.Errorf("read %v through a link", events)
 	}
 }

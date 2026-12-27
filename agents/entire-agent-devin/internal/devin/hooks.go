@@ -106,7 +106,10 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 			return nil, nil // another copy of this hook reported it
 		}
 	case HookNameSessionEnd:
-		_ = syncBeforeTurn(ref, "") // a turn still open was interrupted: it fires no Stop
+		// A turn still open was interrupted: it fires no Stop.
+		if syncBeforeTurn(ref, "") == nil {
+			_ = removeIfPresent(sibling(ref, eventsExt)) // now in the transcript
+		}
 		endSession(ref)
 	}
 	return event, nil
