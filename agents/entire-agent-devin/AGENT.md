@@ -20,6 +20,7 @@ the file can be committed; `entire` must be on the `PATH` Devin runs with.
 |---|---|---|
 | `SessionStart` | `session-start` | SessionStart (1) |
 | `UserPromptSubmit` | `user-prompt-submit` | TurnStart (2), with prompt |
+| `PostToolUse` | `post-tool-use` | none, noted for sessions without a store |
 | `Stop` | `stop` | TurnEnd (3), with model |
 | `SessionEnd` | `session-end` | SessionEnd (5) |
 
@@ -89,6 +90,8 @@ repository it falls back to `.entire/tmp/entire-devin`. Next to it:
 | `<id>.lines` | The lines of a removed transcript without their content, so that a resumed session keeps its line offsets |
 | `<id>.turn` | The latest turn: when it started, a hash of its prompt, and whether it is still open |
 | `<id>.<hash>.claim` | A prompt that was already reported, for when two copies of a hook run at once |
+| `<id>.events` | Hook events of a session that Devin's store does not have. Unredacted, removed when the turn ends |
+| `<id>.lock` | Held while a hook changes these files: tools run side by side, and hooks can be installed twice |
 | `last-problem.json` | Why the last capture failed |
 
 **Which messages are saved.** A Devin session can move between repositories, and the
@@ -113,6 +116,12 @@ What counts as showing it:
 Two cases cannot be told apart: the same prompt sent in another repository within a
 minute while the first was never stored, and work that goes on in another repository
 with no new message in the user's name.
+
+**Sessions without a store** (`hook_capture.go`). Hook events are noted in
+`<id>.events` until the store turns out to have the session. If it never does, the
+transcript is made from them. Two equal events within two seconds count as one, since
+a tool call has no ID in the payload. *(Payload fields as documented. No cloud session
+has been recorded.)*
 
 **Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
 removed once Entire's own copy or a checkpoint has all of it (`cleanup.go`), or after

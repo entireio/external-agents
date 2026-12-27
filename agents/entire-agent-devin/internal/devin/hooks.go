@@ -29,6 +29,7 @@ const (
 	HookNameSessionEnd       = "session-end"
 	HookNameStop             = "stop"
 	HookNameUserPromptSubmit = "user-prompt-submit"
+	HookNamePostToolUse      = "post-tool-use"
 )
 
 // Event type values from the external agent protocol.
@@ -55,7 +56,7 @@ var hookEvents = map[string]int{
 // best-effort here: PrepareTranscript repeats it and reports what went wrong.
 func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, error) {
 	eventType, ok := hookEvents[hookName]
-	if !ok || len(input) == 0 {
+	if !ok && hookName != HookNamePostToolUse || len(input) == 0 {
 		return nil, nil // no lifecycle action (protocol contract)
 	}
 	var raw hookPayload
@@ -75,6 +76,10 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	if err := prepareSessionDir(ref); err != nil {
 		return nil, err
 	}
+	defer lockSession(ref)()
+	if hookName == HookNamePostToolUse {
+		return nil, noteEvent(ref, eventTool, raw, input) // not a lifecycle event
+	}
 	event := &protocol.EventJSON{
 		Type:       eventType,
 		SessionID:  raw.SessionID,
@@ -91,11 +96,15 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		}
 		event.Prompt = raw.Prompt
 		_ = startTurn(ref, raw.Prompt, raw.PromptID)
+		_ = noteEvent(ref, eventPrompt, raw, input)
 	case HookNameStop:
 		// Devin's payloads do not name the model. A missing model must not cost
 		// the turn its checkpoint.
 		event.Model = latestModel(raw.SessionID)
-		endTurn(ref, raw.PromptID)
+		_ = noteEvent(ref, eventReply, raw, input)
+		if !endTurn(ref, raw.PromptID) {
+			return nil, nil // another copy of this hook reported it
+		}
 	case HookNameSessionEnd:
 		_ = syncBeforeTurn(ref, "") // a turn still open was interrupted: it fires no Stop
 		endSession(ref)
@@ -105,18 +114,27 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 
 // endTurn records the turn that just ended and closes it. A turn that could not
 // be recorded stays open for PrepareTranscript to try again, and to report.
-func endTurn(sessionRef, promptID string) {
+//
+// ended is false when the turn had ended before and nothing has happened since. A
+// turn can end twice: another hook may send Devin back to work.
+func endTurn(sessionRef, promptID string) (ended bool) {
 	t := readTurn(sessionRef)
+	endedBefore := t != nil && t.PromptID == promptID && (!t.Open || t.Ended != "" && t.EndID == promptID)
+	before, _ := os.Stat(sessionRef)
 	if t == nil {
 		t = &turn{Started: time.Now().UTC().Format(time.RFC3339Nano)}
 		_ = writeTurn(sessionRef, *t)
 	}
 	if syncEndedTurn(sessionRef, promptID) == nil {
+		_ = removeIfPresent(sibling(sessionRef, eventsExt)) // now in the transcript
 		t.Open = false
 	} else {
 		t.Open, t.Ended, t.EndID = true, time.Now().UTC().Format(time.RFC3339Nano), promptID
 	}
 	_ = writeTurn(sessionRef, *t)
+	after, err := os.Stat(sessionRef)
+	unchanged := err == nil && before != nil && os.SameFile(before, after) // a change replaces the file
+	return !endedBefore || !unchanged
 }
 
 // --- Hook installation ---
@@ -191,6 +209,7 @@ var lifecycleHooks = []struct{ event, verb string }{
 	{"SessionEnd", HookNameSessionEnd},
 	{"Stop", HookNameStop},
 	{"UserPromptSubmit", HookNameUserPromptSubmit},
+	{"PostToolUse", HookNamePostToolUse},
 }
 
 // hookCommand builds the command installed for a hook verb. The hooks file is
@@ -222,7 +241,7 @@ func useWindowsHooks() bool {
 
 // entireHookPattern matches commands this agent installed, including earlier
 // versions that named entire by its full, possibly quoted, path.
-var entireHookPattern = regexp.MustCompile(`\bentire(\.exe)?['"]* hooks devin (session-start|session-end|stop|user-prompt-submit)\b`)
+var entireHookPattern = regexp.MustCompile(`\bentire(\.exe)?['"]* hooks devin (session-start|session-end|stop|user-prompt-submit|post-tool-use)\b`)
 
 func isEntireHook(command string) bool {
 	return entireHookPattern.MatchString(command)

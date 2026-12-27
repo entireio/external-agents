@@ -100,6 +100,10 @@ func (a *Agent) PrepareTranscript(sessionRef string) error {
 	if strings.TrimSpace(sessionRef) == "" {
 		return errors.New("session_ref is required")
 	}
+	if err := prepareSessionDir(sessionRef); err != nil {
+		return err
+	}
+	defer lockSession(sessionRef)()
 	err := syncOpenTurn(sessionRef)
 	if err == nil {
 		return nil

@@ -320,6 +320,22 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 		return err
 	}
 	s, loadErr := loadSession(sessionIDFromRef(sessionRef))
+	fromHooks := slices.ContainsFunc(existing, isHookRecord)
+	// A store that had the session and lost it may come back.
+	fromStore := slices.ContainsFunc(existing, func(r record) bool { return r.Role != roleNotice && !isHookRecord(r) })
+	if fromHooks || !fromStore && errors.Is(loadErr, errSessionNotFound) {
+		events, err := readEvents(sessionRef)
+		if err != nil {
+			return err
+		}
+		// A lone prompt is no reason yet to give up on a store that is late.
+		waiting := at.starting && !slices.ContainsFunc(events, func(e hookEvent) bool { return e.Kind != eventPrompt })
+		if fromHooks || len(events) > 0 && !waiting {
+			return writeFromEvents(sessionRef, existing, events)
+		}
+	} else if loadErr == nil {
+		_ = os.Remove(sibling(sessionRef, eventsExt))
+	}
 	if loadErr != nil {
 		if at.starting && (known || errors.Is(loadErr, errSessionNotFound)) {
 			// Nothing to record yet. Leave a transcript behind to show that

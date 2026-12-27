@@ -46,6 +46,7 @@ func (a *Agent) Info() protocol.InfoResponse {
 			HookNameSessionEnd,
 			HookNameStop,
 			HookNameUserPromptSubmit,
+			HookNamePostToolUse,
 		},
 		Capabilities: protocol.DeclaredCapabilities{
 			Hooks:              true,
