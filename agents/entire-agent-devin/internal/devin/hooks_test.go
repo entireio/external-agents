@@ -416,3 +416,21 @@ func TestInstallHooks_KeepsModeAndSymlink(t *testing.T) {
 		t.Error("hooks not installed")
 	}
 }
+
+func TestWriteHooksFile_CreatesTargetOfDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "shared.json")
+	path := filepath.Join(dir, "hooks.v1.json")
+	if err := os.Symlink("shared.json", path); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := writeHooksFile(path, map[string]json.RawMessage{"Stop": json.RawMessage(`[]`)}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("symlink was replaced: %v, %v", info, err)
+	}
+	if data, err := os.ReadFile(target); err != nil || !strings.Contains(string(data), "Stop") {
+		t.Errorf("target = %q, %v", data, err)
+	}
+}

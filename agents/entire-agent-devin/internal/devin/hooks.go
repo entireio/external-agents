@@ -255,6 +255,13 @@ func writeHooksFile(path string, hooks map[string]json.RawMessage) error {
 		if info, err := os.Stat(path); err == nil {
 			mode = info.Mode().Perm()
 		}
+	} else if _, err := os.Lstat(path); err == nil {
+		// A link to a file that does not exist yet: write through it, since a
+		// rename would replace the link. There is no content to lose.
+		if err := os.WriteFile(path, buf.Bytes(), mode); err != nil {
+			return fmt.Errorf("write hooks: %w", err)
+		}
+		return nil
 	}
 	if err := atomicWriteFile(path, buf.Bytes(), mode); err != nil {
 		return fmt.Errorf("write hooks: %w", err)
