@@ -414,8 +414,9 @@ func TestPipeline_ForgedSessionIDStaysInside(t *testing.T) {
 	}))
 }
 
-// cloud is a session with hooks but no local store, which is what Devin's docs
-// describe for cloud: no SessionEnd, and a resume each time the machine wakes.
+// cloud is a session with hooks but no local store. The missing store is assumed.
+// Devin's docs do say that cloud never fires SessionEnd and that every wake is a
+// resume.
 func (w *world) cloud() *simdevin.Session {
 	s := w.session(id)
 	s.DataHome = ""

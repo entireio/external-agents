@@ -25,8 +25,17 @@ below reaches the checkpoint intact. Where the simulated data comes from:
 | `PreToolUse`, `PostToolUse`, `PostCompaction` payloads | Docs only: [lifecycle hooks](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks) |
 | Claude Code hooks also run | The same `AGENT.md` |
 | Cloud: no `SessionEnd` | Docs only: [hooks overview](https://docs.devin.ai/cli/extensibility/hooks/overview) |
-| Cloud: no local store, `SessionStart` with `resume` on wake | Assumed. Not checked in a cloud session |
+| Cloud: `SessionStart` with `resume` on every wake | Docs only: [lifecycle hooks](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks) |
+| Cloud: no local store | Assumed. Not checked in a cloud session |
 | Desktop uses the `cli-next` store | Reported in [#78](https://github.com/entireio/external-agents/pull/78), not checked here |
+
+## Entire CLI versions
+
+0.11.6 is the oldest CLI that stores Devin sessions. With 0.11.5, every
+`transcript.jsonl` holds empty entries and the checkpoint still looks complete.
+[cli#2804](https://github.com/entireio/cli/pull/2804) fixed that. On 2026-12-27 the
+tests gave the same results on 0.11.6, 0.12.0, 0.12.2, 0.13.1, 0.13.4, 0.13.7,
+0.14.0 and 0.14.1.
 
 ## Proving that the tests can fail
 

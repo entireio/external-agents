@@ -32,7 +32,7 @@ func run(m *testing.M) int {
 		}
 		entire = p
 	}
-	// E2E_DEVIN_AGENT_DIR lets prove-tests-fail.sh build a deliberately broken copy.
+	// E2E_DEVIN_AGENT_DIR lets pipeline/prove build a deliberately broken copy.
 	agentDir := os.Getenv("E2E_DEVIN_AGENT_DIR")
 	if agentDir == "" {
 		agentDir = filepath.Join("..", "..", "agents", "entire-agent-devin")
