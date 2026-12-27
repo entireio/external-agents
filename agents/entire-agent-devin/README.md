@@ -34,7 +34,8 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
 - Cloud sessions are not captured: they have no local session store.
 - Devin's experimental `DEVIN_SESSION_STORE=files` mode is not supported.
 - Devin also runs Claude Code hooks from `.claude/` and `~/.claude/`. Sessions
-  are still credited to Devin when this agent is enabled.
+  are still credited to Devin when this agent is enabled, but if Entire's Claude
+  Code hooks are also installed, each prompt is listed twice.
 
 ## Tests
 

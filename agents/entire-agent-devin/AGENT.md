@@ -70,6 +70,13 @@ By the time `Stop` fires, the store already holds the turn's final reply.
 `.entire/tmp/devin/<session_id>.jsonl`, one user, assistant or tool message per
 line, refreshed by `prepare-transcript` and at `SessionStart`.
 
+Lines are [Entire Transcript Format](https://github.com/entireio/cli/blob/main/transcript/README.md)
+with Devin-only data (role, usage, model, changed files) under a `devin` key.
+Entire's web app renders that format for any agent; on its checkpoint page, any
+other layout from an agent it has no parser for shows up empty. Tool output is
+nested in its call, and lines with nothing to show have type `devin`, which
+readers skip. `compact-transcript` returns the same lines without those extras.
+
 Entire scopes a checkpoint by line offset, so **a line never moves**: messages
 are matched by `message_id`, updated in place, and otherwise appended. Messages
 Devin drops from its chain (compaction, revert) therefore stay. System messages
@@ -97,7 +104,8 @@ existing transcript is kept as is (it was restored from another machine).
 
 - **Double firing with Claude Code.** Devin also runs hooks from
   `.claude/settings.json` and `~/.claude/settings.json`. With this agent enabled
-  Entire still attributes the session to Devin. Where only the Claude Code hooks
+  Entire still attributes the session to Devin. Each prompt is recorded twice in
+  the checkpoint's `prompt.txt` and turn count, because both hooks start a turn. Where only the Claude Code hooks
   are present, Entire tracks Devin sessions as Claude Code, without a transcript.
 - **Resuming on another machine.** Devin resumes from its own store, so restoring
   a checkpoint restores the transcript but not Devin's memory.

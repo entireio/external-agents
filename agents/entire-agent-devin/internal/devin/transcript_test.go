@@ -249,7 +249,7 @@ func TestPrepareTranscript_MessageWithoutIDIsNotDuplicated(t *testing.T) {
 }
 
 func TestPrepareTranscript_Failures(t *testing.T) {
-	restored := []byte(`{"id":"u1","role":"user","text":"restored"}` + "\n")
+	restored := []byte(`{"v":1,"type":"user","id":"u1","content":[{"text":"restored"}],"devin":{"role":"user"}}` + "\n")
 
 	t.Run("unknown session keeps restored transcript", func(t *testing.T) {
 		newStore(t, dataDir(t), "cli")
@@ -353,6 +353,46 @@ func TestCompactRecords(t *testing.T) {
 	want := `{"v":1,"agent":"devin","cli_version":"unknown","type":"assistant","id":"a","content":[{"type":"tool_use","id":"c1","name":"exec","input":{"command":"false"},"result":{"output":"boom","status":"error"}}]}` + "\n"
 	if string(got) != want {
 		t.Errorf("compact =\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Entire's web app only renders an unknown agent's transcript when its lines
+// are Entire Transcript Format, starting with the first.
+func TestEncodeRecords_IsEntireTranscriptFormat(t *testing.T) {
+	records := []record{
+		{ID: "s", Role: roleUser, Text: "summary", Synthetic: true},
+		{ID: "u", Timestamp: "2026-12-27T01:11:56Z", Role: roleUser, Text: "a < b"},
+		{ID: "a", Role: roleAssistant, Text: "ok", Thinking: "hm", Model: "m", Usage: &recordUsage{InputTokens: 1},
+			ToolCalls: []recordToolCall{{ID: "c1", Name: "write", Input: json.RawMessage(`{"file_path":"/f"}`)}}},
+		{ID: "t", Role: roleTool, ToolCallID: "c1", Text: "boom", Failed: true, Files: []string{"/f"}},
+		{ID: "o", Role: roleTool, ToolCallID: "unknown", Text: "orphan"},
+	}
+	data, err := encodeRecords(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeRecords(data); !reflect.DeepEqual(got, records) {
+		t.Errorf("round trip = %+v\nwant %+v", got, records)
+	}
+	wantTypes := []string{roleAssistant, roleUser, roleAssistant, typeHidden, typeHidden}
+	for i, raw := range lines(data) {
+		var line struct {
+			V       int
+			Type    string
+			Content []map[string]any
+		}
+		if err := json.Unmarshal([]byte(raw), &line); err != nil {
+			t.Fatal(err)
+		}
+		if line.V != 1 || line.Type != wantTypes[i] || line.Content == nil {
+			t.Errorf("line %d: want a v1 %q line with a content array: %s", i, wantTypes[i], raw)
+		}
+		if shown := i == 1 || i == 2; shown != (len(line.Content) > 0) {
+			t.Errorf("line %d: shows content = %v, want %v: %s", i, !shown, shown, raw)
+		}
+	}
+	if bytes.Count(data, []byte("boom")) != 1 {
+		t.Errorf("tool output should be stored once:\n%s", data)
 	}
 }
 

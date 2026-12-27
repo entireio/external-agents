@@ -18,35 +18,36 @@ const (
 	roleTool      = "tool"
 )
 
-// record is one line of the Entire-owned Devin transcript: a single user,
-// assistant or tool message read from Devin's session store.
+// record is a single user, assistant or tool message read from Devin's session
+// store, and one line of the Entire-owned Devin transcript (see format.go for
+// how it is written).
 //
 // Entire scopes checkpoints by line offset, so a record keeps its line for the
 // life of the file: records are identified by Devin's message_id, updated in
 // place, and otherwise only appended (see mergeRecords).
 type record struct {
-	ID        string `json:"id"`
-	Timestamp string `json:"timestamp,omitempty"`
-	Role      string `json:"role"`
-	Text      string `json:"text,omitempty"`
+	ID        string
+	Timestamp string
+	Role      string
+	Text      string
 	// Synthetic marks user-role messages the user did not type, such as
 	// compaction summaries.
-	Synthetic bool             `json:"synthetic,omitempty"`
-	Thinking  string           `json:"thinking,omitempty"`
-	Model     string           `json:"model,omitempty"`
-	ToolCalls []recordToolCall `json:"tool_calls,omitempty"`
-	Usage     *recordUsage     `json:"usage,omitempty"`
+	Synthetic bool
+	Thinking  string
+	Model     string
+	ToolCalls []recordToolCall
+	Usage     *recordUsage
 
 	// Tool results only.
-	ToolCallID string   `json:"tool_call_id,omitempty"`
-	Failed     bool     `json:"failed,omitempty"`
-	Files      []string `json:"files,omitempty"`
+	ToolCallID string
+	Failed     bool
+	Files      []string
 }
 
 type recordToolCall struct {
-	ID    string          `json:"id,omitempty"`
-	Name  string          `json:"name"`
-	Input json.RawMessage `json:"input,omitempty"`
+	ID    string
+	Name  string
+	Input json.RawMessage
 }
 
 // recordUsage is one model call's token usage. InputTokens excludes cache
@@ -56,35 +57,6 @@ type recordUsage struct {
 	OutputTokens        int `json:"output_tokens"`
 	CacheReadTokens     int `json:"cache_read_tokens"`
 	CacheCreationTokens int `json:"cache_creation_tokens"`
-}
-
-// decodeRecords parses transcript lines. Each returned record sits at its line
-// offset; a line that does not parse yields a zero record so offsets hold.
-func decodeRecords(data []byte) []record {
-	var records []record
-	for line := range bytes.SplitSeq(data, []byte("\n")) {
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var r record
-		if err := json.Unmarshal(line, &r); err != nil {
-			r = record{}
-		}
-		records = append(records, r)
-	}
-	return records
-}
-
-func encodeRecords(records []record) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	for _, r := range records {
-		if err := enc.Encode(r); err != nil {
-			return nil, fmt.Errorf("encode transcript record: %w", err)
-		}
-	}
-	return buf.Bytes(), nil
 }
 
 // mergeRecords folds the session's current messages into the records already
