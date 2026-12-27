@@ -48,6 +48,9 @@ type recordToolCall struct {
 	ID    string
 	Name  string
 	Input json.RawMessage
+	// Result is set only when the call's tool message is not among the decoded
+	// lines, as when a commit made by the call splits the transcript.
+	Result *toolResult
 }
 
 // recordUsage is one model call's token usage. InputTokens excludes cache
@@ -130,6 +133,21 @@ func (a *Agent) PrepareTranscript(sessionRef string) error {
 }
 
 func syncTranscript(sessionRef string) error {
+	return syncRecords(sessionRef, func(current []record) []record { return current })
+}
+
+// syncBeforeTurn records everything before the turn that prompt starts. Devin
+// may already have stored that prompt; it belongs to the turn, not before it.
+func syncBeforeTurn(sessionRef, prompt string) error {
+	return syncRecords(sessionRef, func(current []record) []record {
+		if n := len(current); n > 0 && current[n-1].Role == roleUser && current[n-1].Text == prompt {
+			return current[:n-1]
+		}
+		return current
+	})
+}
+
+func syncRecords(sessionRef string, limit func([]record) []record) error {
 	sessionID := strings.TrimSuffix(filepath.Base(sessionRef), filepath.Ext(sessionRef))
 	current, err := loadSessionRecords(sessionID)
 	if err != nil {
@@ -139,7 +157,7 @@ func syncTranscript(sessionRef string) error {
 	if err != nil {
 		return err
 	}
-	data, err := encodeRecords(mergeRecords(existing, current))
+	data, err := encodeRecords(mergeRecords(existing, limit(current)))
 	if err != nil {
 		return err
 	}

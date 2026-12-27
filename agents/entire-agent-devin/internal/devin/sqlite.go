@@ -32,8 +32,17 @@ func sessionsDBCandidates(dataDir string) []string {
 // openSessionsDBReadOnly opens a live sessions.db. mode=ro keeps us from
 // creating or changing it; the busy timeout rides out Devin's own writes.
 func openSessionsDBReadOnly(path string) (*sql.DB, error) {
-	escaped := (&url.URL{Path: filepath.ToSlash(path)}).EscapedPath()
-	return sql.Open("sqlite", "file:"+escaped+"?mode=ro&_pragma=busy_timeout(2000)")
+	return sql.Open("sqlite", sqliteURI(filepath.ToSlash(path))+"?mode=ro&_pragma=busy_timeout(2000)")
+}
+
+func sqliteURI(slashPath string) string {
+	escaped := (&url.URL{Path: slashPath}).EscapedPath()
+	if strings.HasPrefix(escaped, "//") {
+		// A Windows share. SQLite would take the server name for a URI
+		// authority, so give it an empty one.
+		escaped = "//" + escaped
+	}
+	return "file:" + escaped
 }
 
 // loadSessionRecords reads a session's active message chain from whichever
@@ -106,14 +115,20 @@ func loadRecordsFromStore(path, sessionID string) ([]record, error) {
 	}
 
 	var records []record
+	seen := map[string]int{}
 	for _, n := range activeChain(nodes, head) {
 		r, keep, err := n.toRecord()
 		if err != nil {
 			return nil, fmt.Errorf("message node %d: %w", n.NodeID, err)
 		}
-		if keep {
-			records = append(records, r)
+		if !keep {
+			continue
 		}
+		// Only derived IDs repeat: two identical messages are still two.
+		if seen[r.ID]++; seen[r.ID] > 1 {
+			r.ID = fmt.Sprintf("%s-%d", r.ID, seen[r.ID])
+		}
+		records = append(records, r)
 	}
 	return records, nil
 }
@@ -259,7 +274,11 @@ func (n messageNode) toRecord() (r record, keep bool, err error) {
 	}
 	if r.ID == "" {
 		// Node IDs change on resume, so derive a stable ID from the content.
-		sum := sha256.Sum256([]byte(msg.Role + "\x00" + msg.Metadata.CreatedAt + "\x00" + msg.ToolCallID + "\x00" + r.Text))
+		key := []string{msg.Role, msg.Metadata.CreatedAt, msg.ToolCallID, r.Text}
+		for _, call := range r.ToolCalls {
+			key = append(key, call.ID)
+		}
+		sum := sha256.Sum256([]byte(strings.Join(key, "\x00")))
 		r.ID = "sha256-" + hex.EncodeToString(sum[:8])
 	}
 	return r, true, nil

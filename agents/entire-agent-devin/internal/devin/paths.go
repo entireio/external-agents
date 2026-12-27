@@ -1,6 +1,8 @@
 package devin
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -40,15 +42,20 @@ func (a *Agent) GetSessionDir(repoPath string) (string, error) {
 	return filepath.Join(protocol.DefaultSessionDir(repoPath), transcriptSubdir), nil
 }
 
-// safePathSessionID replaces runs outside A-Za-z0-9_.- with an underscore
-// and maps an empty ID to "unknown". Dots are preserved; ResolveSessionFile
-// appends .jsonl so even "." and ".." become filenames rather than path
-// segments.
+// safePathSessionID turns a session ID into a filename stem. Devin's IDs are
+// word pairs and pass through unchanged. Anything else has its unsafe
+// characters replaced and a hash added, so different IDs never share a file.
+// ResolveSessionFile appends .jsonl, so even ".." is a filename.
 func safePathSessionID(sessionID string) string {
 	if sessionID == "" {
 		return "unknown"
 	}
-	return sessionIDPathSanitizer.ReplaceAllString(sessionID, "_")
+	safe := sessionIDPathSanitizer.ReplaceAllString(sessionID, "_")
+	if safe == sessionID {
+		return safe
+	}
+	sum := sha256.Sum256([]byte(sessionID))
+	return safe + "-" + hex.EncodeToString(sum[:4])
 }
 
 var sessionIDPathSanitizer = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)

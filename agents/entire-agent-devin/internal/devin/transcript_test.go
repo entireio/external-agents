@@ -248,6 +248,63 @@ func TestPrepareTranscript_MessageWithoutIDIsNotDuplicated(t *testing.T) {
 	}
 }
 
+func TestPrepareTranscript_IdenticalMessagesWithoutIDsAreKept(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	ref := filepath.Join(t.TempDir(), "s1.jsonl")
+	user := `{"role":"user","content":"continue","metadata":{"is_user_input":true}}`
+	putChain(t, db, "s1", user, user)
+	first := prepare(t, ref)
+	if got := decodeRecords(first); len(got) != 2 {
+		t.Fatalf("records = %+v, want both messages", got)
+	}
+	if again := prepare(t, ref); !bytes.Equal(again, first) {
+		t.Errorf("second sync changed the transcript:\n%s", again)
+	}
+}
+
+// A turn cut short never reaches Stop, so the next prompt has to record it.
+func TestParseHook_InterruptedTurnStaysOutOfTheNextOne(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
+	interrupted := []string{
+		`{"message_id":"u1","role":"user","content":"first","metadata":{"is_user_input":true}}`,
+		`{"message_id":"a1","role":"assistant","content":"partial"}`,
+	}
+	next := `{"message_id":"u2","role":"user","content":"second","metadata":{"is_user_input":true}}`
+	for name, stored := range map[string][]string{
+		"prompt not stored yet": interrupted,
+		"prompt already stored": append(slices.Clone(interrupted), next),
+	} {
+		id := strings.ReplaceAll(name, " ", "-")
+		putChain(t, db, id, stored...)
+		event, err := New().ParseHook(HookNameUserPromptSubmit, []byte(`{"prompt":"second","session_id":"`+id+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := New().GetTranscriptPosition(event.SessionRef); err != nil || n != 2 {
+			t.Errorf("%s: turn starts at line %d, %v, want 2", name, n, err)
+		}
+	}
+}
+
+// Devin can commit in the middle of a turn, between a call and its result.
+func TestCompactRecords_StartsCleanlyMidTurn(t *testing.T) {
+	data, err := encodeRecords([]record{
+		{ID: "u", Role: roleUser, Text: "commit it"},
+		{ID: "a", Role: roleAssistant, ToolCalls: []recordToolCall{{ID: "c1", Name: "exec"}}},
+		{ID: "t", Role: roleTool, ToolCallID: "c1", Text: "committed"},
+		{ID: "b", Role: roleAssistant, Text: "done"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, _ := compactRecords(decodeRecords(data))
+	prefix, _ := compactRecords(decodeRecords([]byte(strings.Join(lines(data)[:2], "\n"))))
+	if !bytes.HasPrefix(full, prefix) || len(lines(prefix)) != 2 {
+		t.Errorf("lines before the checkpoint are not a prefix:\n%s\n---\n%s", prefix, full)
+	}
+}
+
 func TestPrepareTranscript_Failures(t *testing.T) {
 	restored := []byte(`{"v":1,"type":"user","id":"u1","content":[{"text":"restored"}],"devin":{"role":"user"}}` + "\n")
 
@@ -269,6 +326,18 @@ func TestPrepareTranscript_Failures(t *testing.T) {
 		}
 		if data, err := os.ReadFile(ref); err != nil || len(data) != 0 {
 			t.Errorf("want empty transcript, got %q, %v", data, err)
+		}
+	})
+	t.Run("blank restore keeps the transcript", func(t *testing.T) {
+		ref := filepath.Join(t.TempDir(), "s1.jsonl")
+		if err := os.WriteFile(ref, restored, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := New().WriteSession(protocol.AgentSessionJSON{SessionRef: ref, NativeData: []byte(" \n")}); err == nil {
+			t.Error("WriteSession accepted blank data")
+		}
+		if got, _ := os.ReadFile(ref); !bytes.Equal(got, restored) {
+			t.Errorf("transcript changed to %q", got)
 		}
 	})
 	t.Run("corrupt store is an error, transcript untouched", func(t *testing.T) {

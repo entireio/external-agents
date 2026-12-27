@@ -109,8 +109,9 @@ func (d *Devin) RunPrompt(ctx context.Context, dir string, prompt string, opts .
 
 func (d *Devin) StartSession(_ context.Context, dir string) (Session, error) {
 	name := fmt.Sprintf("devin-test-%d", time.Now().UnixNano())
+	// Nobody is there to answer a prompt if Devin decides to run a command.
 	s, err := NewTmuxSession(name, dir, []string{"ENTIRE_TEST_TTY"}, d.Binary(),
-		"--permission-mode", "accept-edits", "--respect-workspace-trust", "false", "--process-model", "in-process")
+		"--permission-mode", "dangerous", "--respect-workspace-trust", "false", "--process-model", "in-process")
 	if err != nil {
 		return nil, err
 	}

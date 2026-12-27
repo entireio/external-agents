@@ -1,12 +1,13 @@
 package devin
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
+	"regexp"
 	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
@@ -51,7 +52,13 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		}
 		return event, err
 	case HookNameUserPromptSubmit:
-		return parseTurnStart(input)
+		event, err := parseTurnStart(input)
+		if err == nil && event != nil {
+			// An interrupted turn never reaches Stop. Record what it left
+			// behind so it does not count as part of this one. Best-effort.
+			_ = syncBeforeTurn(event.SessionRef, event.Prompt)
+		}
+		return event, err
 	case HookNameStop:
 		event, err := parseSessionInfoEvent(input, eventTurnEnd)
 		if err == nil && event != nil {
@@ -107,239 +114,208 @@ func hooksFilePath() string {
 	return filepath.Join(protocol.RepoRoot(), ".devin", HooksFileName)
 }
 
-// hookCommand builds the command installed for a hook verb. The entire binary
-// is resolved at install time so hooks work even when the agent's PATH
-// differs; failures are swallowed (`|| true`) so a hook error never blocks
-// Devin's turn.
-func hookCommand(hookName string) string {
-	entire := "entire"
-	if path, err := exec.LookPath("entire"); err == nil && strings.TrimSpace(path) != "" {
-		entire = path
-	}
-	return fmt.Sprintf("sh -c 'if command -v %s >/dev/null 2>&1; then %s hooks devin %s >/dev/null 2>&1 || true; fi'", shellQuote(entire), shellQuote(entire), hookName)
+// lifecycleHooks maps each Devin event to the verb it runs.
+var lifecycleHooks = []struct{ event, verb string }{
+	{"SessionStart", HookNameSessionStart},
+	{"SessionEnd", HookNameSessionEnd},
+	{"Stop", HookNameStop},
+	{"UserPromptSubmit", HookNameUserPromptSubmit},
 }
 
-// shellQuote makes a string safe for single-quoted sh interpolation.
-func shellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	if !strings.ContainsAny(s, " \t\n'\"\\$`&|;<>()*?[]#~%") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+// hookCommand builds the command installed for a hook verb. The hooks file is
+// often committed, so it names plain `entire`, resolved through PATH when the
+// hook runs, rather than this machine's path. Failures are swallowed so a hook
+// error never blocks Devin's turn.
+func hookCommand(verb string) string {
+	return fmt.Sprintf("sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi'", verb)
 }
 
-// InstallHooks installs Devin hooks in .devin/hooks.v1.json.
-// If force is true, removes existing Entire hooks before installing.
-// Returns the number of hooks installed.
+// entireHookPattern matches commands this agent installed, including earlier
+// versions that named entire by its full, possibly quoted, path.
+var entireHookPattern = regexp.MustCompile(`\bentire(\.exe)?['"]* hooks devin (session-start|session-end|stop|user-prompt-submit)\b`)
+
+func isEntireHook(command string) bool {
+	return entireHookPattern.MatchString(command)
+}
+
+// InstallHooks installs Devin hooks in .devin/hooks.v1.json, replacing any
+// outdated Entire hooks, and returns how many events it changed. With force,
+// current hooks are rewritten too. Everything else in the file is preserved.
 func (a *Agent) InstallHooks(_ bool, force bool) (int, error) {
-	hooksPath := hooksFilePath()
-
-	// The whole file is the hooks object; use a raw map to preserve unknown
-	// event types on round-trip.
-	rawHooks := make(map[string]json.RawMessage)
-	if existingData, readErr := os.ReadFile(hooksPath); readErr == nil {
-		if err := json.Unmarshal(existingData, &rawHooks); err != nil {
-			return 0, fmt.Errorf("failed to parse existing %s: %w", HooksFileName, err)
-		}
-	}
-
-	// Parse only the hook types we manage
-	var sessionStart, sessionEnd, stop, userPromptSubmit []HookMatcher
-	parseHookType(rawHooks, "SessionStart", &sessionStart)
-	parseHookType(rawHooks, "SessionEnd", &sessionEnd)
-	parseHookType(rawHooks, "Stop", &stop)
-	parseHookType(rawHooks, "UserPromptSubmit", &userPromptSubmit)
-
-	// If force is true, remove all existing Entire hooks first
-	if force {
-		sessionStart = removeEntireHooks(sessionStart)
-		sessionEnd = removeEntireHooks(sessionEnd)
-		stop = removeEntireHooks(stop)
-		userPromptSubmit = removeEntireHooks(userPromptSubmit)
-	}
-
-	// Define hook commands
-	sessionStartCmd := hookCommand(HookNameSessionStart)
-	sessionEndCmd := hookCommand(HookNameSessionEnd)
-	stopCmd := hookCommand(HookNameStop)
-	userPromptSubmitCmd := hookCommand(HookNameUserPromptSubmit)
-
-	count := 0
-
-	// Add hooks if they don't exist
-	if !hookCommandExists(sessionStart, sessionStartCmd) {
-		sessionStart = addHookToMatcher(sessionStart, sessionStartCmd)
-		count++
-	}
-	if !hookCommandExists(sessionEnd, sessionEndCmd) {
-		sessionEnd = addHookToMatcher(sessionEnd, sessionEndCmd)
-		count++
-	}
-	if !hookCommandExists(stop, stopCmd) {
-		stop = addHookToMatcher(stop, stopCmd)
-		count++
-	}
-	if !hookCommandExists(userPromptSubmit, userPromptSubmitCmd) {
-		userPromptSubmit = addHookToMatcher(userPromptSubmit, userPromptSubmitCmd)
-		count++
-	}
-
-	if count == 0 {
-		return 0, nil // All hooks already installed
-	}
-
-	// Marshal modified hook types back to rawHooks
-	marshalHookType(rawHooks, "SessionStart", sessionStart)
-	marshalHookType(rawHooks, "SessionEnd", sessionEnd)
-	marshalHookType(rawHooks, "Stop", stop)
-	marshalHookType(rawHooks, "UserPromptSubmit", userPromptSubmit)
-
-	// Write back to file
-	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o750); err != nil {
-		return 0, fmt.Errorf("failed to create .devin directory: %w", err)
-	}
-	output, err := json.MarshalIndent(rawHooks, "", "  ")
+	path := hooksFilePath()
+	hooks, err := readHooksFile(path)
 	if err != nil {
-		return 0, fmt.Errorf("failed to marshal hooks: %w", err)
+		return 0, err
 	}
-	output = append(output, '\n')
-	if err := os.WriteFile(hooksPath, output, 0o600); err != nil {
-		return 0, fmt.Errorf("failed to write %s: %w", HooksFileName, err)
+	count := 0
+	for _, h := range lifecycleHooks {
+		command := hookCommand(h.verb)
+		others, installed, err := splitEntireHooks(hooks[h.event])
+		if err != nil {
+			return 0, fmt.Errorf("%s: %s: %w", path, h.event, err)
+		}
+		if !force && len(installed) == 1 && installed[0] == command {
+			continue
+		}
+		matcher, err := marshalJSON(map[string]any{
+			"matcher": "",
+			"hooks":   []map[string]string{{"type": "command", "command": command}},
+		})
+		if err != nil {
+			return 0, err
+		}
+		if hooks[h.event], err = marshalJSON(append(others, matcher)); err != nil {
+			return 0, err
+		}
+		count++
 	}
-	return count, nil
+	if count == 0 {
+		return 0, nil
+	}
+	return count, writeHooksFile(path, hooks)
 }
 
 // UninstallHooks removes Entire hooks from .devin/hooks.v1.json.
 func (a *Agent) UninstallHooks() error {
-	hooksPath := hooksFilePath()
-	data, err := os.ReadFile(hooksPath)
+	path := hooksFilePath()
+	hooks, err := readHooksFile(path)
 	if err != nil {
-		return nil //nolint:nilerr // No hooks file means nothing to uninstall
+		return err
 	}
-
-	rawHooks := make(map[string]json.RawMessage)
-	if err := json.Unmarshal(data, &rawHooks); err != nil {
-		return fmt.Errorf("failed to parse %s: %w", HooksFileName, err)
+	changed := false
+	for _, h := range lifecycleHooks {
+		others, installed, err := splitEntireHooks(hooks[h.event])
+		if err != nil {
+			return fmt.Errorf("%s: %s: %w", path, h.event, err)
+		}
+		if len(installed) == 0 {
+			continue
+		}
+		changed = true
+		if len(others) == 0 {
+			delete(hooks, h.event)
+		} else if hooks[h.event], err = marshalJSON(others); err != nil {
+			return err
+		}
 	}
-
-	// Parse only the hook types we need to modify
-	var sessionStart, sessionEnd, stop, userPromptSubmit []HookMatcher
-	parseHookType(rawHooks, "SessionStart", &sessionStart)
-	parseHookType(rawHooks, "SessionEnd", &sessionEnd)
-	parseHookType(rawHooks, "Stop", &stop)
-	parseHookType(rawHooks, "UserPromptSubmit", &userPromptSubmit)
-
-	// Remove Entire hooks from all hook types
-	marshalHookType(rawHooks, "SessionStart", removeEntireHooks(sessionStart))
-	marshalHookType(rawHooks, "SessionEnd", removeEntireHooks(sessionEnd))
-	marshalHookType(rawHooks, "Stop", removeEntireHooks(stop))
-	marshalHookType(rawHooks, "UserPromptSubmit", removeEntireHooks(userPromptSubmit))
-
-	output, err := json.MarshalIndent(rawHooks, "", "  ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal hooks: %w", err)
+	if !changed {
+		return nil
 	}
-	output = append(output, '\n')
-	if err := os.WriteFile(hooksPath, output, 0o600); err != nil {
-		return fmt.Errorf("failed to write %s: %w", HooksFileName, err)
-	}
-	return nil
+	return writeHooksFile(path, hooks)
 }
 
 // AreHooksInstalled checks if Entire hooks are installed.
 func (a *Agent) AreHooksInstalled() bool {
-	data, err := os.ReadFile(hooksFilePath())
+	hooks, err := readHooksFile(hooksFilePath())
 	if err != nil {
 		return false
 	}
+	_, installed, err := splitEntireHooks(hooks["Stop"])
+	return err == nil && len(installed) > 0
+}
 
-	rawHooks := make(map[string]json.RawMessage)
-	if err := json.Unmarshal(data, &rawHooks); err != nil {
-		return false
+// readHooksFile returns the hooks file as raw JSON per event, or an empty map
+// when there is no file.
+func readHooksFile(path string) (map[string]json.RawMessage, error) {
+	hooks := map[string]json.RawMessage{}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return hooks, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("read hooks: %w", err)
+	}
+	if err := json.Unmarshal(data, &hooks); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if hooks == nil { // the file holds null
+		hooks = map[string]json.RawMessage{}
+	}
+	return hooks, nil
+}
 
-	// Check for at least one of our hooks
-	var stop []HookMatcher
-	parseHookType(rawHooks, "Stop", &stop)
-	for _, matcher := range stop {
-		for _, hook := range matcher.Hooks {
+func writeHooksFile(path string, hooks map[string]json.RawMessage) error {
+	compact, err := marshalJSON(hooks)
+	if err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, compact, "", "  "); err != nil {
+		return fmt.Errorf("format hooks: %w", err)
+	}
+	buf.WriteByte('\n')
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return fmt.Errorf("create .devin directory: %w", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		return fmt.Errorf("write hooks: %w", err)
+	}
+	return nil
+}
+
+// splitEntireHooks separates an event's matchers into those without Entire's
+// hooks and the Entire commands found. Matchers stay raw JSON so fields this
+// agent does not know, such as timeout, survive. A shape it cannot read is an
+// error, never a reason to drop the user's configuration.
+func splitEntireHooks(raw json.RawMessage) (others []json.RawMessage, installed []string, err error) {
+	if len(raw) == 0 {
+		return nil, nil, nil
+	}
+	var matchers []json.RawMessage
+	if err := json.Unmarshal(raw, &matchers); err != nil {
+		return nil, nil, fmt.Errorf("unexpected hook format: %w", err)
+	}
+	for _, rawMatcher := range matchers {
+		var matcher map[string]json.RawMessage
+		if err := json.Unmarshal(rawMatcher, &matcher); err != nil {
+			return nil, nil, fmt.Errorf("unexpected matcher format: %w", err)
+		}
+		var entries []json.RawMessage
+		if len(matcher["hooks"]) > 0 {
+			if err := json.Unmarshal(matcher["hooks"], &entries); err != nil {
+				return nil, nil, fmt.Errorf("unexpected hooks list: %w", err)
+			}
+		}
+		var kept []json.RawMessage
+		for _, entry := range entries {
+			var hook struct {
+				Command string `json:"command"`
+			}
+			if err := json.Unmarshal(entry, &hook); err != nil {
+				return nil, nil, fmt.Errorf("unexpected hook entry: %w", err)
+			}
 			if isEntireHook(hook.Command) {
-				return true
+				installed = append(installed, hook.Command)
+			} else {
+				kept = append(kept, entry)
 			}
 		}
-	}
-	return false
-}
-
-// Helper functions for hook management
-
-// parseHookType parses a specific hook type from rawHooks into the target slice.
-// Silently ignores parse errors (leaves target unchanged).
-func parseHookType(rawHooks map[string]json.RawMessage, hookType string, target *[]HookMatcher) {
-	if data, ok := rawHooks[hookType]; ok {
-		_ = json.Unmarshal(data, target)
-	}
-}
-
-// marshalHookType marshals a hook type back to rawHooks.
-// If the slice is empty, removes the key from rawHooks.
-func marshalHookType(rawHooks map[string]json.RawMessage, hookType string, matchers []HookMatcher) {
-	if len(matchers) == 0 {
-		delete(rawHooks, hookType)
-		return
-	}
-	data, err := json.Marshal(matchers)
-	if err == nil {
-		rawHooks[hookType] = data
-	}
-}
-
-func hookCommandExists(matchers []HookMatcher, command string) bool {
-	for _, matcher := range matchers {
-		for _, hook := range matcher.Hooks {
-			if hook.Command == command {
-				return true
-			}
+		if len(kept) == len(entries) {
+			others = append(others, rawMatcher)
+			continue
 		}
+		if len(kept) == 0 {
+			continue
+		}
+		if matcher["hooks"], err = marshalJSON(kept); err != nil {
+			return nil, nil, err
+		}
+		rest, err := marshalJSON(matcher)
+		if err != nil {
+			return nil, nil, err
+		}
+		others = append(others, rest)
 	}
-	return false
+	return others, installed, nil
 }
 
-// addHookToMatcher appends the command to the empty-string matcher group,
-// creating it if needed. All Devin lifecycle hooks use the empty matcher.
-func addHookToMatcher(matchers []HookMatcher, command string) []HookMatcher {
-	entry := HookEntry{Type: "command", Command: command}
-	for i, matcher := range matchers {
-		if matcher.Matcher == "" {
-			matchers[i].Hooks = append(matchers[i].Hooks, entry)
-			return matchers
-		}
+// marshalJSON encodes v without escaping the <, > and & common in commands.
+func marshalJSON(v any) (json.RawMessage, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, fmt.Errorf("encode hooks: %w", err)
 	}
-	return append(matchers, HookMatcher{Matcher: "", Hooks: []HookEntry{entry}})
-}
-
-// isEntireHook checks if a command is an Entire hook installed by this agent.
-func isEntireHook(command string) bool {
-	return strings.Contains(command, " hooks devin ") || strings.HasPrefix(command, "entire ")
-}
-
-// removeEntireHooks removes all Entire hooks from a list of matchers.
-func removeEntireHooks(matchers []HookMatcher) []HookMatcher {
-	result := make([]HookMatcher, 0, len(matchers))
-	for _, matcher := range matchers {
-		filteredHooks := make([]HookEntry, 0, len(matcher.Hooks))
-		for _, hook := range matcher.Hooks {
-			if !isEntireHook(hook.Command) {
-				filteredHooks = append(filteredHooks, hook)
-			}
-		}
-		// Only keep the matcher if it has hooks remaining
-		if len(filteredHooks) > 0 {
-			matcher.Hooks = filteredHooks
-			result = append(result, matcher)
-		}
-	}
-	return result
+	return bytes.TrimSpace(buf.Bytes()), nil
 }

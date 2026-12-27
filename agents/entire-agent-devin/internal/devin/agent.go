@@ -6,11 +6,13 @@
 package devin
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
@@ -118,7 +120,7 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 	if session.SessionRef == "" {
 		return errors.New("session reference (transcript path) is required")
 	}
-	if len(session.NativeData) == 0 {
+	if len(bytes.TrimSpace(session.NativeData)) == 0 {
 		return errors.New("session has no native data to write")
 	}
 
@@ -138,4 +140,14 @@ func (a *Agent) ReadTranscript(sessionRef string) ([]byte, error) {
 		return nil, fmt.Errorf("failed to read transcript: %w", err)
 	}
 	return data, nil
+}
+
+var plainShellWord = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// shellQuote quotes s for sh unless it is plainly safe.
+func shellQuote(s string) string {
+	if plainShellWord.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

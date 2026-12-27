@@ -1,19 +1,5 @@
 package devin
 
-// HookMatcher matches hooks to tool-name regex patterns.
-// Same shape as Claude Code's matcher config — Devin's hooks.v1.json uses the
-// Claude Code hook format, where matcher is a regex over tool_name.
-type HookMatcher struct {
-	Matcher string      `json:"matcher"`
-	Hooks   []HookEntry `json:"hooks"`
-}
-
-// HookEntry represents a single hook command.
-type HookEntry struct {
-	Type    string `json:"type"`
-	Command string `json:"command"`
-}
-
 // sessionInfoRaw is the JSON payload of SessionStart/Stop/SessionEnd hooks.
 // Devin payloads carry no transcript_path or cwd (verified live, 3000.18.13);
 // the transcript location is derived from session_id instead.

@@ -4,12 +4,20 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
 // liveSessionID is the word-pair session ID captured from a live devin run.
 const liveSessionID = "snowy-efraasia"
+
+type hookMatcher struct {
+	Matcher string `json:"matcher"`
+	Hooks   []struct {
+		Command string `json:"command"`
+	} `json:"hooks"`
+}
 
 // Payloads below are verbatim captures from devin 3000.2.17 (see AGENT.md).
 
@@ -101,7 +109,7 @@ func setupHooksTestRepo(t *testing.T) string {
 	return tmpDir
 }
 
-func readHooksFile(t *testing.T, repoDir string) map[string]json.RawMessage {
+func installedHooks(t *testing.T, repoDir string) map[string]json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(repoDir, ".devin", HooksFileName))
 	if err != nil {
@@ -126,14 +134,14 @@ func TestInstallHooks_FreshInstall(t *testing.T) {
 		t.Errorf("count = %d, want 4", count)
 	}
 
-	rawHooks := readHooksFile(t, repoDir)
+	rawHooks := installedHooks(t, repoDir)
 	for _, event := range []string{"SessionStart", "SessionEnd", "Stop", "UserPromptSubmit"} {
 		if _, ok := rawHooks[event]; !ok {
 			t.Errorf("hooks file missing event %q", event)
 		}
 	}
 
-	var stop []HookMatcher
+	var stop []hookMatcher
 	if err := json.Unmarshal(rawHooks["Stop"], &stop); err != nil {
 		t.Fatalf("parse Stop: %v", err)
 	}
@@ -184,9 +192,9 @@ func TestInstallHooks_PreservesForeignHooks(t *testing.T) {
 		t.Fatalf("InstallHooks: %v", err)
 	}
 
-	rawHooks := readHooksFile(t, repoDir)
+	rawHooks := installedHooks(t, repoDir)
 
-	var preToolUse []HookMatcher
+	var preToolUse []hookMatcher
 	if err := json.Unmarshal(rawHooks["PreToolUse"], &preToolUse); err != nil {
 		t.Fatalf("parse PreToolUse: %v", err)
 	}
@@ -194,7 +202,7 @@ func TestInstallHooks_PreservesForeignHooks(t *testing.T) {
 		t.Errorf("foreign PreToolUse hook not preserved: %+v", preToolUse)
 	}
 
-	var stop []HookMatcher
+	var stop []hookMatcher
 	if err := json.Unmarshal(rawHooks["Stop"], &stop); err != nil {
 		t.Fatalf("parse Stop: %v", err)
 	}
@@ -237,8 +245,8 @@ func TestUninstallHooks_RemovesOnlyEntireHooks(t *testing.T) {
 		t.Error("AreHooksInstalled = true after uninstall")
 	}
 
-	rawHooks := readHooksFile(t, repoDir)
-	var stop []HookMatcher
+	rawHooks := installedHooks(t, repoDir)
+	var stop []hookMatcher
 	if err := json.Unmarshal(rawHooks["Stop"], &stop); err != nil {
 		t.Fatalf("parse Stop: %v", err)
 	}
@@ -265,8 +273,8 @@ func TestInstallHooks_Force(t *testing.T) {
 		t.Errorf("force install count = %d, want 4", count)
 	}
 
-	rawHooks := readHooksFile(t, repoDir)
-	var stop []HookMatcher
+	rawHooks := installedHooks(t, repoDir)
+	var stop []hookMatcher
 	if err := json.Unmarshal(rawHooks["Stop"], &stop); err != nil {
 		t.Fatalf("parse Stop: %v", err)
 	}
@@ -283,5 +291,98 @@ func TestAreHooksInstalled_NoFile(t *testing.T) {
 	setupHooksTestRepo(t)
 	if New().AreHooksInstalled() {
 		t.Error("AreHooksInstalled = true with no hooks file")
+	}
+}
+
+func writeHooks(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(setupHooksTestRepo(t), ".devin", HooksFileName)
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readString(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestInstallHooks_ReplacesOutdatedEntireHooks(t *testing.T) {
+	for _, old := range []string{
+		`sh -c 'if command -v /Users/a/bin/entire >/dev/null 2>&1; then /Users/a/bin/entire hooks devin stop >/dev/null 2>&1 || true; fi'`,
+		`sh -c 'if command -v '/Users/a b/entire' >/dev/null 2>&1; then '/Users/a b/entire' hooks devin stop >/dev/null 2>&1 || true; fi'`,
+	} {
+		quoted, _ := json.Marshal(old)
+		path := writeHooks(t, `{"Stop":[{"matcher":"","hooks":[{"type":"command","command":`+string(quoted)+`}]}]}`)
+		if n, err := New().InstallHooks(false, false); err != nil || n != 4 {
+			t.Fatalf("InstallHooks = %d, %v, want 4 changed", n, err)
+		}
+		got := readString(t, path)
+		if strings.Contains(got, "/Users/") || strings.Count(got, "entire hooks devin stop") != 1 {
+			t.Errorf("outdated hook not replaced:\n%s", got)
+		}
+	}
+}
+
+func TestHooks_PreserveUserConfiguration(t *testing.T) {
+	const user = `{"PreToolUse":{"any":"shape"},"Stop":[` +
+		`{"matcher":"","note":"mine","hooks":[{"type":"command","command":"entire status && echo a > b","timeout":5},{"type":"prompt","prompt":"check"}]},` +
+		`{"matcher":"x","hooks":[{"type":"command","command":"entire hooks claude-code stop"}]}]}`
+	path := writeHooks(t, user)
+	a := New()
+	if a.AreHooksInstalled() {
+		t.Error("the user's own entire commands are not this agent's hooks")
+	}
+	if _, err := a.InstallHooks(false, true); err != nil {
+		t.Fatal(err)
+	}
+	if !a.AreHooksInstalled() {
+		t.Error("hooks not installed")
+	}
+	if err := a.UninstallHooks(); err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal([]byte(readString(t, path)), &got); err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal([]byte(user), &want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("after install and uninstall:\n%v\nwant\n%v", got, want)
+	}
+}
+
+func TestHooks_UnreadableConfigurationIsLeftAlone(t *testing.T) {
+	for _, content := range []string{
+		`not json`,
+		`{"Stop":{"hooks":[]}}`,
+		`{"Stop":["text"]}`,
+		`{"Stop":[{"hooks":[{"command":7}]}]}`,
+	} {
+		path := writeHooks(t, content)
+		if _, err := New().InstallHooks(false, false); err == nil {
+			t.Errorf("InstallHooks accepted %s", content)
+		}
+		if err := New().UninstallHooks(); err == nil {
+			t.Errorf("UninstallHooks accepted %s", content)
+		}
+		if got := readString(t, path); got != content {
+			t.Errorf("%s became %s", content, got)
+		}
+	}
+}
+
+func TestInstallHooks_NullFile(t *testing.T) {
+	writeHooks(t, `null`)
+	if n, err := New().InstallHooks(false, false); err != nil || n != 4 {
+		t.Errorf("InstallHooks = %d, %v", n, err)
 	}
 }

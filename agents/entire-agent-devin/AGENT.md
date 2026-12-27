@@ -13,7 +13,8 @@ instead builds a transcript from Devin's live SQLite session store.
 ## Hooks
 
 Installed in `.devin/hooks.v1.json`: Claude Code's hook format, except the hooks
-object is the whole file (no `"hooks"` wrapper).
+object is the whole file (no `"hooks"` wrapper). Commands name plain `entire`, so
+the file can be committed; `entire` must be on the `PATH` Devin runs with.
 
 | Devin hook | `entire hooks devin <verb>` | Event |
 |---|---|---|
@@ -68,7 +69,8 @@ By the time `Stop` fires, the store already holds the turn's final reply.
 ## Entire's transcript
 
 `.entire/tmp/devin/<session_id>.jsonl`, one user, assistant or tool message per
-line, refreshed by `prepare-transcript` and at `SessionStart`.
+line, refreshed by `prepare-transcript` and at `SessionStart` and `UserPromptSubmit`
+(an interrupted turn fires no `Stop`).
 
 Lines are [Entire Transcript Format](https://github.com/entireio/cli/blob/main/transcript/README.md)
 with Devin-only data (role, usage, model, changed files) under a `devin` key.

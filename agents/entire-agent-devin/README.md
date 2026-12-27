@@ -29,6 +29,8 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
 
 ## Known limitations
 
+- `entire` must be on the `PATH` Devin runs with, or hooks do nothing. Check this
+  first if a session started from a desktop app is not captured.
 - Devin resumes from its own store, so a restored checkpoint brings back the
   transcript but not Devin's memory of the conversation.
 - Cloud sessions are not captured: they have no local session store.

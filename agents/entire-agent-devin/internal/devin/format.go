@@ -98,8 +98,12 @@ func toLines(records []record) []transcriptLine {
 				line.Content = append(line.Content, contentBlock{Type: "text", Text: r.Text})
 			}
 			for _, call := range r.ToolCalls {
+				result := results[call.ID]
+				if result == nil {
+					result = call.Result
+				}
 				line.Content = append(line.Content, contentBlock{
-					Type: "tool_use", ID: call.ID, Name: call.Name, Input: call.Input, Result: results[call.ID],
+					Type: "tool_use", ID: call.ID, Name: call.Name, Input: call.Input, Result: result,
 				})
 			}
 		case r.Role != roleTool || !calls[r.ToolCallID]:
@@ -133,7 +137,8 @@ func encodeRecords(records []record) ([]byte, error) {
 // offset; a line that does not parse yields a zero record so offsets hold.
 func decodeRecords(data []byte) []record {
 	var records []record
-	outputs := map[string]string{}
+	results := map[string]*toolResult{}
+	answered := map[string]bool{}
 	for raw := range bytes.SplitSeq(data, []byte("\n")) {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
@@ -156,14 +161,22 @@ func decodeRecords(data []byte) []record {
 			}
 			r.ToolCalls = append(r.ToolCalls, recordToolCall{ID: block.ID, Name: block.Name, Input: block.Input})
 			if block.Result != nil {
-				outputs[block.ID] = block.Result.Output
+				results[block.ID] = block.Result
 			}
 		}
 		records = append(records, r)
 	}
 	for i, r := range records {
-		if output, ok := outputs[r.ToolCallID]; ok && r.Role == roleTool {
-			records[i].Text = output
+		if result := results[r.ToolCallID]; result != nil && r.Role == roleTool {
+			records[i].Text = result.Output
+			answered[r.ToolCallID] = true
+		}
+	}
+	for _, r := range records {
+		for i, call := range r.ToolCalls {
+			if !answered[call.ID] {
+				r.ToolCalls[i].Result = results[call.ID]
+			}
 		}
 	}
 	return records
