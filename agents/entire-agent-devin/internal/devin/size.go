@@ -2,14 +2,18 @@ package devin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
 // maxTranscriptBytes keeps the transcript under the 10 MB Entire accepts from
 // an agent. Past that it saves no checkpoint for the turn at all.
 const maxTranscriptBytes = 9 << 20
+
+var errTooLong = errors.New("session has too many messages to save")
 
 // encodeRecords writes records as transcript lines. When they do not fit in
 // maxTranscriptBytes, the longest texts lose their middle, and if that is not
@@ -48,7 +52,7 @@ func encodeRecords(records []record) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > maxTranscriptBytes {
-		return nil, fmt.Errorf("session has too many messages to save (%d)", len(records))
+		return nil, fmt.Errorf("%w: %d", errTooLong, len(records))
 	}
 	return data, nil
 }
@@ -83,14 +87,29 @@ func shortenText(s string, limit int) string {
 	if len(s) <= limit || strings.Contains(s, "bytes left out by Entire") && len(s) <= limit+200 {
 		return s
 	}
-	head, tail := limit/2, len(s)-limit/2
-	for head > 0 && !utf8.RuneStart(s[head]) {
-		head--
+	// Cut between lines, or else between words. Entire removes secrets later, by
+	// their shape, and would not recognize half of one. Without such a place the
+	// half is left out.
+	head, tail := strings.ToValidUTF8(s[:limit/2], ""), strings.ToValidUTF8(s[len(s)-limit/2:], "")
+	if i := strings.LastIndexByte(head, '\n'); i >= 0 {
+		head = head[:i]
+	} else {
+		i := strings.LastIndexFunc(head, betweenWords)
+		head = head[:max(i, 0)]
 	}
-	for tail < len(s) && !utf8.RuneStart(s[tail]) {
-		tail++
+	if i := strings.IndexByte(tail, '\n'); i >= 0 {
+		tail = tail[i+1:]
+	} else if i := strings.IndexFunc(tail, betweenWords); i >= 0 {
+		tail = tail[i:]
+	} else {
+		tail = ""
 	}
-	return s[:head] + "\n" + leftOut(tail-head) + "\n" + s[tail:]
+	return head + "\n" + leftOut(len(s)-len(head)-len(tail)) + "\n" + tail
+}
+
+// betweenWords reports whether r is a character that no token contains.
+func betweenWords(r rune) bool {
+	return r >= utf8.RuneSelf || !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-+/=.~%:@$!#&*", r)
 }
 
 // shortenInput shortens the strings in a tool call's input, keeping its shape

@@ -98,21 +98,21 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		event.Model = latestModel(raw.SessionID)
 		endTurn(ref)
 	case HookNameSessionEnd:
-		endTurn(ref)
+		_ = syncOpenTurn(ref) // an interrupted turn fires no Stop
 		endSession(ref)
 	}
 	return event, nil
 }
 
 // endTurn records the turn that just ended and closes it. A turn that could not
-// be recorded stays open for PrepareTranscript to try again.
+// be recorded stays open for PrepareTranscript to report.
 func endTurn(sessionRef string) {
 	t := readTurn(sessionRef)
 	if t == nil {
 		t = &turn{Started: time.Now().UTC().Format(time.RFC3339Nano)}
 		_ = writeTurn(sessionRef, *t)
 	}
-	if t.Open && syncTurn(sessionRef) == nil {
+	if syncEndedTurn(sessionRef) == nil {
 		t.Open = false
 		_ = writeTurn(sessionRef, *t)
 	}
@@ -122,8 +122,8 @@ func endTurn(sessionRef string) {
 
 // hooksFilePath returns the file behind .devin/hooks.v1.json, which need not
 // exist yet. Teams may link it to another file in the repository, but a link
-// that leaves the repository is refused: a repository could commit one to have
-// some other file on the machine rewritten.
+// that leaves the repository, or leads into its git directory, is refused: a
+// repository could commit one to have some other file rewritten.
 func hooksFilePath() (string, error) {
 	root, err := filepath.EvalSymlinks(protocol.RepoRoot())
 	if err != nil {
@@ -137,8 +137,15 @@ func hooksFilePath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve hooks file: %w", err)
 	}
-	if rel, err := filepath.Rel(root, target); err != nil || !filepath.IsLocal(rel) {
-		return "", fmt.Errorf("refusing %s: it links outside the repository", filepath.Join(".devin", HooksFileName))
+	rel, err := filepath.Rel(root, target)
+	isGit := func(name string) bool { return strings.EqualFold(name, ".git") }
+	inGit := slices.ContainsFunc(strings.Split(filepath.ToSlash(rel), "/"), isGit)
+	if dir, err := filepath.EvalSymlinks(gitCommonDir(root)); err == nil && !inGit { // it can have another name
+		inside, err := filepath.Rel(dir, target)
+		inGit = err == nil && filepath.IsLocal(inside)
+	}
+	if err != nil || !filepath.IsLocal(rel) || inGit {
+		return "", fmt.Errorf("refusing %s: it links outside the repository's files", filepath.Join(".devin", HooksFileName))
 	}
 	return target, nil
 }

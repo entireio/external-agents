@@ -3,6 +3,7 @@ package devin
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -563,5 +564,39 @@ func TestInstallHooks_RefusesOldEntire(t *testing.T) {
 		if _, statErr := os.Stat(filepath.Join(repo, ".devin")); (statErr == nil) != ok {
 			t.Errorf("Entire %q: hooks file written: %v, want %v", version, statErr == nil, ok)
 		}
+	}
+}
+
+// Inside the working tree, but git's own.
+func TestInstallHooks_RefusesLinksIntoTheGitDirectory(t *testing.T) {
+	repo := newRepo(t).repo
+	if err := os.Mkdir(filepath.Join(repo, ".devin"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", ".git", "index.lock"), filepath.Join(repo, ".devin", HooksFileName)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := New().InstallHooks(false, false); err == nil {
+		t.Error("InstallHooks followed the link")
+	}
+	if _, err := os.Lstat(filepath.Join(repo, ".git", "index.lock")); !os.IsNotExist(err) {
+		t.Errorf("index.lock was created: %v", err)
+	}
+}
+
+func TestInstallHooks_RefusesLinksIntoASeparateGitDirectory(t *testing.T) {
+	repo := t.TempDir()
+	t.Setenv("ENTIRE_REPO_ROOT", repo)
+	if out, err := exec.Command("git", "init", "-q", "--separate-git-dir", filepath.Join(repo, "store"), repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.Mkdir(filepath.Join(repo, ".devin"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "store", "index.lock"), filepath.Join(repo, ".devin", HooksFileName)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := New().InstallHooks(false, false); err == nil {
+		t.Error("InstallHooks followed the link")
 	}
 }

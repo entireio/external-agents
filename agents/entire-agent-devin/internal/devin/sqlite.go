@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,9 @@ var errSessionNotFound = errors.New("session not found in any Devin session stor
 // errNoStore means there is no local Devin store at all, as in a cloud session.
 var errNoStore = fmt.Errorf("%w: there is none", errSessionNotFound)
 
+// compactedText stands in for the summary Devin writes when it compacts.
+const compactedText = "[Entire] Devin compacted the conversation here. Its summary is not saved."
+
 // storedSession is a session as read from one store.
 type storedSession struct {
 	// records is the active conversation, oldest first.
@@ -30,6 +34,9 @@ type storedSession struct {
 	// stored returns every message kept for the session by ID, including those
 	// no longer in the conversation.
 	stored func() map[string]record
+	// cutAt is the ID of the summary the conversation starts with when Devin
+	// compacted it and nothing leads to what came before, or "".
+	cutAt string
 	// updated is when the newest message was stored, in Unix seconds.
 	updated int64
 }
@@ -144,7 +151,8 @@ func loadFromStore(path, sessionID string) (*storedSession, error) {
 	}
 
 	s := &storedSession{}
-	chain, complete := activeChain(nodes, head)
+	summaries := summarySources(nodes)
+	chain, complete := conversation(nodes, head, summaries)
 	if !complete {
 		s.records = append(s.records, notice("gap",
 			"This session is incomplete: some earlier messages are missing from Devin's session database."))
@@ -158,6 +166,17 @@ func loadFromStore(path, sessionID string) (*storedSession, error) {
 		// Only derived IDs repeat: two identical messages are still two.
 		if seen[r.ID]++; seen[r.ID] > 1 {
 			r.ID = fmt.Sprintf("%s-%d", r.ID, seen[r.ID])
+		}
+		if r.Role == roleUser && r.Synthetic {
+			_, linked := summaries[n.messageID()]
+			if len(s.records) == 0 && !linked {
+				s.cutAt = r.ID
+			}
+			if len(s.records) == 0 || linked {
+				// The messages themselves are recorded. The summary may also
+				// tell of work in another repository.
+				r.Text = compactedText
+			}
 		}
 		s.records = append(s.records, r)
 	}
@@ -203,6 +222,65 @@ func loadMessageNodes(tx *sql.Tx, sessionID string) ([]messageNode, error) {
 		nodes = append(nodes, n)
 	}
 	return nodes, rows.Err()
+}
+
+// conversation returns the messages up to head, oldest first. When Devin
+// compacts, it starts a new chain with a summary and notes there which message
+// the summary was made from, so what came before is found by following that.
+// complete is false when messages are missing on the way.
+func conversation(nodes []messageNode, head sql.NullInt64, summaries map[string]int64) (messages []messageNode, complete bool) {
+	complete = true
+	var chains [][]messageNode // newest first
+	visited, stored := map[int64]bool{}, map[string]bool{}
+	for head.Valid && !visited[head.Int64] {
+		visited[head.Int64] = true
+		chain, whole := activeChain(nodes, head)
+		complete = complete && whole
+		head = sql.NullInt64{}
+		for _, n := range chain {
+			if from, ok := summaries[n.messageID()]; ok {
+				head = sql.NullInt64{Int64: from, Valid: true}
+			}
+		}
+		// Messages that compaction kept are in both chains.
+		chain = slices.DeleteFunc(chain, func(n messageNode) bool { return stored[n.messageID()] })
+		for _, n := range chain {
+			if id := n.messageID(); id != "" {
+				stored[id] = true
+			}
+		}
+		chains = append(chains, chain)
+	}
+	slices.Reverse(chains)
+	return slices.Concat(chains...), complete
+}
+
+// summarySources returns, by the ID of each compaction summary, the node that it
+// was made from (field read from Devin CLI 3000.18.13's own query for copying a
+// session; a compacted session has not been recorded). Devin may store the
+// conversation again later, so any copy of the summary will do.
+func summarySources(nodes []messageNode) map[string]int64 {
+	sources := map[string]int64{}
+	for _, n := range nodes {
+		if !strings.Contains(n.Metadata, "summarized_from") {
+			continue
+		}
+		var metadata struct {
+			SummarizedFrom *int64 `json:"summarized_from"`
+		}
+		if json.Unmarshal([]byte(n.Metadata), &metadata) == nil && metadata.SummarizedFrom != nil {
+			sources[n.messageID()] = *metadata.SummarizedFrom
+		}
+	}
+	return sources
+}
+
+func (n messageNode) messageID() string {
+	var msg struct {
+		MessageID string `json:"message_id"`
+	}
+	_ = json.Unmarshal([]byte(n.ChatMessage), &msg)
+	return msg.MessageID
 }
 
 // activeChain returns the messages from the root to head, oldest first. The
