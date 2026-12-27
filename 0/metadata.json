@@ -1,0 +1,95 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01MATKA2VQT2VSN37J1S6WT7CS",
+  "session_id": "d87be235-adb7-4ab3-a2ac-ec3b269b2b85",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-27T01:54:45.270161Z",
+  "branch": "devin-live-transcript",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "agents/entire-agent-devin/AGENT.md",
+    "agents/entire-agent-devin/README.md",
+    "agents/entire-agent-devin/internal/devin/agent.go",
+    "agents/entire-agent-devin/internal/devin/format.go",
+    "agents/entire-agent-devin/internal/devin/hooks.go",
+    "agents/entire-agent-devin/internal/devin/hooks_test.go",
+    "agents/entire-agent-devin/internal/devin/paths.go",
+    "agents/entire-agent-devin/internal/devin/paths_test.go",
+    "agents/entire-agent-devin/internal/devin/sqlite.go",
+    "agents/entire-agent-devin/internal/devin/transcript.go",
+    "agents/entire-agent-devin/internal/devin/transcript_test.go",
+    "agents/entire-agent-devin/internal/devin/types.go",
+    "e2e/agents/devin.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-6",
+  "turn_id": "56d60c684942",
+  "checkpoint_transcript_start": 1074,
+  "transcript_lines_at_start": 1074,
+  "compact_transcript_start": 91,
+  "token_usage": {
+    "input_tokens": 20,
+    "cache_creation_tokens": 64534,
+    "cache_read_tokens": 2638045,
+    "output_tokens": 23670,
+    "api_call_count": 10
+  },
+  "session_token_usage": {
+    "input_tokens": 150,
+    "cache_creation_tokens": 625694,
+    "cache_read_tokens": 17489540,
+    "output_tokens": 118089,
+    "api_call_count": 73
+  },
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 4,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 10,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_015Q6r6AsxQLTBA7L9DCKK8m",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "entire-external-agent"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "b946cfee083f",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 47,
+        "end": 48,
+        "entry_ids": [
+          "7c1d6422-6360-4ae0-a1e1-65d55a79d744"
+        ],
+        "tool_use_id": "toolu_015Q6r6AsxQLTBA7L9DCKK8m"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_015Q6r6AsxQLTBA7L9DCKK8m"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: entire-external-agent",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 17
+  }
+}
