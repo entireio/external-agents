@@ -82,6 +82,9 @@ func (a *Agent) FormatResumeCommand(sessionID string) string {
 	if strings.TrimSpace(sessionID) == "" {
 		return "devin -c"
 	}
+	if strings.HasPrefix(sessionID, "-") { // must not read as a flag
+		return "devin --resume=" + shellQuote(sessionID)
+	}
 	return "devin -r " + shellQuote(sessionID)
 }
 
@@ -124,8 +127,15 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 		return errors.New("session has no native data to write")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(session.SessionRef), 0o750); err != nil {
-		return fmt.Errorf("failed to create transcript directory: %w", err)
+	dir, err := a.GetSessionDir(protocol.RepoRoot())
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(filepath.Dir(session.SessionRef)) != filepath.Clean(dir) {
+		return fmt.Errorf("refusing to write a transcript outside %s", dir)
+	}
+	if err := prepareSessionDir(session.SessionRef); err != nil {
+		return err
 	}
 	if err := atomicWriteFile(session.SessionRef, session.NativeData, 0o600); err != nil {
 		return fmt.Errorf("failed to write transcript: %w", err)

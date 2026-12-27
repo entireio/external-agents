@@ -6,40 +6,117 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
+	"strings"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
 
 // transcriptSubdir holds the transcripts this agent builds from Devin's session
 // store. Devin's own transcripts are not used: it writes them only on exit.
-const transcriptSubdir = "devin"
+const transcriptSubdir = "entire-devin"
 
-// devinDataDir returns Devin's per-user data directory
+// devinDataDirs returns the directories that may hold Devin's session stores:
+// $DEVIN_SESSIONS_DIR when set, then Devin's per-user data directory
 // (~/.local/share/devin on Unix, %APPDATA%\devin on Windows).
-func devinDataDir() (string, error) {
+func devinDataDirs() ([]string, error) {
+	var dirs []string
+	if moved := os.Getenv("DEVIN_SESSIONS_DIR"); moved != "" {
+		dirs = append(dirs, moved)
+	}
 	if runtime.GOOS == "windows" {
-		appData := os.Getenv("APPDATA")
-		if appData == "" {
-			return "", errors.New("APPDATA environment variable not set")
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			return append(dirs, filepath.Join(appData, "devin")), nil
 		}
-		return filepath.Join(appData, "devin"), nil
+		if dirs == nil {
+			return nil, errors.New("APPDATA environment variable not set")
+		}
+		return dirs, nil
 	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, "devin"), nil
+		return append(dirs, filepath.Join(xdg, "devin")), nil
 	}
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to get home directory: %w", err)
+		if dirs == nil {
+			return nil, fmt.Errorf("failed to get home directory: %w", err)
+		}
+		return dirs, nil
 	}
-	return filepath.Join(homeDir, ".local", "share", "devin"), nil
+	return append(dirs, filepath.Join(homeDir, ".local", "share", "devin")), nil
 }
 
-// GetSessionDir returns the repo-local directory holding Devin transcripts.
+// GetSessionDir returns the directory holding a repository's Devin transcripts.
+//
+// They are unredacted, so they live in the git directory: nothing a repository
+// commits (a link, an ignore file, a planted transcript) reaches there, and git
+// never picks them up. The common directory is used so that worktrees share a
+// session. Outside a git repository, Entire's own temporary directory has to do.
 func (a *Agent) GetSessionDir(repoPath string) (string, error) {
+	if dir := gitCommonDir(repoPath); dir != "" {
+		return filepath.Join(dir, transcriptSubdir), nil
+	}
 	return filepath.Join(protocol.DefaultSessionDir(repoPath), transcriptSubdir), nil
+}
+
+// gitCommonDir returns the git directory shared by a repository's worktrees, or
+// "" when repoPath is not in a repository.
+func gitCommonDir(repoPath string) string {
+	cmd := exec.Command("git", "rev-parse", "--git-common-dir")
+	cmd.Dir = repoPath
+	// Inside a git hook these name the repository being committed to.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}, strings.ToUpper(name))
+	})
+	out, err := cmd.Output()
+	dir := strings.TrimRight(string(out), "\r\n")
+	if err != nil || dir == "" {
+		return ""
+	}
+	dir = filepath.FromSlash(dir)
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(repoPath, dir)
+	}
+	return dir
+}
+
+// prepareSessionDir creates the directory of a transcript for the user only. It
+// refuses links, which nothing legitimate puts there and which would carry the
+// unredacted transcript somewhere else.
+func prepareSessionDir(sessionRef string) error {
+	dir := filepath.Dir(sessionRef)
+	paths := []string{sessionRef, dir}
+	if entireTmp := filepath.Dir(dir); filepath.Base(entireTmp) == "tmp" && filepath.Base(filepath.Dir(entireTmp)) == ".entire" {
+		paths = append(paths, entireTmp, filepath.Dir(entireTmp))
+	}
+	for _, path := range paths {
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to write a transcript through the link %s", path)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create transcript directory: %w", err)
+	}
+	return nil
+}
+
+var (
+	sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,199}$`)
+	windowsDevice    = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
+)
+
+// validateSessionID refuses an ID that is not plainly a file name. Devin's IDs
+// are word pairs such as "snowy-efraasia".
+func validateSessionID(id string) error {
+	if !sessionIDPattern.MatchString(id) || strings.Trim(id, ".") == "" || windowsDevice.MatchString(id) {
+		return fmt.Errorf("refusing unsafe session ID %q", id)
+	}
+	return nil
 }
 
 // safePathSessionID turns a session ID into a filename stem. Devin's IDs are
@@ -62,10 +139,18 @@ var sessionIDPathSanitizer = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 // ResolveSessionFile returns the transcript path for a session.
 func (a *Agent) ResolveSessionFile(sessionDir, sessionID string) string {
-	return filepath.Join(sessionDir, safePathSessionID(sessionID)+".jsonl")
+	return filepath.Join(sessionDir, safePathSessionID(sessionID)+transcriptExt)
 }
 
-// sessionRefForID returns the current repo's transcript path for a session.
-func sessionRefForID(sessionID string) string {
-	return filepath.Join(protocol.DefaultSessionDir(protocol.RepoRoot()), transcriptSubdir, safePathSessionID(sessionID)+".jsonl")
+// sessionRefForID returns the current repository's transcript path for a session.
+func sessionRefForID(sessionID string) (string, error) {
+	dir, err := New().GetSessionDir(protocol.RepoRoot())
+	if err != nil {
+		return "", err
+	}
+	return New().ResolveSessionFile(dir, sessionID), nil
+}
+
+func sessionIDFromRef(sessionRef string) string {
+	return strings.TrimSuffix(filepath.Base(sessionRef), filepath.Ext(sessionRef))
 }

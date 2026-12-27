@@ -23,8 +23,7 @@ type hookMatcher struct {
 
 func TestParseHook_SessionStart(t *testing.T) {
 	newStore(t, dataDir(t), "cli")
-	repo := t.TempDir()
-	t.Setenv("ENTIRE_REPO_ROOT", repo)
+	repo := newRepo(t).repo
 
 	a := New()
 	payload := []byte(`{"hook_event_name":"SessionStart","source":"startup","session_id":"snowy-efraasia"}`)
@@ -38,7 +37,7 @@ func TestParseHook_SessionStart(t *testing.T) {
 	if event.SessionID != liveSessionID {
 		t.Errorf("SessionID = %q, want %q", event.SessionID, liveSessionID)
 	}
-	want := filepath.Join(repo, ".entire", "tmp", "devin", liveSessionID+".jsonl")
+	want := filepath.Join(repo, ".git", "entire-devin", liveSessionID+".jsonl")
 	if event.SessionRef != want {
 		t.Errorf("SessionRef = %q, want %q", event.SessionRef, want)
 	}
@@ -152,7 +151,7 @@ func TestInstallHooks_FreshInstall(t *testing.T) {
 		t.Errorf("Stop command = %q, want it to invoke 'hooks devin stop'", stop[0].Hooks[0].Command)
 	}
 
-	if !a.AreHooksInstalled() {
+	if !hooksInstalled(t) {
 		t.Error("AreHooksInstalled = false after install")
 	}
 }
@@ -241,7 +240,7 @@ func TestUninstallHooks_RemovesOnlyEntireHooks(t *testing.T) {
 		t.Fatalf("UninstallHooks: %v", err)
 	}
 
-	if a.AreHooksInstalled() {
+	if hooksInstalled(t) {
 		t.Error("AreHooksInstalled = true after uninstall")
 	}
 
@@ -289,9 +288,18 @@ func TestInstallHooks_Force(t *testing.T) {
 
 func TestAreHooksInstalled_NoFile(t *testing.T) {
 	setupHooksTestRepo(t)
-	if New().AreHooksInstalled() {
+	if hooksInstalled(t) {
 		t.Error("AreHooksInstalled = true with no hooks file")
 	}
+}
+
+func hooksInstalled(t *testing.T) bool {
+	t.Helper()
+	installed, err := New().AreHooksInstalled()
+	if err != nil {
+		t.Fatalf("AreHooksInstalled: %v", err)
+	}
+	return installed
 }
 
 func writeHooks(t *testing.T, content string) string {
@@ -338,13 +346,13 @@ func TestHooks_PreserveUserConfiguration(t *testing.T) {
 		`{"matcher":"x","hooks":[{"type":"command","command":"entire hooks claude-code stop"}]}]}`
 	path := writeHooks(t, user)
 	a := New()
-	if a.AreHooksInstalled() {
+	if hooksInstalled(t) {
 		t.Error("the user's own entire commands are not this agent's hooks")
 	}
 	if _, err := a.InstallHooks(false, true); err != nil {
 		t.Fatal(err)
 	}
-	if !a.AreHooksInstalled() {
+	if !hooksInstalled(t) {
 		t.Error("hooks not installed")
 	}
 	if err := a.UninstallHooks(); err != nil {
@@ -374,6 +382,9 @@ func TestHooks_UnreadableConfigurationIsLeftAlone(t *testing.T) {
 		if err := New().UninstallHooks(); err == nil {
 			t.Errorf("UninstallHooks accepted %s", content)
 		}
+		if _, err := New().AreHooksInstalled(); err == nil {
+			t.Errorf("AreHooksInstalled gave an answer for %s", content)
+		}
 		if got := readString(t, path); got != content {
 			t.Errorf("%s became %s", content, got)
 		}
@@ -389,7 +400,7 @@ func TestInstallHooks_NullFile(t *testing.T) {
 
 func TestInstallHooks_KeepsModeAndSymlink(t *testing.T) {
 	path := writeHooks(t, `{}`)
-	target := filepath.Join(t.TempDir(), "shared.json")
+	target := filepath.Join(filepath.Dir(filepath.Dir(path)), "shared.json")
 	if err := os.Rename(path, target); err != nil {
 		t.Fatal(err)
 	}
@@ -412,25 +423,145 @@ func TestInstallHooks_KeepsModeAndSymlink(t *testing.T) {
 	if info, err := os.Stat(target); err != nil || info.Mode() != before.Mode() {
 		t.Errorf("mode = %v, %v, want %v", info.Mode(), err, before.Mode())
 	}
-	if !New().AreHooksInstalled() {
+	if !hooksInstalled(t) {
 		t.Error("hooks not installed")
 	}
 }
 
-func TestWriteHooksFile_CreatesTargetOfDanglingSymlink(t *testing.T) {
-	dir := t.TempDir()
-	target := filepath.Join(dir, "shared.json")
-	path := filepath.Join(dir, "hooks.v1.json")
+func TestInstallHooks_CreatesTargetOfDanglingSymlinkInRepository(t *testing.T) {
+	repo := setupHooksTestRepo(t)
+	path := filepath.Join(repo, ".devin", HooksFileName)
+	if err := os.Mkdir(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink("shared.json", path); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if err := writeHooksFile(path, map[string]json.RawMessage{"Stop": json.RawMessage(`[]`)}); err != nil {
+	if _, err := New().InstallHooks(false, false); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("symlink was replaced: %v, %v", info, err)
 	}
-	if data, err := os.ReadFile(target); err != nil || !strings.Contains(string(data), "Stop") {
-		t.Errorf("target = %q, %v", data, err)
+	if got := readString(t, filepath.Join(repo, ".devin", "shared.json")); !strings.Contains(got, "Stop") {
+		t.Errorf("target = %q", got)
+	}
+}
+
+func TestHooks_RefuseLinksOutOfTheRepository(t *testing.T) {
+	const theirs = `{"mine":1}`
+	for name, link := range map[string]struct{ at, to string }{
+		"hooks file, existing target": {filepath.Join(".devin", HooksFileName), "theirs.json"},
+		"hooks file, missing target":  {filepath.Join(".devin", HooksFileName), "new.json"},
+		"hooks file, missing folder":  {filepath.Join(".devin", HooksFileName), filepath.Join("no", "new.json")},
+		"devin directory":             {".devin", ""},
+		"two links":                   {filepath.Join(".devin", HooksFileName), "back"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, outside := setupHooksTestRepo(t), t.TempDir()
+			if err := os.WriteFile(filepath.Join(outside, "theirs.json"), []byte(theirs), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(outside, link.to)
+			if link.to == "back" { // in the repository, but itself a link out
+				target = filepath.Join(repo, "inner.json")
+				if err := os.Symlink(filepath.Join(outside, "theirs.json"), target); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			}
+			at := filepath.Join(repo, link.at)
+			if err := os.MkdirAll(filepath.Dir(at), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, at); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			if _, err := New().InstallHooks(false, true); err == nil {
+				t.Error("InstallHooks followed the link")
+			}
+			if err := New().UninstallHooks(); err == nil {
+				t.Error("UninstallHooks followed the link")
+			}
+			if entries, _ := os.ReadDir(outside); len(entries) != 1 || readString(t, filepath.Join(outside, "theirs.json")) != theirs {
+				t.Errorf("changed outside the repository: %v", entries)
+			}
+		})
+	}
+}
+
+func TestAreHooksInstalled_NeedsEveryWorkingHook(t *testing.T) {
+	installed := func(t *testing.T, change func(hooks map[string]json.RawMessage)) bool {
+		t.Helper()
+		repo := setupHooksTestRepo(t)
+		if _, err := New().InstallHooks(false, false); err != nil {
+			t.Fatal(err)
+		}
+		hooks := installedHooks(t, repo)
+		change(hooks)
+		data, err := json.Marshal(hooks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, ".devin", HooksFileName), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return hooksInstalled(t)
+	}
+	if !installed(t, func(map[string]json.RawMessage) {}) {
+		t.Error("not installed after install")
+	}
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"} {
+		if installed(t, func(h map[string]json.RawMessage) { delete(h, event) }) {
+			t.Errorf("installed without %s", event)
+		}
+		if installed(t, func(h map[string]json.RawMessage) {
+			h[event] = json.RawMessage(`[{"matcher":"","hooks":[{"type":"command","command":"true # entire hooks devin stop"}]}]`)
+		}) {
+			t.Errorf("a comment counts as the %s hook", event)
+		}
+	}
+}
+
+func TestUninstallHooks_RemovesTheFileItCreated(t *testing.T) {
+	repo := setupHooksTestRepo(t)
+	if _, err := New().InstallHooks(false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := New().UninstallHooks(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(repo, ".devin", HooksFileName)); !os.IsNotExist(err) {
+		t.Errorf("hooks file left behind: %v", err)
+	}
+}
+
+// Not run on Windows: this pins the text of the form Entire's CLI uses there.
+func TestHookCommand_Windows(t *testing.T) {
+	command := hookCommand("stop", true)
+	if !strings.HasPrefix(command, `cmd.exe /d /s /c "`) || !strings.Contains(command, `pushd %SystemRoot%& where.exe entire`) || strings.Contains(command, "/dev/null") {
+		t.Errorf("hookCommand = %s", command)
+	}
+	if !isEntireHook(command) {
+		t.Error("the installer would not recognize its own Windows hook")
+	}
+}
+
+func TestInstallHooks_RefusesOldEntire(t *testing.T) {
+	for version, ok := range map[string]bool{
+		"0.11.5": false, "v0.9.12": false, "0.11.5-nightly.202601010000.abc": false,
+		"0.11.6": true, "0.14.1": true, "1.0.0": true, "0.14.2-nightly.202612240615.360fff117": true, "dev": true, "": true,
+	} {
+		t.Setenv("ENTIRE_CLI_VERSION", version)
+		repo := setupHooksTestRepo(t)
+		_, err := New().InstallHooks(false, false)
+		if (err == nil) != ok {
+			t.Errorf("Entire %q: err = %v, want accepted %v", version, err, ok)
+		}
+		if err != nil && !strings.Contains(err.Error(), "0.11.6") {
+			t.Errorf("error does not name the version needed: %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(repo, ".devin")); (statErr == nil) != ok {
+			t.Errorf("Entire %q: hooks file written: %v, want %v", version, statErr == nil, ok)
+		}
 	}
 }

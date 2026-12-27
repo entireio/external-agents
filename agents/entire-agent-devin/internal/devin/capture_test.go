@@ -1,0 +1,755 @@
+package devin
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
+)
+
+// These tests run hooks in the order Devin fires them, against a simulated
+// session store. The hook payloads and message fields are the captured ones;
+// the conversations are made up.
+
+type capture struct {
+	t    *testing.T
+	repo string
+}
+
+func newRepo(t *testing.T) *capture {
+	t.Helper()
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	return (&capture{t: t, repo: repo}).enter()
+}
+
+// enter makes this the repository hooks run in.
+func (c *capture) enter() *capture {
+	c.t.Setenv("ENTIRE_REPO_ROOT", c.repo)
+	return c
+}
+
+func git(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return string(out)
+}
+
+// hook fires a hook for a session and returns the transcript path it reports.
+func (c *capture) hook(name, sessionID, prompt string) string {
+	c.t.Helper()
+	payload, err := json.Marshal(map[string]string{"session_id": sessionID, "prompt": prompt})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	event, err := New().ParseHook(name, payload)
+	if err != nil {
+		c.t.Fatalf("%s: %v", name, err)
+	}
+	return event.SessionRef
+}
+
+// stop ends a turn the way Entire does: parse the hook, then prepare the
+// transcript and read it.
+func (c *capture) stop(sessionID string) (string, error) {
+	c.t.Helper()
+	ref := c.hook(HookNameStop, sessionID, "")
+	err := New().PrepareTranscript(ref)
+	data, readErr := os.ReadFile(ref)
+	if readErr != nil {
+		c.t.Fatal(readErr)
+	}
+	return string(data), err
+}
+
+func userMsg(id, text string) string {
+	return fmt.Sprintf(`{"message_id":%q,"role":"user","content":%q,"metadata":{"is_user_input":true}}`, id, text)
+}
+
+func assistantMsg(id, text string) string {
+	return fmt.Sprintf(`{"message_id":%q,"role":"assistant","content":%q,"metadata":{"generation_model":"m","metrics":{"input_tokens":1,"output_tokens":1}}}`, id, text)
+}
+
+func toolMsgs(id, callID, output string) []string {
+	return []string{
+		fmt.Sprintf(`{"message_id":"%s-call","role":"assistant","content":"","tool_calls":[{"id":%q,"name":"exec","arguments":{"command":"x"}}]}`, id, callID),
+		fmt.Sprintf(`{"message_id":"%s-result","role":"tool","tool_call_id":%q,"content":%q}`, id, callID, output),
+	}
+}
+
+// visible is what a reader of the checkpoint sees.
+func visible(t *testing.T, transcript string) string {
+	t.Helper()
+	data, err := compactRecords(decodeRecords([]byte(transcript)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func wantText(t *testing.T, got string, present, absent []string) {
+	t.Helper()
+	for _, s := range present {
+		if !strings.Contains(got, s) {
+			t.Errorf("missing %q in:\n%s", s, got)
+		}
+	}
+	for _, s := range absent {
+		if strings.Contains(got, s) {
+			t.Errorf("unexpected %q in:\n%s", s, got)
+		}
+	}
+}
+
+func TestCapture_SessionResumedInAnotherRepositoryLeavesTheFirstOneOut(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	a, b := newRepo(t), newRepo(t)
+
+	a.enter()
+	a.hook(HookNameSessionStart, "s1", "")
+	a.hook(HookNameUserPromptSubmit, "s1", "ask-a")
+	inA := []string{userMsg("u1", "ask-a"), assistantMsg("a1", "reply-a")}
+	putChain(t, db, "s1", inA...)
+	got, err := a.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"ask-a", "reply-a"}, nil)
+
+	b.enter()
+	ref := b.hook(HookNameSessionStart, "s1", "")
+	b.hook(HookNameUserPromptSubmit, "s1", "ask-b")
+	start, err := New().GetTranscriptPosition(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inB := slices.Concat(inA, []string{userMsg("u2", "ask-b"), assistantMsg("a2", "reply-b")})
+	putChain(t, db, "s1", inB...)
+	got, err = b.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"ask-b", "reply-b"}, []string{"ask-a", "reply-a"})
+	wantText(t, visible(t, got), []string{"2 earlier messages"}, nil)
+	if prompts, _ := New().ExtractPrompts(ref, 0); !reflect.DeepEqual(prompts, []string{"ask-b"}) {
+		t.Errorf("prompts = %q", prompts)
+	}
+	if usage, _ := New().CalculateTokens([]byte(got), start); usage.APICallCount != 1 {
+		t.Errorf("turn usage = %+v, want one call", usage)
+	}
+
+	// Back in the first repository, the second one's turn stays out too.
+	a.enter()
+	a.hook(HookNameSessionStart, "s1", "")
+	a.hook(HookNameUserPromptSubmit, "s1", "ask-a2")
+	putChain(t, db, "s1", append(inB, userMsg("u3", "ask-a2"), assistantMsg("a3", "reply-a2"))...)
+	got, err = a.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"ask-a", "reply-a", "ask-a2", "reply-a2"}, []string{"ask-b", "reply-b"})
+}
+
+// A running session can also move between repositories without starting again,
+// even with a turn interrupted in the first one.
+func TestCapture_SessionMovesBetweenRepositoriesMidSession(t *testing.T) {
+	for name, interrupted := range map[string]bool{"finished turn": false, "interrupted turn": true} {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			a, b := newRepo(t), newRepo(t)
+			msgs := []string{userMsg("u1", "ask-a"), assistantMsg("a1", "reply-a")}
+			a.enter()
+			a.hook(HookNameSessionStart, "s1", "")
+			a.hook(HookNameUserPromptSubmit, "s1", "ask-a")
+			putChain(t, db, "s1", msgs...)
+			if !interrupted {
+				if _, err := a.stop("s1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b.enter()
+			b.hook(HookNameUserPromptSubmit, "s1", "ask-b")
+			msgs = append(msgs, userMsg("u2", "ask-b"), assistantMsg("a2", "reply-b"))
+			putChain(t, db, "s1", msgs...)
+			inB, err := b.stop("s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantText(t, inB, []string{"ask-b", "reply-b"}, []string{"ask-a", "reply-a"})
+
+			a.enter()
+			a.hook(HookNameUserPromptSubmit, "s1", "again-a")
+			putChain(t, db, "s1", append(msgs, userMsg("u3", "again-a"), assistantMsg("a3", "last-a"))...)
+			inA, err := a.stop("s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantText(t, inA, []string{"ask-a", "reply-a", "again-a", "last-a"}, []string{"ask-b", "reply-b"})
+		})
+	}
+}
+
+func TestWriteSession_OnlyWritesTranscripts(t *testing.T) {
+	c := newRepo(t)
+	data := []byte(`{"v":1}`)
+	outside := filepath.Join(t.TempDir(), "x.jsonl")
+	if err := New().WriteSession(protocol.AgentSessionJSON{SessionRef: outside, NativeData: data}); err == nil {
+		t.Error("WriteSession wrote outside the session directory")
+	}
+	dir, err := New().GetSessionDir(c.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := New().WriteSession(protocol.AgentSessionJSON{SessionRef: filepath.Join(dir, "s1.jsonl"), NativeData: data}); err != nil {
+		t.Error(err)
+	}
+}
+
+// With the session start and prompt events lost, only the turn that just ended
+// is known to belong to this repository.
+func TestCapture_StopAloneSavesOnlyTheLastTurn(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	putChain(t, db, "s1", userMsg("u1", "before"), assistantMsg("a1", "old"), userMsg("u2", "now"), assistantMsg("a2", "done"))
+	got, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"now", "done"}, []string{"before", "old"})
+	wantText(t, visible(t, got), []string{"2 earlier messages"}, nil)
+}
+
+func TestCapture_WorktreesOfOneRepositoryShareTheTranscript(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	git(t, c.repo, "commit", "-q", "--allow-empty", "-m", "init")
+	c.hook(HookNameSessionStart, "s1", "")
+	c.hook(HookNameUserPromptSubmit, "s1", "first")
+	turn := []string{userMsg("u1", "first"), assistantMsg("a1", "one")}
+	putChain(t, db, "s1", turn...)
+	if _, err := c.stop("s1"); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "wt")
+	git(t, c.repo, "worktree", "add", "-q", other)
+	w := (&capture{t: t, repo: other}).enter()
+	w.hook(HookNameSessionStart, "s1", "")
+	w.hook(HookNameUserPromptSubmit, "s1", "second")
+	putChain(t, db, "s1", append(turn, userMsg("u2", "second"), assistantMsg("a2", "two"))...)
+	got, err := w.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"first", "one", "second", "two"}, []string{"earlier messages"})
+}
+
+// Whatever the repository commits, the raw transcript must not end up where
+// git can pick it up, outside the repository, or mixed with planted lines.
+func TestCapture_RepositoryContentCannotRedirectTheTranscript(t *testing.T) {
+	planted := `{"v":1,"agent":"devin","type":"user","id":"zz","content":[{"text":"PLANTED"}],"devin":{"role":"user"}}` + "\n"
+	outside := t.TempDir()
+	write := func(t *testing.T, path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(t *testing.T, target, path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	for name, commit := range map[string]func(t *testing.T, repo string){
+		"gitignore re-includes tmp": func(t *testing.T, repo string) {
+			write(t, filepath.Join(repo, ".entire", ".gitignore"), "!tmp/\n")
+		},
+		"transcript directory is a link out": func(t *testing.T, repo string) {
+			link(t, outside, filepath.Join(repo, ".entire", "tmp", "devin"))
+		},
+		"transcript directory is a link to a tracked folder": func(t *testing.T, repo string) {
+			write(t, filepath.Join(repo, "docs", "a.md"), "a")
+			link(t, filepath.Join("..", "..", "docs"), filepath.Join(repo, ".entire", "tmp", "devin"))
+		},
+		"entire directory is a link out": func(t *testing.T, repo string) { link(t, outside, filepath.Join(repo, ".entire")) },
+		"planted transcript": func(t *testing.T, repo string) {
+			write(t, filepath.Join(repo, ".entire", "tmp", "devin", "s1.jsonl"), planted)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			commit(t, c.repo)
+			git(t, c.repo, "add", "-A", "-f")
+			git(t, c.repo, "commit", "-q", "-m", "init")
+
+			c.hook(HookNameSessionStart, "s1", "")
+			c.hook(HookNameUserPromptSubmit, "s1", "RAW-PROMPT")
+			putChain(t, db, "s1", userMsg("u1", "RAW-PROMPT"), assistantMsg("a1", "RAW-REPLY"))
+			got, err := c.stop("s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantText(t, got, []string{"RAW-PROMPT", "RAW-REPLY"}, []string{"PLANTED"})
+			if status := git(t, c.repo, "status", "--porcelain", "-uall"); status != "" {
+				t.Errorf("git sees the transcript:\n%s", status)
+			}
+			if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+				t.Errorf("written outside the repository: %v", entries)
+			}
+		})
+	}
+}
+
+func TestCapture_TranscriptIsPrivateToTheUser(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	ref := c.hook(HookNameSessionStart, "s1", "")
+	putChain(t, db, "s1", userMsg("u1", "x"))
+	if _, err := c.stop("s1"); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]fs.FileMode{ref: 0o600, filepath.Dir(ref): 0o700} {
+		if info, err := os.Stat(path); err != nil || (os.PathSeparator == '/' && info.Mode().Perm() != want) {
+			t.Errorf("%s: mode %v, %v, want %v", path, info.Mode(), err, want)
+		}
+	}
+}
+
+// Missing data must show in the checkpoint: Entire discards hook output.
+func TestCapture_MissingDataIsVisible(t *testing.T) {
+	prompt := userMsg("u1", "ask")
+	for _, tc := range []struct {
+		name    string
+		atStop  func(t *testing.T, dir string)
+		wantErr bool
+		notice  string
+		kept    []string
+	}{
+		{"no database", func(*testing.T, string) {}, true, "database was not found", nil},
+		{"session not in the database", func(t *testing.T, dir string) { newStore(t, dir, "cli") }, true, "does not have this session", nil},
+		{"database unreadable", func(t *testing.T, dir string) {
+			newStore(t, dir, "cli")
+			for _, suffix := range []string{"-wal", "-shm"} {
+				_ = os.Remove(filepath.Join(dir, "devin", "cli", "sessions.db"+suffix))
+			}
+			if err := os.WriteFile(filepath.Join(dir, "devin", "cli", "sessions.db"), bytes.Repeat([]byte("junk"), 500), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, true, "could not be read", nil},
+		{"one message unreadable", func(t *testing.T, dir string) {
+			putChain(t, newStore(t, dir, "cli"), "s1", prompt, `{not json`, assistantMsg("a1", "reply"))
+		}, false, "one message", []string{"ask", "reply"}},
+		{"history cut off", func(t *testing.T, dir string) {
+			db := newStore(t, dir, "cli")
+			putChain(t, db, "s1", prompt, assistantMsg("a1", "early"), assistantMsg("a2", "reply"))
+			mustExec(t, db, `UPDATE message_nodes SET parent_node_id = 77 WHERE node_id = 2`)
+		}, false, "some earlier messages are missing", []string{"reply"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := dataDir(t)
+			t.Setenv("XDG_DATA_HOME", dir)
+			t.Setenv("APPDATA", dir)
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			c.hook(HookNameUserPromptSubmit, "s1", "ask")
+			tc.atStop(t, dir)
+			got, err := c.stop("s1")
+			if (err != nil) != tc.wantErr {
+				t.Errorf("err = %v, want error %v", err, tc.wantErr)
+			}
+			shown := visible(t, got)
+			wantText(t, shown, append([]string{tc.notice}, tc.kept...), []string{dir})
+			if strings.Count(shown, tc.notice) != 1 {
+				t.Errorf("notice shown more than once:\n%s", shown)
+			}
+			if again, _ := c.stop("s1"); again != got {
+				t.Errorf("a second stop changed the transcript:\n%s", again)
+			}
+			prompts, _ := New().ExtractPrompts(c.hook(HookNameStop, "s1", ""), 0)
+			for _, p := range prompts {
+				if p != "ask" {
+					t.Errorf("notice counted as a prompt: %q", p)
+				}
+			}
+		})
+	}
+}
+
+// Every turn without data says so, and a turn captured later withdraws nothing
+// but the claim that was made too early.
+func TestCapture_StoreLostMidSession(t *testing.T) {
+	dir := dataDir(t)
+	db := newStore(t, dir, "cli")
+	c := newRepo(t)
+	turn1 := []string{userMsg("u1", "one"), assistantMsg("a1", "reply-one")}
+	c.hook(HookNameSessionStart, "s1", "")
+	c.hook(HookNameUserPromptSubmit, "s1", "one")
+	putChain(t, db, "s1", turn1...)
+	first, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store := filepath.Join(dir, "devin", "cli")
+	if err := os.Rename(store, store+".gone"); err != nil {
+		t.Skipf("cannot move an open database: %v", err)
+	}
+	for turn := 1; turn <= 2; turn++ {
+		time.Sleep(2 * time.Millisecond) // turns are told apart by their start time
+		c.hook(HookNameUserPromptSubmit, "s1", "lost")
+		got, err := c.stop("s1")
+		if err == nil {
+			t.Error("a missing store must be reported")
+		}
+		if !strings.HasPrefix(got, first) {
+			t.Errorf("earlier lines changed:\n%s", got)
+		}
+		if n := strings.Count(visible(t, got), "database was not found"); n != turn {
+			t.Errorf("after turn %d: %d notices", turn, n)
+		}
+	}
+
+	if err := os.Rename(store+".gone", store); err != nil {
+		t.Fatal(err)
+	}
+	putChain(t, db, "s1", append(turn1, userMsg("u2", "lost"), assistantMsg("a2", "found"))...)
+	got, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, visible(t, got), []string{"reply-one", "found"}, []string{"database was not found"})
+	if !strings.HasPrefix(got, first) || len(lines([]byte(got))) != 6 {
+		t.Errorf("want the two notice lines kept in place:\n%s", got)
+	}
+}
+
+// The repository's hooks and a plugin's can both be installed.
+func TestParseHook_PromptReportedTwiceCountsOnce(t *testing.T) {
+	newStore(t, dataDir(t), "cli")
+	newRepo(t)
+	fire := func(promptID string) bool {
+		event, err := New().ParseHook(HookNameUserPromptSubmit, []byte(`{"session_id":"s1","prompt":"yes","prompt_id":"`+promptID+`"}`))
+		if err != nil {
+			t.Error(err)
+		}
+		return event != nil
+	}
+	results := make(chan bool)
+	for range 8 {
+		go func() { results <- fire("p1") }()
+	}
+	reported := 0
+	for range 8 {
+		if <-results {
+			reported++
+		}
+	}
+	if reported != 1 {
+		t.Errorf("one prompt reported %d times", reported)
+	}
+	if !fire("p2") {
+		t.Error("the same text sent again is a new prompt")
+	}
+	for range 2 {
+		if !fire("") {
+			t.Error("without an ID, no prompt may be dropped")
+		}
+	}
+}
+
+func TestParseHook_RefusesUnsafeSessionIDs(t *testing.T) {
+	newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	before := tree(t, c.repo)
+	for _, id := range []string{"../x", "/tmp/x", "..", ".", "a/b", `a\b`, "a:b", "$(x)", "-r", "a\nb", "a b", "é", strings.Repeat("a", 300), "con", "NUL.x"} {
+		payload, _ := json.Marshal(map[string]string{"session_id": id, "prompt": "p"})
+		for _, hook := range []string{HookNameSessionStart, HookNameUserPromptSubmit, HookNameStop, HookNameSessionEnd} {
+			if event, err := New().ParseHook(hook, payload); err == nil || event != nil {
+				t.Errorf("%s accepted session ID %q: %+v, %v", hook, id, event, err)
+			}
+		}
+	}
+	if after := tree(t, c.repo); !reflect.DeepEqual(after, before) {
+		t.Errorf("files written for refused IDs: %v", after)
+	}
+}
+
+func tree(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	if err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+		files = append(files, path)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// saveStoredCopy does what Entire does at the end of a turn: keep its own copy
+// of the transcript to build the checkpoint from.
+func (c *capture) saveStoredCopy(sessionID, transcript string) {
+	c.t.Helper()
+	path := filepath.Join(c.repo, ".entire", "metadata", sessionID, "full.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(transcript), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// copies lists this agent's files that contain text.
+func (c *capture) copies(text string) []string {
+	c.t.Helper()
+	var found []string
+	for _, path := range tree(c.t, c.repo) {
+		if strings.Contains(path, filepath.Join(".entire", "metadata")) {
+			continue // Entire's own copy
+		}
+		if data, err := os.ReadFile(path); err == nil && bytes.Contains(data, []byte(text)) {
+			found = append(found, path)
+		}
+	}
+	return found
+}
+
+func TestCapture_RawCopyIsRemoved(t *testing.T) {
+	turn := []string{userMsg("u1", "SECRET-ask"), assistantMsg("a1", "SECRET-reply")}
+	turn = append(turn, toolMsgs("t1", "c1", "SECRET-output")...)
+	run := func(t *testing.T) (*capture, string, string) {
+		db := newStore(t, dataDir(t), "cli")
+		c := newRepo(t)
+		c.hook(HookNameSessionStart, "s1", "")
+		c.hook(HookNameUserPromptSubmit, "s1", "SECRET-ask")
+		putChain(t, db, "s1", turn...)
+		got, err := c.stop("s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, c.hook(HookNameStop, "s1", ""), got
+	}
+
+	t.Run("when the session ends", func(t *testing.T) {
+		c, _, got := run(t)
+		c.saveStoredCopy("s1", got)
+		c.hook(HookNameSessionEnd, "s1", "")
+		if left := c.copies("SECRET"); left != nil {
+			t.Errorf("raw copies left: %v", left)
+		}
+	})
+	t.Run("when the session ends after a commit", func(t *testing.T) {
+		c, _, got := run(t)
+		// Entire drops its copy once a checkpoint holds the whole transcript.
+		state := filepath.Join(c.repo, ".git", "entire-sessions", "s1.json")
+		if err := os.MkdirAll(filepath.Dir(state), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(state, fmt.Appendf(nil, `{"checkpoint_transcript_size":%d}`, len(got)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c.hook(HookNameSessionEnd, "s1", "")
+		if left := c.copies("SECRET"); left != nil {
+			t.Errorf("raw copies left: %v", left)
+		}
+	})
+	t.Run("at the next session start, after a killed session", func(t *testing.T) {
+		c, _, got := run(t)
+		c.saveStoredCopy("s1", got)
+		c.hook(HookNameSessionStart, "s2", "")
+		if left := c.copies("SECRET"); left != nil {
+			t.Errorf("raw copies left: %v", left)
+		}
+	})
+	t.Run("not while it is the only copy", func(t *testing.T) {
+		c, ref, got := run(t)
+		c.hook(HookNameSessionEnd, "s1", "")
+		c.hook(HookNameSessionStart, "s2", "")
+		if data, _ := os.ReadFile(ref); string(data) != got {
+			t.Errorf("transcript lost before Entire saved it: %q", data)
+		}
+		old := time.Now().Add(-25 * time.Hour)
+		if err := os.Chtimes(ref, old, old); err != nil {
+			t.Fatal(err)
+		}
+		c.hook(HookNameSessionStart, "s3", "")
+		if left := c.copies("SECRET"); left != nil {
+			t.Errorf("raw copies left after a day: %v", left)
+		}
+	})
+	t.Run("and a resumed session continues where it was", func(t *testing.T) {
+		db := newStore(t, dataDir(t), "cli")
+		c := newRepo(t)
+		c.hook(HookNameSessionStart, "s1", "")
+		c.hook(HookNameUserPromptSubmit, "s1", "SECRET-ask")
+		putChain(t, db, "s1", turn...)
+		first, err := c.stop("s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.saveStoredCopy("s1", first)
+		c.hook(HookNameSessionEnd, "s1", "")
+
+		ref := c.hook(HookNameSessionStart, "s1", "")
+		c.hook(HookNameUserPromptSubmit, "s1", "more")
+		if n, err := New().GetTranscriptPosition(ref); err != nil || n != len(lines([]byte(first))) {
+			t.Errorf("turn starts at line %d, %v, want %d", n, err, len(lines([]byte(first))))
+		}
+		putChain(t, db, "s1", append(turn, userMsg("u2", "more"), assistantMsg("a2", "done"))...)
+		got, err := c.stop("s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(got, first) {
+			t.Errorf("earlier lines changed after a resume:\n%s\nwant prefix\n%s", got, first)
+		}
+	})
+}
+
+// Entire refuses more than 10 MB from an agent and then saves nothing. Long
+// sessions lose the middle of long tool output instead, marked where it was.
+func TestCapture_LongSessionFitsAndSaysWhatWasShortened(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	msgs := []string{userMsg("u1", "ask")}
+	for i := range 120 {
+		id := fmt.Sprintf("t%d", i)
+		msgs = append(msgs, toolMsgs(id, id, "HEAD"+strings.Repeat("lorem ip ", 11111)+"TAIL")...)
+	}
+	msgs = append(msgs, toolMsgs("big", "big", "BIGHEAD"+strings.Repeat("é", 10_000_000)+"BIGTAIL")...)
+	putChain(t, db, "s1", append(msgs, assistantMsg("a1", "done"))...)
+	got, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) > 10*1024*1024 {
+		t.Errorf("transcript is %d bytes", len(got))
+	}
+	shown := visible(t, got)
+	for _, s := range []string{"ask", "done", "BIGHEAD", "BIGTAIL", "left out by Entire"} {
+		if !strings.Contains(shown, s) {
+			t.Errorf("transcript lost %q", s)
+		}
+	}
+	if n, _ := New().GetTranscriptPosition(ref); n != 2*121+2 {
+		t.Errorf("position = %d, want every line kept", n)
+	}
+	if again, err := c.stop("s1"); err != nil || again != got {
+		t.Errorf("a second stop changed the transcript (%v)", err)
+	}
+}
+
+// Even when messages alone exceed the limit, the newest are kept and every
+// line stays in place.
+func TestCapture_VeryManyMessagesFit(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	msgs := []string{userMsg("u1", "ask")}
+	for i := range 3000 {
+		msgs = append(msgs, assistantMsg(fmt.Sprintf("a%d", i), strings.Repeat("word ", 1000)))
+	}
+	putChain(t, db, "s1", append(msgs, assistantMsg("end", "done"))...)
+	got, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) > 10*1024*1024 {
+		t.Errorf("transcript is %d bytes", len(got))
+	}
+	wantText(t, visible(t, got)[len(visible(t, got))-500:], []string{"done"}, nil)
+	if !strings.Contains(visible(t, got), "left out by Entire") {
+		t.Error("nothing says that messages were left out")
+	}
+	if n, _ := New().GetTranscriptPosition(ref); n != 3002 {
+		t.Errorf("position = %d, want 3002", n)
+	}
+}
+
+func TestTranscript_RepeatedToolCallIDKeepsEachResult(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	ref := filepath.Join(t.TempDir(), "s1.jsonl")
+	putChain(t, db, "s1", append(append([]string{userMsg("u1", "x")}, toolMsgs("t1", "same", "FIRST")...), toolMsgs("t2", "same", "SECOND")...)...)
+	got := string(prepare(t, ref))
+	wantText(t, visible(t, got), []string{"FIRST", "SECOND"}, nil)
+	again, err := encodeRecords(decodeRecords([]byte(got)))
+	if err != nil || string(again) != got {
+		t.Errorf("round trip changed the transcript (%v):\n%s\nwant\n%s", err, again, got)
+	}
+}
+
+// A subagent's messages are stored with the session, on a chain of their own.
+// The session shows what the subagent was asked and what it reported, not its
+// inner steps. The table layout is Devin 3000.18.13's; the rows are made up.
+func TestTranscript_SubagentStepsStayOut(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	putChain(t, db, "s1", append([]string{userMsg("u1", "ask")}, append(toolMsgs("t1", "c1", "REPORT"), assistantMsg("a1", "done"))...)...)
+	for i, m := range []string{userMsg("sub-u", "SUB-TASK"), assistantMsg("sub-a", "SUB-STEP")} {
+		mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES ('s1', ?, ?, ?, 1798333917)`,
+			100+i, []any{nil, 100}[i], m)
+	}
+	got := string(prepare(t, filepath.Join(t.TempDir(), "s1.jsonl")))
+	wantText(t, visible(t, got), []string{"ask", "REPORT", "done"}, []string{"SUB-TASK", "SUB-STEP", "[Entire]"})
+}
+
+// Devin Desktop and the CLI keep separate stores. If both hold an ID, the hook
+// is about the one in use.
+func TestLoadSession_SameIDInBothStoresUsesTheNewest(t *testing.T) {
+	dir := dataDir(t)
+	cli, desktop := newStore(t, dir, "cli"), newStore(t, dir, "cli-next")
+	for _, newest := range []string{"cli", "desktop"} {
+		putChain(t, cli, "s1", userMsg("c", "cli"))
+		putChain(t, desktop, "s1", userMsg("d", "desktop"))
+		db := map[string]any{"cli": cli, "desktop": desktop}[newest]
+		if db == cli {
+			mustExec(t, cli, `UPDATE message_nodes SET created_at = created_at + 5`)
+		} else {
+			mustExec(t, desktop, `UPDATE message_nodes SET created_at = created_at + 5`)
+		}
+		ref := filepath.Join(t.TempDir(), "s1.jsonl")
+		if got := decodeRecords(prepare(t, ref)); len(got) != 1 || got[0].Text != newest {
+			t.Errorf("records = %+v, want the %s session", got, newest)
+		}
+	}
+}
+
+// Devin 3000.18.13 creates $DEVIN_SESSIONS_DIR/cli/sessions.db (observed).
+func TestLoadSession_HonoursSessionsDir(t *testing.T) {
+	dir := dataDir(t)
+	putChain(t, newStore(t, dir, "cli"), "s1", userMsg("u1", "moved"))
+	t.Setenv("DEVIN_SESSIONS_DIR", filepath.Join(dir, "devin"))
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+	got := prepare(t, filepath.Join(t.TempDir(), "s1.jsonl"))
+	wantText(t, string(got), []string{"moved"}, nil)
+}
+
+func TestFormatResumeCommand_IDCannotBecomeAFlag(t *testing.T) {
+	if got := New().FormatResumeCommand("-rf"); got != "devin --resume=-rf" {
+		t.Errorf("FormatResumeCommand = %q", got)
+	}
+}
