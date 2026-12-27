@@ -19,9 +19,16 @@ import (
 // to another. Its store does not say where a message was written, so the
 // messages alone cannot tell whose checkpoint they belong in. The hooks can: a
 // repository's hooks fire only while Devin runs in it. So a message is saved
-// only if it appeared between this repository's hooks, during a turn. Any other
-// message is withheld: it keeps a line, so that it is not taken for a new one
-// later, but no content, and a notice says that messages were left out.
+// only if this repository's hooks show that it was written here:
+//
+//   - When a turn ends here, what follows the last prompt.
+//   - Of a turn that was started here, what comes before the next prompt. The turn
+//     may have been interrupted and the session resumed elsewhere, where the same
+//     store goes on. Whatever follows is settled at the next hook.
+//   - Between turns, nothing.
+//
+// Other messages are withheld: they keep a line, so that they are not taken for
+// new ones later, but no content, and a notice says that messages were left out.
 
 // turn is the session's latest turn in this repository.
 type turn struct {
@@ -30,6 +37,8 @@ type turn struct {
 	Prompt string `json:"prompt,omitempty"`
 	// PromptID is Devin's ID for that prompt.
 	PromptID string `json:"prompt_id,omitempty"`
+	// PromptMessage is the ID of the prompt's message once it is on file.
+	PromptMessage string `json:"prompt_message,omitempty"`
 	// Open is true from the prompt until the end of the turn is recorded. An
 	// interrupted turn stays open.
 	Open bool `json:"open"`
@@ -102,44 +111,78 @@ func knownRecords(sessionRef string) (records []record, known bool, err error) {
 	return nil, false, nil
 }
 
-// syncTurn records the messages of the turn now running or just ended.
-func syncTurn(sessionRef string) error {
+// syncEndedTurn records the turn that just ended in this repository.
+func syncEndedTurn(sessionRef string) error {
 	t := readTurn(sessionRef)
-	return syncRecords(sessionRef, nil, func(current, fresh []record, known bool) (from, to int) {
+	return syncRecords(sessionRef, boundary{settle: true}, func(current, fresh []record, known bool) (head, tail int) {
 		if known && t != nil && t.Open {
-			return 0, len(fresh)
+			head = t.own(fresh)
 		}
-		// The start of the turn was missed. It began at the last prompt.
-		start := lastPrompt(current)
-		if start < 0 {
-			return 0, 0
-		}
-		before := idSet(current[:start])
-		for from < len(fresh) && before[fresh[from].ID] {
-			from++
-		}
-		return from, len(fresh)
+		return head, sinceLastPrompt(current, fresh)
 	})
 }
 
-// syncBeforeTurn records what happened before the turn that prompt starts, so
-// that it does not count as part of it. Only an interrupted turn leaves
-// anything to save: a finished one is already recorded. A prompt of "" means
-// the session starts or resumes.
+// syncOpenTurn records what is certain of a turn that has not ended. Entire asks
+// for it when someone commits, which may be long after the turn was interrupted.
+func syncOpenTurn(sessionRef string) error {
+	t := readTurn(sessionRef)
+	return syncRecords(sessionRef, boundary{}, func(current, fresh []record, known bool) (head, tail int) {
+		switch {
+		case t != nil && t.Open && known:
+			return t.own(fresh), len(fresh)
+		case t == nil && !known: // no hook has fired at all
+			return 0, sinceLastPrompt(current, fresh)
+		}
+		return 0, len(fresh)
+	})
+}
+
+// syncBeforeTurn settles what happened before the turn that prompt starts, so
+// that it does not count as part of it. Only an interrupted turn leaves anything
+// to save. A prompt of "" means the session starts or resumes.
 func syncBeforeTurn(sessionRef, prompt string) error {
 	t := readTurn(sessionRef)
-	return syncRecords(sessionRef, &prompt, func(_, fresh []record, known bool) (from, to int) {
-		if !known || t == nil || !t.Open {
-			return 0, 0
+	return syncRecords(sessionRef, boundary{settle: true, starting: true, prompt: prompt}, func(_, fresh []record, known bool) (head, tail int) {
+		if known && t != nil && t.Open {
+			head = t.own(fresh)
 		}
-		for to < len(fresh) {
-			if r := fresh[to]; r.Role == roleUser && (to > 0 || hashText(r.Text) != t.Prompt) {
-				break // another turn, which may have run in another repository
-			}
-			to++
-		}
-		return 0, to
+		return head, len(fresh)
 	})
+}
+
+// own returns how many of the messages not yet on file are certainly this
+// turn's: those up to the next prompt. Messages in the user's name that the user
+// did not type, just before that prompt or at the end, may already belong to
+// what follows.
+func (t *turn) own(fresh []record) int {
+	started, n := t.PromptMessage != "", 0
+	for i, r := range fresh {
+		if r.Role == roleUser {
+			if r.Synthetic {
+				continue
+			}
+			if started || hashText(r.Text) != t.Prompt {
+				break
+			}
+			started = true
+		}
+		n = i + 1
+	}
+	return n
+}
+
+// sinceLastPrompt returns where in fresh the messages from the last prompt on
+// begin.
+func sinceLastPrompt(current, fresh []record) int {
+	start := lastPrompt(current)
+	if start < 0 {
+		return len(fresh)
+	}
+	before, n := idSet(current[:start]), 0
+	for n < len(fresh) && before[fresh[n].ID] {
+		n++
+	}
+	return n
 }
 
 func lastPrompt(records []record) int {
@@ -159,14 +202,22 @@ func idSet(records []record) map[string]bool {
 	return ids
 }
 
+// boundary is the point in the session at which it is synced.
+type boundary struct {
+	// settle is set at a hook: messages that do not belong here are withheld for
+	// good. Otherwise they are left for the next hook to decide on.
+	settle bool
+	// starting is set between turns, with the prompt of the turn about to start
+	// if there is one. Devin may already have stored that prompt; it belongs to
+	// the turn, so it is left for later.
+	starting bool
+	prompt   string
+}
+
 // syncRecords brings the transcript up to date with Devin's store. ours says
-// which of the messages not yet on file (fresh) belong to this repository, as
-// the range fresh[from:to].
-//
-// starting is set between turns, to the prompt of the turn about to start if
-// there is one. Devin may already have stored that prompt; it belongs to the
-// turn, so it is left for later.
-func syncRecords(sessionRef string, starting *string, ours func(current, fresh []record, known bool) (from, to int)) error {
+// which of the messages not yet on file (fresh) belong to this repository:
+// fresh[:head] and fresh[tail:].
+func syncRecords(sessionRef string, at boundary, ours func(current, fresh []record, known bool) (head, tail int)) error {
 	if err := prepareSessionDir(sessionRef); err != nil {
 		return err
 	}
@@ -176,7 +227,7 @@ func syncRecords(sessionRef string, starting *string, ours func(current, fresh [
 	}
 	s, loadErr := loadSession(sessionIDFromRef(sessionRef))
 	if loadErr != nil {
-		if starting != nil && (known || errors.Is(loadErr, errSessionNotFound)) {
+		if at.starting && (known || errors.Is(loadErr, errSessionNotFound)) {
 			// Nothing to record yet. Leave a transcript behind to show that
 			// this repository saw the session start.
 			return errors.Join(loadErr, writeRecords(sessionRef, existing))
@@ -184,21 +235,50 @@ func syncRecords(sessionRef string, starting *string, ours func(current, fresh [
 		return loadErr
 	}
 	current := s.records
-	if n := len(current); n > 0 && starting != nil && *starting != "" &&
-		current[n-1].Role == roleUser && current[n-1].Text == *starting {
+	if n := len(current); n > 0 && at.prompt != "" && current[n-1].Role == roleUser && current[n-1].Text == at.prompt {
 		current = current[:n-1]
 	}
 
 	onFile := idSet(existing)
 	fresh := slices.DeleteFunc(slices.Clone(current), func(r record) bool { return onFile[r.ID] })
-	from, to := ours(current, fresh, known)
-	merged := slices.Concat(mergeRecords(existing, current, s.stored),
-		withhold(fresh[:from]), fresh[from:to], withhold(fresh[to:]))
+	head, tail := ours(current, fresh, known)
+	tail = max(head, tail)
+	saved, others := slices.Concat(fresh[:head], fresh[tail:]), fresh[head:tail]
+	merged := append(mergeRecords(existing, current, s.stored), fresh[:head]...)
+	t := readTurn(sessionRef)
+	switch {
+	case at.settle || tail < len(fresh):
+		merged = slices.Concat(merged, withhold(others), fresh[tail:])
+	case len(others) > 0 && t != nil && t.Open:
+		merged = notePending(merged, t.Started, len(others))
+	}
 	if err := writeRecords(sessionRef, merged); err != nil {
 		return err
 	}
 	clearProblem(sessionRef)
+	if t != nil && t.Open && t.PromptMessage == "" {
+		for _, r := range saved {
+			if r.Role == roleUser && !r.Synthetic && hashText(r.Text) == t.Prompt {
+				t.PromptMessage = r.ID
+				return writeTurn(sessionRef, *t)
+			}
+		}
+	}
 	return nil
+}
+
+// notePending says that a checkpoint made now lacks messages not settled yet. The
+// notice is withdrawn at the next sync.
+func notePending(records []record, started string, count int) []record {
+	n := notice("store-pending-"+started, fmt.Sprintf(
+		"This turn may be incomplete, %d later messages were not captured yet: another prompt followed before the turn ended here.", count))
+	for i, r := range records {
+		if r.ID == n.ID {
+			records[i] = n
+			return records
+		}
+	}
+	return append(records, n)
 }
 
 // withhold strips messages that are not known to belong to this repository and
@@ -281,6 +361,8 @@ func noteMissingTurn(sessionRef, started string, cause error) error {
 	switch {
 	case errors.Is(cause, errNoStore):
 		problem = "Devin's local session database was not found"
+	case errors.Is(cause, errTooLong):
+		problem = "the session has too many messages to save"
 	case errors.Is(cause, errSessionNotFound):
 		problem = "Devin's local session database does not have this session"
 	default:

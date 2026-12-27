@@ -96,7 +96,7 @@ func (a *Agent) PrepareTranscript(sessionRef string) error {
 	if strings.TrimSpace(sessionRef) == "" {
 		return errors.New("session_ref is required")
 	}
-	err := syncTurn(sessionRef)
+	err := syncOpenTurn(sessionRef)
 	if err == nil {
 		return nil
 	}

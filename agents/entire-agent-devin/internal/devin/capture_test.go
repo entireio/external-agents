@@ -203,6 +203,124 @@ func TestCapture_SessionMovesBetweenRepositoriesMidSession(t *testing.T) {
 	}
 }
 
+// Entire also reads the transcript when someone commits. A turn interrupted here
+// is still open then, whatever the session has done elsewhere since.
+func TestCapture_CommitAfterTheSessionMovedOn(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	a, b := newRepo(t), newRepo(t)
+	a.enter()
+	a.hook(HookNameSessionStart, "s1", "")
+	ref := a.hook(HookNameUserPromptSubmit, "s1", "ask-a")
+	msgs := []string{userMsg("u1", "ask-a"), assistantMsg("a1", "reply-a")}
+	putChain(t, db, "s1", msgs...)
+	b.enter()
+	b.hook(HookNameSessionStart, "s1", "")
+	b.hook(HookNameUserPromptSubmit, "s1", "ask-b")
+	putChain(t, db, "s1", append(msgs, userMsg("u2", "ask-b"), assistantMsg("a2", "reply-b"))...)
+
+	a.enter()
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, readString(t, ref), []string{"ask-a", "reply-a"}, []string{"ask-b", "reply-b"})
+}
+
+// The same words sent in both repositories do not make it the same prompt.
+func TestCapture_SamePromptInBothRepositories(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	a, b := newRepo(t), newRepo(t)
+	a.enter()
+	a.hook(HookNameSessionStart, "s1", "")
+	ref := a.hook(HookNameUserPromptSubmit, "s1", "continue")
+	msgs := []string{userMsg("u1", "continue"), assistantMsg("a1", "reply-a")}
+	putChain(t, db, "s1", msgs...)
+	if err := New().PrepareTranscript(ref); err != nil { // a commit during the turn
+		t.Fatal(err)
+	}
+	b.enter()
+	b.hook(HookNameUserPromptSubmit, "s1", "continue")
+	msgs = append(msgs, userMsg("u2", "continue"), assistantMsg("a2", "reply-b"))
+	putChain(t, db, "s1", msgs...)
+
+	a.enter()
+	a.hook(HookNameUserPromptSubmit, "s1", "next")
+	putChain(t, db, "s1", append(msgs, userMsg("u3", "next"), assistantMsg("a3", "last-a"))...)
+	got, err := a.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"reply-a", "next", "last-a"}, []string{"reply-b"})
+}
+
+// A hook can fail or time out. The end of a turn then vouches for that turn only,
+// not for everything since the last hook that did run.
+func TestCapture_PromptHookMissedOnReturn(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	a, b := newRepo(t), newRepo(t)
+	a.enter()
+	a.hook(HookNameSessionStart, "s1", "")
+	a.hook(HookNameUserPromptSubmit, "s1", "ask-a")
+	b.enter()
+	b.hook(HookNameUserPromptSubmit, "s1", "ask-b")
+	putChain(t, db, "s1", userMsg("u1", "ask-a"), assistantMsg("a1", "reply-a"),
+		userMsg("u2", "ask-b"), assistantMsg("a2", "reply-b"),
+		userMsg("u3", "back"), assistantMsg("a3", "last-a"))
+
+	a.enter()
+	got, err := a.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"ask-a", "reply-a", "back", "last-a", "not captured"}, []string{"ask-b", "reply-b"})
+}
+
+// Devin takes messages typed while it works, and may compact in the middle of a
+// turn. Neither ends the turn, also when Entire reads the transcript for a
+// commit in between.
+func TestCapture_SteeringAndCompactionDuringATurn(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	msgs := []string{userMsg("u1", "ask"), assistantMsg("a1", "one")}
+	putChain(t, db, "s1", msgs...)
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	putChain(t, db, "s1",
+		`{"message_id":"sum","role":"user","content":"SUMMARY","metadata":{}}`, assistantMsg("a2", "two"),
+		userMsg("u2", "also this"), assistantMsg("a3", "three"))
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, visible(t, got), []string{"ask", "one", "also this", "three"}, nil)
+	if !strings.Contains(got, "two") && !strings.Contains(visible(t, got), "not captured") {
+		t.Errorf("a message is missing without a notice:\n%s", got)
+	}
+}
+
+func TestCapture_TooManyMessagesNamesTheReason(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	mustExec(t, db, `INSERT INTO sessions VALUES ('s1', 69999)`)
+	mustExec(t, db, `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i < 69999)
+		INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at)
+		SELECT 's1', i, CASE WHEN i > 0 THEN i-1 END,
+			json_object('message_id', 'm' || i, 'role', CASE WHEN i = 0 THEN 'user' ELSE 'assistant' END,
+				'content', 'ask', 'metadata', json_object('is_user_input', json('true'), 'created_at', '2026-12-27T01:11:56.678952Z')), 1798333916 FROM n`)
+	got, err := c.stop("s1")
+	if err == nil {
+		t.Error("nothing reported")
+	}
+	wantText(t, visible(t, got), []string{"too many messages"}, []string{"could not be read"})
+}
+
 func TestWriteSession_OnlyWritesTranscripts(t *testing.T) {
 	c := newRepo(t)
 	data := []byte(`{"v":1}`)
@@ -751,5 +869,28 @@ func TestLoadSession_HonoursSessionsDir(t *testing.T) {
 func TestFormatResumeCommand_IDCannotBecomeAFlag(t *testing.T) {
 	if got := New().FormatResumeCommand("-rf"); got != "devin --resume=-rf" {
 		t.Errorf("FormatResumeCommand = %q", got)
+	}
+}
+
+// Entire recognizes a secret by its shape. Half of one would be stored as it is.
+func TestShortenText_KeepsNoPartOfAWord(t *testing.T) {
+	token := "ghp_" + strings.Repeat("aB3", 12)
+	for name, tc := range map[string]struct{ sep, unit string }{
+		"lines":  {"\n", token},
+		"spaces": {" ", token},
+		"json":   {",", `"` + token + `"`},
+		"blob":   {"", token},
+	} {
+		text := strings.Repeat(tc.unit+tc.sep, 200)
+		for limit := 1000; limit < 1000+2*len(tc.unit); limit++ {
+			short := shortenText(text, limit)
+			if len(short) > limit+200 {
+				t.Fatalf("%s: %d bytes left of a limit of %d", name, len(short), limit)
+			}
+			rest := strings.ReplaceAll(short, token, "")
+			if strings.Contains(rest, "ghp_") || strings.Contains(rest, "aB3") {
+				t.Fatalf("%s: part of a token is left at limit %d", name, limit)
+			}
+		}
 	}
 }

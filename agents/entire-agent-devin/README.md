@@ -41,6 +41,8 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   removed when the session ends and Entire has its content. After a killed session
   that happens at the next session start, or a day later if Entire had not copied
   the last turn. If no Devin session starts in the repository again, it stays.
+- As with every agent, Entire's CLI keeps an unredacted copy of its own in
+  `.entire/metadata/<session>/` until the work is committed.
 - Only what Devin did in this repository. A session that began elsewhere, or before
   Entire was enabled, shows how many earlier messages were left out.
 

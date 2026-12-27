@@ -110,9 +110,16 @@ func prepare(t *testing.T, ref string) []byte {
 			t.Fatal(err)
 		}
 	}
-	if err := openTurn(ref, "", ""); err != nil {
+	prompt := ""
+	if s, err := loadSession(sessionIDFromRef(ref)); err == nil {
+		if i := lastPrompt(s.records); i >= 0 {
+			prompt = s.records[i].Text
+		}
+	}
+	if err := openTurn(ref, prompt, ""); err != nil {
 		t.Fatal(err)
 	}
+	endTurn(ref)
 	if err := New().PrepareTranscript(ref); err != nil {
 		t.Fatalf("PrepareTranscript: %v", err)
 	}

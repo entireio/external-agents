@@ -88,9 +88,10 @@ repository it falls back to `.entire/tmp/entire-devin`. Next to it:
 | `last-problem.json` | Why the last capture failed |
 
 **Which messages are saved.** A Devin session can move between repositories, and the
-store does not record where a message was written. So a message is saved only if it
-appeared between this repository's hooks during a turn (`sync.go`). Any other keeps
-a line with no content, and a notice gives their number.
+store does not record where a message was written. So a message is saved only if this
+repository's hooks show that it was written here (the rules are in `sync.go`). Any
+other keeps a line with no content, and a notice gives their number. A commit during a
+turn saves up to the next prompt; the rest follows when the turn ends.
 
 **Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
 removed once Entire's own copy or a checkpoint has all of it (`cleanup.go`), or after
