@@ -146,6 +146,11 @@ func run(cli, only string) error {
 	if _, err := os.Stat(agentDir); err != nil {
 		return fmt.Errorf("run this from the e2e directory: %w", err)
 	}
+	if os.Getenv("E2E_ENTIRE_BIN") == "" {
+		if _, err := exec.LookPath("entire"); err != nil {
+			return errors.New("the real Entire CLI is required: put entire on PATH or set E2E_ENTIRE_BIN")
+		}
+	}
 	ran, bad := 0, 0
 	for _, b := range breakages {
 		if !strings.Contains(b.name, only) {

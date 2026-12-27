@@ -3,6 +3,7 @@
 package pipeline
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -636,5 +637,57 @@ func TestPipeline_AnotherAgentCanReadTheSession(t *testing.T) {
 		wantIn(t, "the error the skill falls back on", out, "has no transcript path recorded")
 	} else {
 		wantIn(t, "live transcript after the commit", out, "HANDOFF-PROMPT", "HANDOFF-REPLY")
+	}
+}
+
+// The Devin plugin declares the same hooks that "entire enable" installs, so a
+// repository can have either or both. E2E_DEVIN_PLUGIN_HOOKS is the plugin's
+// hooks.json, from entireio/skills.
+func TestPipeline_PluginHooks(t *testing.T) {
+	t.Parallel()
+	hooks := os.Getenv("E2E_DEVIN_PLUGIN_HOOKS")
+	if hooks == "" {
+		t.Skip("E2E_DEVIN_PLUGIN_HOOKS is not set")
+	}
+	for _, repoHooks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("repoHooks=%t", repoHooks), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			if !repoHooks {
+				must(t, os.Remove(filepath.Join(w.repo, ".devin", "hooks.v1.json")))
+			}
+			s := w.session(id)
+			s.PluginHooks = hooks
+			must(t, s.Start("startup"))
+			turn(t, s, "FIRST-PROMPT", "a.txt", "FIRST-REPLY")
+			turn(t, s, "SECOND-PROMPT", "b.txt", "SECOND-REPLY")
+			must(t, s.End())
+			c := w.commit("two turns").session(t, id)
+			for _, text := range []string{"FIRST-PROMPT", "FIRST-REPLY", "SECOND-PROMPT", "SECOND-REPLY"} {
+				if n := strings.Count(c.Compact, `"text":"`+text); n != 1 {
+					t.Errorf("the checkpoint holds %s %d times, want 1", text, n)
+				}
+			}
+			for _, prompt := range []string{"FIRST-PROMPT", "SECOND-PROMPT"} {
+				if n := strings.Count(c.Prompts, prompt); n != 1 {
+					t.Errorf("prompt.txt holds %s %d times, want 1", prompt, n)
+				}
+			}
+			for _, run := range s.HookLog {
+				if run.Err != nil {
+					t.Errorf("%s hook of %s: %v\n%s", run.Event, run.Source, run.Err, run.Output)
+				}
+			}
+			var sessions []struct {
+				Turns  int `json:"turns"`
+				Tokens struct {
+					Output int `json:"output"`
+				} `json:"tokens"`
+			}
+			must(t, json.Unmarshal([]byte(w.entire("session", "list", "--json")), &sessions))
+			if len(sessions) != 1 || sessions[0].Turns != 2 || sessions[0].Tokens.Output != 40 {
+				t.Errorf("session list says %+v, want one session with 2 turns and 40 output tokens", sessions)
+			}
+		})
 	}
 }

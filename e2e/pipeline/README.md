@@ -13,6 +13,10 @@ mise run test:e2e:pipeline                                  # entire from PATH
 E2E_ENTIRE_BIN=/path/to/entire mise run test:e2e:pipeline   # a given build
 ```
 
+`E2E_DEVIN_PLUGIN_HOOKS` names the Devin plugin's `hooks.json`, from
+`devin/hooks/` in entireio/skills. Without it, the test of the plugin's hooks is
+skipped.
+
 ## What a pass does not prove
 
 Nothing here is real Devin. Passing means that a session shaped like the notes

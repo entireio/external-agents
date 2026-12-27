@@ -47,6 +47,8 @@ type Session struct {
 	Unlinked bool
 	// ClaudeFirst runs Claude Code's hooks before Devin's own.
 	ClaudeFirst bool
+	// PluginHooks is the hooks file of an installed Devin plugin, if any.
+	PluginHooks string
 
 	messages []map[string]any
 	turn     int
@@ -329,11 +331,19 @@ func (s *Session) runHooks(event string, stdin []byte) error {
 	if err := readJSON(filepath.Join(s.Repo, ".claude", "settings.json"), &claude); err != nil {
 		return err
 	}
+	var plugin struct {
+		Hooks map[string][]matcher `json:"hooks"`
+	}
+	if s.PluginHooks != "" {
+		if err := readJSON(s.PluginHooks, &plugin); err != nil {
+			return err
+		}
+	}
 	type source struct {
 		name  string
 		hooks map[string][]matcher
 	}
-	sources := []source{{"devin", own}, {"claude", claude.Hooks}}
+	sources := []source{{"devin", own}, {"claude", claude.Hooks}, {"plugin", plugin.Hooks}}
 	if s.ClaudeFirst {
 		slices.Reverse(sources)
 	}
