@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
@@ -16,6 +15,14 @@ const (
 	roleUser      = "user"
 	roleAssistant = "assistant"
 	roleTool      = "tool"
+
+	// roleNotice is a message from Entire about the transcript itself.
+	roleNotice = "notice"
+	// roleWithheld and roleCleared are messages without their content: one not
+	// known to belong to this repository, and one removed once Entire had its
+	// own copy.
+	roleWithheld = "withheld"
+	roleCleared  = "cleared"
 )
 
 // record is a single user, assistant or tool message read from Devin's session
@@ -24,7 +31,7 @@ const (
 //
 // Entire scopes checkpoints by line offset, so a record keeps its line for the
 // life of the file: records are identified by Devin's message_id, updated in
-// place, and otherwise only appended (see mergeRecords).
+// place, and otherwise only appended (see sync.go).
 type record struct {
 	ID        string
 	Timestamp string
@@ -62,29 +69,6 @@ type recordUsage struct {
 	CacheCreationTokens int `json:"cache_creation_tokens"`
 }
 
-// mergeRecords folds the session's current messages into the records already
-// on disk. Known messages are updated in place and new ones appended, so
-// messages Devin drops from its active chain (compaction, revert) stay in the
-// transcript and no existing line moves.
-func mergeRecords(existing, current []record) []record {
-	merged := append([]record(nil), existing...)
-	index := make(map[string]int, len(merged))
-	for i, r := range merged {
-		if r.ID != "" {
-			index[r.ID] = i
-		}
-	}
-	for _, r := range current {
-		if i, ok := index[r.ID]; ok {
-			merged[i] = r
-			continue
-		}
-		index[r.ID] = len(merged)
-		merged = append(merged, r)
-	}
-	return merged
-}
-
 func readRecords(path string) ([]record, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -103,18 +87,21 @@ func recordsFrom(records []record, offset int) []record {
 // PrepareTranscript brings the transcript at sessionRef up to date with
 // Devin's session store.
 //
-// A session absent from the store leaves an existing transcript alone: it was
-// restored from a checkpoint made elsewhere. Any other failure is returned so
-// the caller does not mistake an old transcript for a current one. When there
-// is no transcript at all, an empty one is left behind because Entire needs
-// the file to exist before it saves the turn's code changes.
+// If the session cannot be read, the transcript says so and the error is
+// returned, so that neither a reader nor the caller mistakes it for a complete
+// one. A session no hook has fired for is left as it is: it was restored from a
+// checkpoint made elsewhere. Entire needs the file to exist before it saves the
+// turn's code changes, so an empty one is left when there is none at all.
 func (a *Agent) PrepareTranscript(sessionRef string) error {
 	if strings.TrimSpace(sessionRef) == "" {
 		return errors.New("session_ref is required")
 	}
-	err := syncTranscript(sessionRef)
+	err := syncTurn(sessionRef)
 	if err == nil {
 		return nil
+	}
+	if t := readTurn(sessionRef); t != nil {
+		return errors.Join(err, noteMissingTurn(sessionRef, t.Started, err))
 	}
 	_, statErr := os.Stat(sessionRef)
 	if statErr == nil {
@@ -126,45 +113,10 @@ func (a *Agent) PrepareTranscript(sessionRef string) error {
 	if !errors.Is(statErr, os.ErrNotExist) {
 		return errors.Join(err, statErr)
 	}
-	if mkErr := os.MkdirAll(filepath.Dir(sessionRef), 0o750); mkErr != nil {
-		return errors.Join(err, mkErr)
+	if dirErr := prepareSessionDir(sessionRef); dirErr != nil {
+		return errors.Join(err, dirErr)
 	}
 	return errors.Join(err, atomicWriteFile(sessionRef, nil, 0o600))
-}
-
-func syncTranscript(sessionRef string) error {
-	return syncRecords(sessionRef, func(current []record) []record { return current })
-}
-
-// syncBeforeTurn records everything before the turn that prompt starts. Devin
-// may already have stored that prompt; it belongs to the turn, not before it.
-func syncBeforeTurn(sessionRef, prompt string) error {
-	return syncRecords(sessionRef, func(current []record) []record {
-		if n := len(current); n > 0 && current[n-1].Role == roleUser && current[n-1].Text == prompt {
-			return current[:n-1]
-		}
-		return current
-	})
-}
-
-func syncRecords(sessionRef string, limit func([]record) []record) error {
-	sessionID := strings.TrimSuffix(filepath.Base(sessionRef), filepath.Ext(sessionRef))
-	current, err := loadSessionRecords(sessionID)
-	if err != nil {
-		return err
-	}
-	existing, err := readRecords(sessionRef)
-	if err != nil {
-		return err
-	}
-	data, err := encodeRecords(mergeRecords(existing, limit(current)))
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(sessionRef), 0o750); err != nil {
-		return fmt.Errorf("create transcript directory: %w", err)
-	}
-	return atomicWriteFile(sessionRef, data, 0o600)
 }
 
 // GetTranscriptPosition returns the number of records in the transcript.
@@ -195,10 +147,10 @@ func modifiedFiles(records []record) []string {
 			files = append(files, path)
 		}
 	}
-	answered := map[string]bool{}
+	answers := map[string]int{} // results per call ID, which can repeat
 	for _, r := range records {
 		if r.Role == roleTool {
-			answered[r.ToolCallID] = true
+			answers[r.ToolCallID]++
 		}
 	}
 	for _, r := range records {
@@ -206,7 +158,11 @@ func modifiedFiles(records []record) []string {
 			add(path)
 		}
 		for _, call := range r.ToolCalls {
-			if answered[call.ID] || !isFileModificationTool(call.Name) {
+			if answers[call.ID] > 0 {
+				answers[call.ID]--
+				continue
+			}
+			if !isFileModificationTool(call.Name) {
 				continue
 			}
 			var input struct {

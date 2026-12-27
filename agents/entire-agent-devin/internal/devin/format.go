@@ -62,18 +62,19 @@ type nativeMetadata struct {
 // messages) get a type readers skip, except on the first line, which must be a
 // user or assistant line for the format to be recognized.
 func toLines(records []record) []transcriptLine {
-	calls := map[string]bool{}
-	results := map[string]*toolResult{}
+	// Results belong to calls in order: the same call ID can occur twice.
+	calls := map[string]int{}
+	results := map[string][]*toolResult{}
 	for _, r := range records {
 		for _, call := range r.ToolCalls {
-			calls[call.ID] = true
+			calls[call.ID]++
 		}
 		if r.Role == roleTool {
 			status := "success"
 			if r.Failed {
 				status = "error"
 			}
-			results[r.ToolCallID] = &toolResult{Output: r.Text, Status: status}
+			results[r.ToolCallID] = append(results[r.ToolCallID], &toolResult{Output: r.Text, Status: status})
 		}
 	}
 
@@ -93,20 +94,22 @@ func toLines(records []record) []transcriptLine {
 			if r.Text != "" {
 				line.Content = append(line.Content, contentBlock{ID: r.ID, Text: r.Text})
 			}
-		case r.Role == roleAssistant:
+		case r.Role == roleAssistant || r.Role == roleNotice:
 			if r.Text != "" {
 				line.Content = append(line.Content, contentBlock{Type: "text", Text: r.Text})
 			}
 			for _, call := range r.ToolCalls {
-				result := results[call.ID]
-				if result == nil {
-					result = call.Result
+				result := call.Result
+				if left := results[call.ID]; len(left) > 0 {
+					result, results[call.ID] = left[0], left[1:]
 				}
 				line.Content = append(line.Content, contentBlock{
 					Type: "tool_use", ID: call.ID, Name: call.Name, Input: call.Input, Result: result,
 				})
 			}
-		case r.Role != roleTool || !calls[r.ToolCallID]:
+		case r.Role == roleTool && calls[r.ToolCallID] > 0:
+			calls[r.ToolCallID]-- // shown in the call
+		default:
 			line.Devin.Text = r.Text
 		}
 		if len(line.Content) == 0 && i > 0 {
@@ -129,16 +132,12 @@ func writeLines(lines []transcriptLine) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func encodeRecords(records []record) ([]byte, error) {
-	return writeLines(toLines(records))
-}
-
 // decodeRecords parses transcript lines. Each returned record sits at its line
 // offset; a line that does not parse yields a zero record so offsets hold.
 func decodeRecords(data []byte) []record {
 	var records []record
-	results := map[string]*toolResult{}
-	answered := map[string]bool{}
+	results := map[string][]*toolResult{}
+	answered := map[string]int{}
 	for raw := range bytes.SplitSeq(data, []byte("\n")) {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
@@ -160,23 +159,25 @@ func decodeRecords(data []byte) []record {
 				continue
 			}
 			r.ToolCalls = append(r.ToolCalls, recordToolCall{ID: block.ID, Name: block.Name, Input: block.Input})
-			if block.Result != nil {
-				results[block.ID] = block.Result
-			}
+			results[block.ID] = append(results[block.ID], block.Result)
 		}
 		records = append(records, r)
 	}
 	for i, r := range records {
-		if result := results[r.ToolCallID]; result != nil && r.Role == roleTool {
-			records[i].Text = result.Output
-			answered[r.ToolCallID] = true
+		if n := answered[r.ToolCallID]; r.Role == roleTool && n < len(results[r.ToolCallID]) {
+			if result := results[r.ToolCallID][n]; result != nil {
+				records[i].Text = result.Output
+			}
+			answered[r.ToolCallID]++
 		}
 	}
+	calls := map[string]int{}
 	for _, r := range records {
 		for i, call := range r.ToolCalls {
-			if !answered[call.ID] {
-				r.ToolCalls[i].Result = results[call.ID]
+			if n := calls[call.ID]; n >= answered[call.ID] {
+				r.ToolCalls[i].Result = results[call.ID][n]
 			}
+			calls[call.ID]++
 		}
 	}
 	return records

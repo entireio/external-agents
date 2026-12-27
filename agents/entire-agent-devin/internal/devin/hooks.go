@@ -2,12 +2,17 @@ package devin
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
@@ -34,84 +39,141 @@ const (
 	eventSessionEnd   = 5
 )
 
+var hookEvents = map[string]int{
+	HookNameSessionStart:     eventSessionStart,
+	HookNameUserPromptSubmit: eventTurnStart,
+	HookNameStop:             eventTurnEnd,
+	HookNameSessionEnd:       eventSessionEnd,
+}
+
 // ParseHook translates a Devin hook payload into a normalized lifecycle
 // event. Devin payloads carry no transcript_path, so SessionRef is derived
 // from the session ID.
+//
+// It also brings the transcript up to date at each boundary, which is how
+// messages are tied to this repository and to a turn (see sync.go). That is
+// best-effort here: PrepareTranscript repeats it and reports what went wrong.
 func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, error) {
-	if len(input) == 0 {
-		return nil, nil // No payload — nothing to parse (protocol contract)
+	eventType, ok := hookEvents[hookName]
+	if !ok || len(input) == 0 {
+		return nil, nil // no lifecycle action (protocol contract)
 	}
-	switch hookName {
-	case HookNameSessionStart:
-		event, err := parseSessionInfoEvent(input, eventSessionStart)
-		if err == nil && event != nil {
-			// A resumed session may have turns Entire never saw. Record them
-			// now so they do not count as part of the next turn. Best-effort:
-			// a new session has no messages yet, and turn end syncs again.
-			_ = syncTranscript(event.SessionRef)
-		}
-		return event, err
-	case HookNameUserPromptSubmit:
-		event, err := parseTurnStart(input)
-		if err == nil && event != nil {
-			// An interrupted turn never reaches Stop. Record what it left
-			// behind so it does not count as part of this one. Best-effort.
-			_ = syncBeforeTurn(event.SessionRef, event.Prompt)
-		}
-		return event, err
-	case HookNameStop:
-		event, err := parseSessionInfoEvent(input, eventTurnEnd)
-		if err == nil && event != nil {
-			// Devin's payloads do not name the model. Best-effort: a missing
-			// model must not cost the turn its checkpoint.
-			event.Model = latestModel(event.SessionID)
-		}
-		return event, err
-	case HookNameSessionEnd:
-		return parseSessionInfoEvent(input, eventSessionEnd)
-	default:
-		return nil, nil // Unknown hooks have no lifecycle action
-	}
-}
-
-func parseSessionInfoEvent(input []byte, eventType int) (*protocol.EventJSON, error) {
-	var raw sessionInfoRaw
+	var raw hookPayload
 	if err := json.Unmarshal(input, &raw); err != nil {
 		return nil, fmt.Errorf("failed to parse hook input: %w", err)
 	}
 	if raw.SessionID == "" {
 		return nil, nil // No session — nothing to track
 	}
-	return &protocol.EventJSON{
+	if err := validateSessionID(raw.SessionID); err != nil {
+		return nil, err
+	}
+	ref, err := sessionRefForID(raw.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := prepareSessionDir(ref); err != nil {
+		return nil, err
+	}
+	event := &protocol.EventJSON{
 		Type:       eventType,
 		SessionID:  raw.SessionID,
-		SessionRef: sessionRefForID(raw.SessionID),
+		SessionRef: ref,
 		Timestamp:  time.Now().UTC().Format(time.RFC3339),
-	}, nil
+	}
+	switch hookName {
+	case HookNameSessionStart:
+		sweepSessions(ref)
+		_ = syncBeforeTurn(ref, "")
+	case HookNameUserPromptSubmit:
+		if !claimPrompt(ref, raw.PromptID) {
+			return nil, nil // another copy of this hook reported it
+		}
+		event.Prompt = raw.Prompt
+		_ = syncBeforeTurn(ref, raw.Prompt)
+		_ = openTurn(ref, raw.Prompt, raw.PromptID)
+	case HookNameStop:
+		// Devin's payloads do not name the model. A missing model must not cost
+		// the turn its checkpoint.
+		event.Model = latestModel(raw.SessionID)
+		endTurn(ref)
+	case HookNameSessionEnd:
+		endTurn(ref)
+		endSession(ref)
+	}
+	return event, nil
 }
 
-func parseTurnStart(input []byte) (*protocol.EventJSON, error) {
-	var raw userPromptSubmitRaw
-	if err := json.Unmarshal(input, &raw); err != nil {
-		return nil, fmt.Errorf("failed to parse hook input: %w", err)
+// endTurn records the turn that just ended and closes it. A turn that could not
+// be recorded stays open for PrepareTranscript to try again.
+func endTurn(sessionRef string) {
+	t := readTurn(sessionRef)
+	if t == nil {
+		t = &turn{Started: time.Now().UTC().Format(time.RFC3339Nano)}
+		_ = writeTurn(sessionRef, *t)
 	}
-	if raw.SessionID == "" {
-		return nil, nil
+	if t.Open && syncTurn(sessionRef) == nil {
+		t.Open = false
+		_ = writeTurn(sessionRef, *t)
 	}
-	return &protocol.EventJSON{
-		Type:       eventTurnStart,
-		SessionID:  raw.SessionID,
-		SessionRef: sessionRefForID(raw.SessionID),
-		Prompt:     raw.Prompt,
-		Timestamp:  time.Now().UTC().Format(time.RFC3339),
-	}, nil
 }
 
 // --- Hook installation ---
 
-// hooksFilePath returns the absolute path of .devin/hooks.v1.json for the repo.
-func hooksFilePath() string {
-	return filepath.Join(protocol.RepoRoot(), ".devin", HooksFileName)
+// hooksFilePath returns the file behind .devin/hooks.v1.json, which need not
+// exist yet. Teams may link it to another file in the repository, but a link
+// that leaves the repository is refused: a repository could commit one to have
+// some other file on the machine rewritten.
+func hooksFilePath() (string, error) {
+	root, err := filepath.EvalSymlinks(protocol.RepoRoot())
+	if err != nil {
+		return "", fmt.Errorf("resolve repository: %w", err)
+	}
+	if root, err = filepath.Abs(root); err != nil {
+		return "", fmt.Errorf("resolve repository: %w", err)
+	}
+	path := filepath.Join(root, ".devin", HooksFileName)
+	target, err := resolveLinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve hooks file: %w", err)
+	}
+	if rel, err := filepath.Rel(root, target); err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("refusing %s: it links outside the repository", filepath.Join(".devin", HooksFileName))
+	}
+	return target, nil
+}
+
+// resolveLinks is filepath.EvalSymlinks for a path whose end may not exist.
+func resolveLinks(path string) (string, error) {
+	for range 40 { // as many links as Linux follows
+		resolved, err := filepath.EvalSymlinks(path)
+		if !errors.Is(err, os.ErrNotExist) {
+			return resolved, err
+		}
+		// Something is missing: this path, a folder above it, or the target of
+		// a link. Resolve the folder, then follow the link if it is one.
+		dir, err := resolveLinks(filepath.Dir(path))
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(dir, filepath.Base(path))
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return path, nil // nothing there yet
+		}
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return path, err
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(dir, target)
+		}
+		path = target
+	}
+	return "", fmt.Errorf("too many links at %s", path)
 }
 
 // lifecycleHooks maps each Devin event to the verb it runs.
@@ -126,8 +188,27 @@ var lifecycleHooks = []struct{ event, verb string }{
 // often committed, so it names plain `entire`, resolved through PATH when the
 // hook runs, rather than this machine's path. Failures are swallowed so a hook
 // error never blocks Devin's turn.
-func hookCommand(verb string) string {
+func hookCommand(verb string, windows bool) string {
+	if windows {
+		// The form Entire's CLI uses for hosts that may run hooks through
+		// PowerShell or cmd.exe, which cut the sh form apart. Which shell Devin
+		// uses on Windows is not documented; this is untested there.
+		return fmt.Sprintf(`cmd.exe /d /s /c "set NoDefaultCurrentDirectoryInExePath=1& pushd %%SystemRoot%%& where.exe entire >nul 2>nul & if errorlevel 1 (popd& ver>nul) else (popd& entire hooks devin %s >nul 2>nul & ver>nul)"`, verb)
+	}
 	return fmt.Sprintf("sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi'", verb)
+}
+
+// useWindowsHooks reports whether hooks need the Windows form here: on Windows,
+// unless sh works, as Entire's CLI decides for other agents.
+func useWindowsHooks() bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	probe := exec.CommandContext(ctx, "sh", "-c", "exit 0")
+	probe.Dir = os.TempDir() // never the repository, which could hold its own sh
+	return probe.Run() != nil
 }
 
 // entireHookPattern matches commands this agent installed, including earlier
@@ -138,18 +219,43 @@ func isEntireHook(command string) bool {
 	return entireHookPattern.MatchString(command)
 }
 
+// minCLIVersion is the first Entire release that stores this agent's
+// transcripts. Older ones save checkpoints whose transcript is empty.
+var minCLIVersion = [3]int{0, 11, 6}
+
+// checkCLIVersion refuses a release older than minCLIVersion. A version that is
+// not a release number, such as "dev", is accepted.
+func checkCLIVersion(version string) error {
+	var v [3]int
+	if n, _ := fmt.Sscanf(strings.TrimPrefix(version, "v"), "%d.%d.%d", &v[0], &v[1], &v[2]); n < 3 {
+		return nil
+	}
+	if slices.Compare(v[:], minCLIVersion[:]) < 0 {
+		return fmt.Errorf("entire %s is too old to capture Devin sessions: update to %d.%d.%d or later",
+			version, minCLIVersion[0], minCLIVersion[1], minCLIVersion[2])
+	}
+	return nil
+}
+
 // InstallHooks installs Devin hooks in .devin/hooks.v1.json, replacing any
 // outdated Entire hooks, and returns how many events it changed. With force,
 // current hooks are rewritten too. Everything else in the file is preserved.
 func (a *Agent) InstallHooks(_ bool, force bool) (int, error) {
-	path := hooksFilePath()
+	if err := checkCLIVersion(os.Getenv("ENTIRE_CLI_VERSION")); err != nil {
+		return 0, err
+	}
+	path, err := hooksFilePath()
+	if err != nil {
+		return 0, err
+	}
 	hooks, err := readHooksFile(path)
 	if err != nil {
 		return 0, err
 	}
+	windows := useWindowsHooks()
 	count := 0
 	for _, h := range lifecycleHooks {
-		command := hookCommand(h.verb)
+		command := hookCommand(h.verb, windows)
 		others, installed, err := splitEntireHooks(hooks[h.event])
 		if err != nil {
 			return 0, fmt.Errorf("%s: %s: %w", path, h.event, err)
@@ -175,9 +281,13 @@ func (a *Agent) InstallHooks(_ bool, force bool) (int, error) {
 	return count, writeHooksFile(path, hooks)
 }
 
-// UninstallHooks removes Entire hooks from .devin/hooks.v1.json.
+// UninstallHooks removes Entire hooks from .devin/hooks.v1.json, and the file
+// if nothing else is in it.
 func (a *Agent) UninstallHooks() error {
-	path := hooksFilePath()
+	path, err := hooksFilePath()
+	if err != nil {
+		return err
+	}
 	hooks, err := readHooksFile(path)
 	if err != nil {
 		return err
@@ -201,17 +311,35 @@ func (a *Agent) UninstallHooks() error {
 	if !changed {
 		return nil
 	}
+	if len(hooks) == 0 {
+		return os.Remove(path)
+	}
 	return writeHooksFile(path, hooks)
 }
 
-// AreHooksInstalled checks if Entire hooks are installed.
-func (a *Agent) AreHooksInstalled() bool {
-	hooks, err := readHooksFile(hooksFilePath())
+// AreHooksInstalled checks that every Entire hook is installed, in a form that
+// works. It fails if the hooks file cannot be read, which is not the same as no.
+func (a *Agent) AreHooksInstalled() (bool, error) {
+	path, err := hooksFilePath()
 	if err != nil {
-		return false
+		return false, err
 	}
-	_, installed, err := splitEntireHooks(hooks["Stop"])
-	return err == nil && len(installed) > 0
+	hooks, err := readHooksFile(path)
+	if err != nil {
+		return false, err
+	}
+	all := true
+	for _, h := range lifecycleHooks {
+		_, installed, err := splitEntireHooks(hooks[h.event])
+		if err != nil {
+			return false, fmt.Errorf("%s: %s: %w", path, h.event, err)
+		}
+		// The file may be shared with a machine that needs the other form.
+		if !slices.Contains(installed, hookCommand(h.verb, false)) && !slices.Contains(installed, hookCommand(h.verb, true)) {
+			all = false
+		}
+	}
+	return all, nil
 }
 
 // readHooksFile returns the hooks file as raw JSON per event, or an empty map
@@ -247,21 +375,10 @@ func writeHooksFile(path string, hooks map[string]json.RawMessage) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return fmt.Errorf("create .devin directory: %w", err)
 	}
-	// The file also holds the user's hooks, so replace it whole, keeping its
-	// mode and, if it is a symlink, the link.
+	// The file also holds the user's hooks, so replace it whole, keeping its mode.
 	mode := os.FileMode(0o600)
-	if target, err := filepath.EvalSymlinks(path); err == nil {
-		path = target
-		if info, err := os.Stat(path); err == nil {
-			mode = info.Mode().Perm()
-		}
-	} else if _, err := os.Lstat(path); err == nil {
-		// A link to a file that does not exist yet: write through it, since a
-		// rename would replace the link. There is no content to lose.
-		if err := os.WriteFile(path, buf.Bytes(), mode); err != nil {
-			return fmt.Errorf("write hooks: %w", err)
-		}
-		return nil
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
 	}
 	if err := atomicWriteFile(path, buf.Bytes(), mode); err != nil {
 		return fmt.Errorf("write hooks: %w", err)

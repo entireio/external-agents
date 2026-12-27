@@ -10,22 +10,43 @@ session exits. See [AGENT.md](AGENT.md) for how that works.
 
 ## Setup
 
+Needs Entire 0.11.6 or later: older versions store an empty transcript.
+
 ```bash
 cd agents/entire-agent-devin
 mise run build
 cp entire-agent-devin /usr/local/bin/
 ```
 
-Enable external agent discovery and Devin in your repo:
+Enable Devin in your repo:
 
 ```bash
 cd /path/to/your/repo
-# .entire/settings.json needs: {"external_agents": true}
 entire enable --agent devin
 ```
 
+This also sets `external_agents` in `.entire/settings.local.json`, which git does
+not track. Entire ignores the setting in the committed `.entire/settings.json`, so
+each clone needs `entire enable` once.
+
 Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
 `snowy-efraasia`).
+
+## What is stored
+
+- Prompts, replies, tool calls with their output, and Devin's thinking text.
+  Entire redacts secrets it recognizes before it stores a checkpoint; that is
+  best effort.
+- An unredacted working copy, readable only by you, in `.git/entire-devin/`. It is
+  removed when the session ends and Entire has its content. After a killed session
+  that happens at the next session start, or a day later if Entire had not copied
+  the last turn. If no Devin session starts in the repository again, it stays.
+- Only what Devin did in this repository. A session that began elsewhere, or before
+  Entire was enabled, shows how many earlier messages were left out.
+
+If something could not be captured, the checkpoint's transcript says so in a line
+starting with `[Entire]`, and `.git/entire-devin/last-problem.json` holds the reason
+until that session is captured again.
 
 ## Known limitations
 
@@ -33,15 +54,23 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   first if a session started from a desktop app is not captured.
 - Devin resumes from its own store, so a restored checkpoint brings back the
   transcript but not Devin's memory of the conversation.
-- Cloud sessions are not captured: they have no local session store.
+- Cloud sessions are not captured beyond the prompt: they have no local session
+  store. Their checkpoints say so.
+- In a session over about 9 MB, long tool output loses its middle, and if that is
+  not enough the oldest messages lose their text. Each cut is marked. Entire
+  accepts at most 10 MB from an agent.
+- A session that has several repositories open at once is saved in each of them that
+  has Entire's hooks.
+- `entire session attach` does not find Devin sessions that no hook recorded.
 - Devin's experimental `DEVIN_SESSION_STORE=files` mode is not supported.
 - Devin also runs Claude Code hooks from `.claude/` and `~/.claude/`. Sessions
   are still credited to Devin when this agent is enabled, but if Entire's Claude
-  Code hooks are also installed, each prompt is stored
-  twice in the checkpoint's `prompt.txt`.
+  Code hooks are also installed, some versions of Entire store each prompt twice in
+  the checkpoint's `prompt.txt`.
+- Not tested on Windows. Which shell Devin runs hooks in there is not documented.
 
 ## Tests
 
-`mise run test` runs unit tests against a scrubbed real session.
+`mise run test` runs unit tests against a scrubbed real session and simulated ones.
 `scripts/verify-devin.sh` captures fresh hook payloads and session rows from a
 logged-in `devin`; use it after a Devin upgrade.

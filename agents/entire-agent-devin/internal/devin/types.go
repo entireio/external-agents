@@ -1,20 +1,10 @@
 package devin
 
-// sessionInfoRaw is the JSON payload of SessionStart/Stop/SessionEnd hooks.
-// Devin payloads carry no transcript_path or cwd (verified live, 3000.18.13);
-// the transcript location is derived from session_id instead.
-type sessionInfoRaw struct {
+// hookPayload is the part of a hook's JSON payload this agent uses. Devin sends
+// no transcript_path or cwd (verified live, 3000.18.13).
+type hookPayload struct {
 	SessionID string `json:"session_id"`
-	// Source is how the session started (SessionStart only, e.g. "startup").
-	Source string `json:"source,omitempty"`
-	// Reason is why the session ended (SessionEnd only, e.g. "session_complete").
-	Reason string `json:"reason,omitempty"`
-}
-
-// userPromptSubmitRaw is the JSON payload of UserPromptSubmit hooks.
-type userPromptSubmitRaw struct {
-	SessionID string `json:"session_id"`
-	Prompt    string `json:"prompt"`
+	Prompt    string `json:"prompt"` // UserPromptSubmit only
 	PromptID  string `json:"prompt_id"`
 }
 

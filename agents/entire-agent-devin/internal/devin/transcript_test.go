@@ -101,8 +101,18 @@ func putChain(t *testing.T, db *sql.DB, sessionID string, messages ...string) {
 	}
 }
 
+// prepare brings the transcript up to date as at the end of a turn that this
+// repository saw from the start.
 func prepare(t *testing.T, ref string) []byte {
 	t.Helper()
+	if _, known, _ := knownRecords(ref); !known {
+		if err := os.WriteFile(ref, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := openTurn(ref, "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if err := New().PrepareTranscript(ref); err != nil {
 		t.Fatalf("PrepareTranscript: %v", err)
 	}
@@ -196,8 +206,8 @@ func TestTranscript_RealSessionAcrossResume(t *testing.T) {
 	}
 }
 
-// Turns taken while Entire was not watching must be on disk before the next
-// turn starts, or they would count as part of it.
+// Turns taken while Entire was not watching must have their lines before the
+// next turn starts, or they would count as part of it.
 func TestParseHook_ReadsSessionStore(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
@@ -207,8 +217,8 @@ func TestParseHook_ReadsSessionStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := New().GetTranscriptPosition(event.SessionRef); err != nil || n != 6 {
-		t.Errorf("position = %d, %v, want 6", n, err)
+	if n, err := New().GetTranscriptPosition(event.SessionRef); err != nil || n != 7 {
+		t.Errorf("position = %d, %v, want 6 messages and a notice", n, err)
 	}
 	event, err = New().ParseHook(HookNameStop, []byte(`{"session_id":"`+s.ID+`"}`))
 	if err != nil || event.Model != "swe-2-flash-medium" {
@@ -265,7 +275,7 @@ func TestPrepareTranscript_IdenticalMessagesWithoutIDsAreKept(t *testing.T) {
 // A turn cut short never reaches Stop, so the next prompt has to record it.
 func TestParseHook_InterruptedTurnStaysOutOfTheNextOne(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
-	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
+	c := newRepo(t)
 	interrupted := []string{
 		`{"message_id":"u1","role":"user","content":"first","metadata":{"is_user_input":true}}`,
 		`{"message_id":"a1","role":"assistant","content":"partial"}`,
@@ -276,6 +286,8 @@ func TestParseHook_InterruptedTurnStaysOutOfTheNextOne(t *testing.T) {
 		"prompt already stored": append(slices.Clone(interrupted), next),
 	} {
 		id := strings.ReplaceAll(name, " ", "-")
+		c.hook(HookNameSessionStart, id, "")
+		c.hook(HookNameUserPromptSubmit, id, "first")
 		putChain(t, db, id, stored...)
 		event, err := New().ParseHook(HookNameUserPromptSubmit, []byte(`{"prompt":"second","session_id":"`+id+`"}`))
 		if err != nil {
@@ -314,7 +326,10 @@ func TestPrepareTranscript_Failures(t *testing.T) {
 		if err := os.WriteFile(ref, restored, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := prepare(t, ref); !bytes.Equal(got, restored) {
+		if err := New().PrepareTranscript(ref); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(ref); !bytes.Equal(got, restored) {
 			t.Errorf("transcript = %s", got)
 		}
 	})
@@ -371,9 +386,9 @@ func TestLoadSessionRecords_Stores(t *testing.T) {
 	putChain(t, cli, "both", msg("from cli"))
 	putChain(t, desktop, "both", msg("from desktop"))
 	for id, want := range map[string]string{"cli-only": "from cli", "desktop-only": "from desktop", "both": "from desktop"} {
-		records, err := loadSessionRecords(id)
-		if err != nil || len(records) != 1 || records[0].Text != want {
-			t.Errorf("%s: records = %+v, err = %v, want %q", id, records, err, want)
+		s, err := loadSession(id)
+		if err != nil || len(s.records) != 1 || s.records[0].Text != want {
+			t.Errorf("%s: session = %+v, err = %v, want %q", id, s, err, want)
 		}
 	}
 }
@@ -389,8 +404,8 @@ func TestLoadSessionRecords_WhileDevinWrites(t *testing.T) {
 	if _, err := tx.Exec(`UPDATE sessions SET main_chain_id = NULL`); err != nil {
 		t.Fatal(err)
 	}
-	if records, err := loadSessionRecords("s1"); err != nil || len(records) != 1 {
-		t.Errorf("records = %v, err = %v", records, err)
+	if s, err := loadSession("s1"); err != nil || len(s.records) != 1 {
+		t.Errorf("session = %+v, err = %v", s, err)
 	}
 }
 

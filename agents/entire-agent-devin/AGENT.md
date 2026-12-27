@@ -40,7 +40,10 @@ the file can be committed; `entire` must be on the `PATH` Devin runs with.
 
 `~/.local/share/devin/cli/sessions.db` (`$XDG_DATA_HOME` honoured;
 `%APPDATA%\devin\cli` on Windows). Devin Desktop uses `cli-next/` with the same
-schema *(reported in #78)*. SQLite in WAL mode; the agent opens it read-only.
+schema *(reported in #78)*, and the air-gapped build `cli-federal/` *(unverified)*.
+`$DEVIN_SESSIONS_DIR/cli/sessions.db` is used when that variable is set (observed on
+Linux). SQLite in WAL mode; the agent opens it read-only. If two stores hold the same
+session ID, the one with the newest message is used.
 
 `message_nodes` is a forest. `sessions.main_chain_id` points at the newest
 message, and `parent_node_id` leads back to the root. Things that will bite:
@@ -68,9 +71,30 @@ By the time `Stop` fires, the store already holds the turn's final reply.
 
 ## Entire's transcript
 
-`.entire/tmp/devin/<session_id>.jsonl`, one user, assistant or tool message per
-line, refreshed by `prepare-transcript` and at `SessionStart` and `UserPromptSubmit`
-(an interrupted turn fires no `Stop`).
+`<git common dir>/entire-devin/<session_id>.jsonl`, one user, assistant or tool
+message per line, brought up to date by every hook and by `prepare-transcript`.
+The usual guidance is to keep an agent's native transcript. Devin has none while a
+session runs, so this one is built from its database.
+
+It is unredacted, so it is kept in the git directory, where nothing a repository
+commits (a link, a `.gitignore`, a planted transcript) can reach it. Outside a git
+repository it falls back to `.entire/tmp/entire-devin`. Next to it:
+
+| File | Purpose |
+|---|---|
+| `<id>.lines` | The lines of a removed transcript without their content, so that a resumed session keeps its line offsets |
+| `<id>.turn` | The latest turn: when it started, a hash of its prompt, and whether it is still open |
+| `<id>.<hash>.claim` | A prompt that was already reported, for when two copies of a hook run at once |
+| `last-problem.json` | Why the last capture failed |
+
+**Which messages are saved.** A Devin session can move between repositories, and the
+store does not record where a message was written. So a message is saved only if it
+appeared between this repository's hooks during a turn (`sync.go`). Any other keeps
+a line with no content, and a notice gives their number.
+
+**Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
+removed once Entire's own copy or a checkpoint has all of it (`cleanup.go`), or after
+a day. Resuming fills the lines again from Devin's store.
 
 Lines are [Entire Transcript Format](https://github.com/entireio/cli/blob/main/transcript/README.md)
 with Devin-only data (role, usage, model, changed files) under a `devin` key.
@@ -84,9 +108,13 @@ are matched by `message_id`, updated in place, and otherwise appended. Messages
 Devin drops from its chain (compaction, revert) therefore stay. System messages
 are left out: they are not conversation, and they change between runs.
 
-`prepare-transcript` fails if a store exists but cannot be read, so an old
-transcript is not passed off as current. If the session is in no local store, an
-existing transcript is kept as is (it was restored from another machine).
+**Missing data.** `prepare-transcript` fails if the session cannot be read, and the
+transcript gets a line for that turn starting with `[Entire]`. The same goes for a
+message that is not valid JSON and for a chain that does not lead back to its root.
+A session no hook has fired for is left alone: it was restored from a checkpoint.
+
+**Size.** Entire refuses more than 10 MB from an agent and then saves nothing, so the
+transcript is kept under 9 MB (`size.go`).
 
 ## Capabilities
 
@@ -108,18 +136,24 @@ existing transcript is kept as is (it was restored from another machine).
   `.claude/settings.json` and `~/.claude/settings.json`. With this agent enabled
   Entire still attributes the session to Devin. Each prompt is stored twice in
   the checkpoint's `prompt.txt`, because both hooks record it; the transcript and
-  the web app show it once. Where only the Claude Code hooks
+  the web app show it once. That is decided in Entire, which appends to
+  `prompt.txt` before it knows that another agent reported the same prompt. Where only the Claude Code hooks
   are present, Entire tracks Devin sessions as Claude Code, without a transcript.
 - **Resuming on another machine.** Devin resumes from its own store, so restoring
   a checkpoint restores the transcript but not Devin's memory.
 - **`DEVIN_SESSION_STORE=files`** (experimental) bypasses SQLite and is not
   supported.
-- **Subagents** run on separate chains (`subagent_heads`) that are not read.
-  Entire still sees their file changes through git.
+- **Subagents** run on separate chains (`subagent_heads(session_id, agent_id,
+  chain_node_id, updated_at)`) that are not read. The session shows what a subagent
+  was asked and what it reported. Its inner steps and its tokens are missing, and
+  nothing in the checkpoint says so. Entire still sees its file changes through git.
+- **Several repositories in one session.** Hooks of each workspace directory run (per
+  the changelog), and each repository then gets the whole session.
 - *(unverified)* `apply_patch` edits, which GPT models use and which need a paid
   plan, are expected in `file_operations` like other edits.
-- *(unverified)* Live compaction, Devin Desktop and Windows. Compaction is
-  covered by a unit test on constructed data.
+- *(unverified)* Live compaction, resuming in another repository, Devin Desktop and
+  Windows. The first two are covered by unit tests on constructed data. Hooks get a
+  `cmd.exe` form on Windows when `sh` is not available.
 
 ## E2E prerequisites
 

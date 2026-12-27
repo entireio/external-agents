@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the pure-Go "sqlite" driver
@@ -19,14 +20,32 @@ import (
 // errSessionNotFound means no local Devin store holds the session.
 var errSessionNotFound = errors.New("session not found in any Devin session store")
 
-// sessionsDBCandidates lists Devin's SQLite session stores in probe order:
-// cli-next is Devin Desktop, cli is the standalone CLI. Both use the same
-// schema, and a session lives in whichever product created it.
-func sessionsDBCandidates(dataDir string) []string {
-	return []string{
-		filepath.Join(dataDir, "cli-next", "sessions.db"),
-		filepath.Join(dataDir, "cli", "sessions.db"),
+// errNoStore means there is no local Devin store at all, as in a cloud session.
+var errNoStore = fmt.Errorf("%w: there is none", errSessionNotFound)
+
+// storedSession is a session as read from one store.
+type storedSession struct {
+	// records is the active conversation, oldest first.
+	records []record
+	// stored returns every message kept for the session by ID, including those
+	// no longer in the conversation.
+	stored func() map[string]record
+	// updated is when the newest message was stored, in Unix seconds.
+	updated int64
+}
+
+// sessionsDBCandidates lists Devin's SQLite session stores: cli-next is Devin
+// Desktop, cli is the standalone CLI, and cli-federal is the air-gapped build
+// (named in Devin's docs, not verified). A session lives in whichever product
+// created it.
+func sessionsDBCandidates(dataDirs []string) []string {
+	var paths []string
+	for _, dir := range dataDirs {
+		for _, store := range []string{"cli-next", "cli", "cli-federal"} {
+			paths = append(paths, filepath.Join(dir, store, "sessions.db"))
+		}
 	}
+	return paths
 }
 
 // openSessionsDBReadOnly opens a live sessions.db. mode=ro keeps us from
@@ -45,48 +64,58 @@ func sqliteURI(slashPath string) string {
 	return "file:" + escaped
 }
 
-// loadSessionRecords reads a session's active message chain from whichever
-// store holds it. A store that exists but cannot be read is reported only when
-// no other store has the session.
-func loadSessionRecords(sessionID string) ([]record, error) {
-	dataDir, err := devinDataDir()
+// loadSession reads a session from the store that holds it. Should several hold
+// the ID, the most recently used one is meant. A store that cannot be read is
+// reported only when no other store has the session.
+func loadSession(sessionID string) (*storedSession, error) {
+	dataDirs, err := devinDataDirs()
 	if err != nil {
 		return nil, err
 	}
+	var found *storedSession
 	var failures []error
-	for _, path := range sessionsDBCandidates(dataDir) {
+	stores := 0
+	for _, path := range sessionsDBCandidates(dataDirs) {
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		records, err := loadRecordsFromStore(path, sessionID)
-		if err == nil {
-			return records, nil
-		}
-		if !errors.Is(err, errSessionNotFound) {
+		stores++
+		s, err := loadFromStore(path, sessionID)
+		switch {
+		case err == nil:
+			if found == nil || s.updated > found.updated {
+				found = s
+			}
+		case !errors.Is(err, errSessionNotFound):
 			failures = append(failures, fmt.Errorf("%s: %w", path, err))
 		}
 	}
-	if len(failures) > 0 {
+	switch {
+	case found != nil:
+		return found, nil
+	case len(failures) > 0:
 		return nil, errors.Join(failures...)
+	case stores == 0:
+		return nil, errNoStore
 	}
 	return nil, fmt.Errorf("%w: %q", errSessionNotFound, sessionID)
 }
 
 // latestModel returns the model behind the session's most recent reply, or "".
 func latestModel(sessionID string) string {
-	records, err := loadSessionRecords(sessionID)
+	s, err := loadSession(sessionID)
 	if err != nil {
 		return ""
 	}
-	for i := len(records) - 1; i >= 0; i-- {
-		if records[i].Model != "" {
-			return records[i].Model
+	for i := len(s.records) - 1; i >= 0; i-- {
+		if s.records[i].Model != "" {
+			return s.records[i].Model
 		}
 	}
 	return ""
 }
 
-func loadRecordsFromStore(path, sessionID string) ([]record, error) {
+func loadFromStore(path, sessionID string) (*storedSession, error) {
 	db, err := openSessionsDBReadOnly(path)
 	if err != nil {
 		return nil, err
@@ -114,13 +143,15 @@ func loadRecordsFromStore(path, sessionID string) ([]record, error) {
 		return nil, fmt.Errorf("load messages: %w", err)
 	}
 
-	var records []record
+	s := &storedSession{}
+	chain, complete := activeChain(nodes, head)
+	if !complete {
+		s.records = append(s.records, notice("gap",
+			"This session is incomplete: some earlier messages are missing from Devin's session database."))
+	}
 	seen := map[string]int{}
-	for _, n := range activeChain(nodes, head) {
-		r, keep, err := n.toRecord()
-		if err != nil {
-			return nil, fmt.Errorf("message node %d: %w", n.NodeID, err)
-		}
+	for _, n := range chain {
+		r, keep := n.toRecord()
 		if !keep {
 			continue
 		}
@@ -128,9 +159,21 @@ func loadRecordsFromStore(path, sessionID string) ([]record, error) {
 		if seen[r.ID]++; seen[r.ID] > 1 {
 			r.ID = fmt.Sprintf("%s-%d", r.ID, seen[r.ID])
 		}
-		records = append(records, r)
+		s.records = append(s.records, r)
 	}
-	return records, nil
+	for _, n := range nodes {
+		s.updated = max(s.updated, n.CreatedAt)
+	}
+	s.stored = sync.OnceValue(func() map[string]record {
+		byID := make(map[string]record, len(nodes))
+		for _, n := range nodes {
+			if r, keep := n.toRecord(); keep {
+				byID[r.ID] = r
+			}
+		}
+		return byID
+	})
+	return s, nil
 }
 
 type messageNode struct {
@@ -165,16 +208,18 @@ func loadMessageNodes(tx *sql.Tx, sessionID string) ([]messageNode, error) {
 // activeChain returns the messages from the root to head, oldest first. The
 // table is a forest: Devin re-inserts the conversation under new node IDs on
 // resume and when system messages change, so rows off the chain are copies or
-// abandoned branches. With no head there is no conversation yet.
-func activeChain(nodes []messageNode, head sql.NullInt64) []messageNode {
+// abandoned branches. With no head there is no conversation yet. complete is
+// false when the chain does not lead back to a root, so messages are missing.
+func activeChain(nodes []messageNode, head sql.NullInt64) (chain []messageNode, complete bool) {
 	byID := make(map[int64]messageNode, len(nodes))
 	for _, n := range nodes {
 		byID[n.NodeID] = n
 	}
-	var chain []messageNode
+	complete = true
 	for cur := head; cur.Valid; {
 		n, ok := byID[cur.Int64]
 		if !ok {
+			complete = false
 			break
 		}
 		delete(byID, cur.Int64) // guards against a cycle
@@ -184,7 +229,7 @@ func activeChain(nodes []messageNode, head sql.NullInt64) []messageNode {
 	for i, j := 0, len(chain)-1; i < j; i, j = i+1, j-1 {
 		chain[i], chain[j] = chain[j], chain[i]
 	}
-	return chain
+	return chain, complete
 }
 
 // chatMessage is the part of message_nodes.chat_message this integration reads
@@ -225,11 +270,12 @@ type chatMessage struct {
 
 // toRecord converts a stored message. keep is false for messages that do not
 // belong in a checkpoint: system messages carry Devin's own prompt plus the
-// user's rules and skills, not conversation.
-func (n messageNode) toRecord() (r record, keep bool, err error) {
+// user's rules and skills, not conversation. A message that cannot be read
+// becomes a notice, so that it does not cost the rest of the session.
+func (n messageNode) toRecord() (r record, keep bool) {
 	var msg chatMessage
 	if err := json.Unmarshal([]byte(n.ChatMessage), &msg); err != nil {
-		return record{}, false, fmt.Errorf("parse chat_message: %w", err)
+		return notice("unreadable-"+hashText(n.ChatMessage), "Incomplete: one message here could not be read from Devin's session database."), true
 	}
 	r = record{
 		ID:        msg.MessageID,
@@ -270,7 +316,7 @@ func (n messageNode) toRecord() (r record, keep bool, err error) {
 			}
 		}
 	default:
-		return record{}, false, nil
+		return record{}, false
 	}
 	if r.ID == "" {
 		// Node IDs change on resume, so derive a stable ID from the content.
@@ -281,7 +327,7 @@ func (n messageNode) toRecord() (r record, keep bool, err error) {
 		sum := sha256.Sum256([]byte(strings.Join(key, "\x00")))
 		r.ID = "sha256-" + hex.EncodeToString(sum[:8])
 	}
-	return r, true, nil
+	return r, true
 }
 
 // contentText flattens message content, which is a string or a list of parts.
