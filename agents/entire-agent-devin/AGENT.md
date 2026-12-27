@@ -51,7 +51,11 @@ message, and `parent_node_id` leads back to the root. Things that will bite:
 - **Node IDs are not stable.** Devin re-inserts the whole conversation under new
   IDs on resume and when system messages change. Only `chat_message.message_id`
   survives.
-- Rows off the main chain are copies or abandoned branches.
+- Rows off the main chain are copies or abandoned branches, except after compaction:
+  Devin starts a new chain with a summary, whose row `metadata` has
+  `summarized_from`, the node the summary was made from. *(Read from the CLI's own SQL
+  for copying a session. No compacted session has been recorded.)* The agent follows
+  it, and saves a marker instead of the summary, which may tell of another repository.
 - `created_at` is in **seconds**; `metadata.created_at` in the message has the
   precise time.
 - System messages hold Devin's prompt plus the user's rules and skills.

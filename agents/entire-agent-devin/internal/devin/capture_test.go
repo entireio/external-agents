@@ -2,6 +2,7 @@ package devin
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -892,5 +893,167 @@ func TestShortenText_KeepsNoPartOfAWord(t *testing.T) {
 				t.Fatalf("%s: part of a token is left at limit %d", name, limit)
 			}
 		}
+	}
+}
+
+// addChain adds messages as a new chain after the rows already stored, which is
+// how Devin compacts: the summary names the message it was made from.
+func addChain(t *testing.T, db *sql.DB, sessionID string, linked bool, messages ...string) {
+	t.Helper()
+	var last int
+	if err := db.QueryRow(`SELECT MAX(node_id) FROM message_nodes WHERE session_id = ?`, sessionID).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range messages {
+		var parent, metadata any
+		if i > 0 {
+			parent = last + i
+		} else if linked {
+			metadata = fmt.Sprintf(`{"summarized_from":%d}`, last)
+		}
+		mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at, metadata) VALUES (?, ?, ?, ?, 1798333916, ?)`,
+			sessionID, last+1+i, parent, m, metadata)
+	}
+	mustExec(t, db, `UPDATE sessions SET main_chain_id = ? WHERE id = ?`, last+len(messages), sessionID)
+}
+
+const summaryMsg = `{"message_id":"sum","role":"user","content":"SUMMARY","metadata":{}}`
+
+func TestCapture_CompactionInsideATurn(t *testing.T) {
+	for name, tc := range map[string]struct{ linked, commit, interrupted bool }{
+		"stopped":                       {linked: true},
+		"interrupted":                   {linked: true, interrupted: true},
+		"stopped, no link":              {},
+		"interrupted, no link":          {interrupted: true},
+		"committed before, no link":     {commit: true},
+		"committed before":              {linked: true, commit: true},
+		"committed before, interrupted": {linked: true, commit: true, interrupted: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "one"))
+			if tc.commit {
+				if err := New().PrepareTranscript(ref); err != nil {
+					t.Fatal(err)
+				}
+			}
+			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "one"), assistantMsg("a2", "two"))
+			addChain(t, db, "s1", tc.linked, summaryMsg, assistantMsg("a3", "three"))
+			if tc.interrupted {
+				c.hook(HookNameUserPromptSubmit, "s1", "next")
+			} else if _, err := c.stop("s1"); err != nil {
+				t.Fatal(err)
+			}
+			got := visible(t, readString(t, ref))
+			switch {
+			case tc.linked:
+				wantText(t, got, []string{"ask", "one", "two", "three"}, []string{"not captured", "incomplete"})
+			case tc.interrupted: // nothing shows whose the rest is
+				wantText(t, got, []string{"not captured"}, []string{"three"})
+			default:
+				wantText(t, got, []string{"three", "incomplete"}, nil)
+			}
+		})
+	}
+}
+
+// Devin stores the conversation again on resume. Whether the copy of a summary
+// keeps its link is not known.
+func TestCapture_CompactedConversationStoredAgain(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "one"))
+	addChain(t, db, "s1", true, summaryMsg, assistantMsg("a2", "two"))
+	addChain(t, db, "s1", false, summaryMsg, assistantMsg("a2", "two"), assistantMsg("a3", "three"))
+	got, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, visible(t, got), []string{"ask", "one", "two", "three"}, []string{"not captured", "incomplete"})
+	if n := strings.Count(got, `"two"`); n != 1 {
+		t.Errorf("a message is stored %d times", n)
+	}
+}
+
+// Compaction must not hide that the session was elsewhere in between.
+func TestCapture_CompactionAfterWorkElsewhere(t *testing.T) {
+	for i := range 4 {
+		linked, committed := i&1 != 0, i&2 != 0
+		t.Run(fmt.Sprintf("linked=%t,committed=%t", linked, committed), func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			a, b := newRepo(t), newRepo(t)
+			a.enter()
+			a.hook(HookNameSessionStart, "s1", "")
+			ref := a.hook(HookNameUserPromptSubmit, "s1", "ask-a")
+			if committed {
+				putChain(t, db, "s1", userMsg("u1", "ask-a"), assistantMsg("a1", "reply-a"))
+				if err := New().PrepareTranscript(ref); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b.enter()
+			b.hook(HookNameUserPromptSubmit, "s1", "ask-b")
+			putChain(t, db, "s1", userMsg("u1", "ask-a"), assistantMsg("a1", "reply-a"), userMsg("u2", "ask-b"), assistantMsg("a2", "reply-b"))
+			addChain(t, db, "s1", linked, summaryMsg, assistantMsg("a3", "late-b"))
+			a.enter()
+			if err := New().PrepareTranscript(ref); err != nil {
+				t.Fatal(err)
+			}
+			wantText(t, readString(t, ref), []string{"[Entire]"}, []string{"ask-b", "reply-b", "SUMMARY", "late-b"})
+			if linked || committed {
+				wantText(t, readString(t, ref), []string{"ask-a", "reply-a"}, nil)
+			}
+
+			// Back here, the summary still tells of the other repository.
+			a.hook(HookNameUserPromptSubmit, "s1", "back")
+			addNode(t, db, "s1", userMsg("u3", "back"))
+			addChain(t, db, "s1", linked, strings.ReplaceAll(summaryMsg, "sum", "sum2"), assistantMsg("a4", "last-a"))
+			got, err := a.stop("s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantText(t, got, []string{"last-a"}, []string{"ask-b", "reply-b", "SUMMARY", "late-b"})
+		})
+	}
+}
+
+// addNode adds a message to the end of the session's current chain.
+func addNode(t *testing.T, db *sql.DB, sessionID, message string) {
+	t.Helper()
+	mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at)
+		SELECT id, main_chain_id + 1, main_chain_id, ?, 1798333916 FROM sessions WHERE id = ?`, message, sessionID)
+	mustExec(t, db, `UPDATE sessions SET main_chain_id = main_chain_id + 1 WHERE id = ?`, sessionID)
+}
+
+// Nobody has recorded that Devin stores a prompt exactly as its hooks report it.
+func TestCapture_StoredPromptDiffersFromTheHook(t *testing.T) {
+	for name, stored := range map[string]func(string) string{
+		"newline": func(s string) string { return s + "\n" },
+		"context": func(s string) string { return "<open file>\n" + s },
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			var msgs []string
+			var got string
+			for i, ask := range []string{"first", "second", "third"} {
+				msgs = append(msgs, userMsg(fmt.Sprint("u", i), stored(ask)))
+				putChain(t, db, "s1", msgs...) // Devin may store it before the hook runs
+				c.hook(HookNameUserPromptSubmit, "s1", ask)
+				msgs = append(msgs, assistantMsg(fmt.Sprint("a", i), "reply-"+ask))
+				putChain(t, db, "s1", msgs...)
+				var err error
+				if got, err = c.stop("s1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantText(t, visible(t, got), []string{"first", "reply-first", "second", "reply-second", "third", "reply-third"}, []string{"[Entire]"})
+		})
 	}
 }

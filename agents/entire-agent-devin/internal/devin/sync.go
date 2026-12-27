@@ -44,6 +44,11 @@ type turn struct {
 	Open bool `json:"open"`
 }
 
+// hashPrompt ignores spacing, which Devin may store differently than it reports.
+func hashPrompt(s string) string {
+	return hashText(strings.Join(strings.Fields(s), " "))
+}
+
 func hashText(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:8])
@@ -73,7 +78,7 @@ func writeTurn(sessionRef string, t turn) error {
 
 func openTurn(sessionRef, prompt, promptID string) error {
 	return writeTurn(sessionRef, turn{
-		Started: time.Now().UTC().Format(time.RFC3339Nano), Prompt: hashText(prompt), PromptID: promptID, Open: true,
+		Started: time.Now().UTC().Format(time.RFC3339Nano), Prompt: hashPrompt(prompt), PromptID: promptID, Open: true,
 	})
 }
 
@@ -118,6 +123,9 @@ func syncEndedTurn(sessionRef string) error {
 		if known && t != nil && t.Open {
 			head = t.own(fresh)
 		}
+		if lastPrompt(current) < 0 {
+			return head, 0 // it was compacted away; all that is left came after it
+		}
 		return head, sinceLastPrompt(current, fresh)
 	})
 }
@@ -151,9 +159,9 @@ func syncBeforeTurn(sessionRef, prompt string) error {
 }
 
 // own returns how many of the messages not yet on file are certainly this
-// turn's: those up to the next prompt. Messages in the user's name that the user
-// did not type, just before that prompt or at the end, may already belong to
-// what follows.
+// turn's: those up to the next prompt, once its own has been seen. Messages in the
+// user's name that the user did not type, just before the next prompt or at the
+// end, may already belong to what follows.
 func (t *turn) own(fresh []record) int {
 	started, n := t.PromptMessage != "", 0
 	for i, r := range fresh {
@@ -161,12 +169,14 @@ func (t *turn) own(fresh []record) int {
 			if r.Synthetic {
 				continue
 			}
-			if started || hashText(r.Text) != t.Prompt {
+			if started || hashPrompt(r.Text) != t.Prompt {
 				break
 			}
 			started = true
 		}
-		n = i + 1
+		if started {
+			n = i + 1
+		}
 	}
 	return n
 }
@@ -235,22 +245,30 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 		return loadErr
 	}
 	current := s.records
-	if n := len(current); n > 0 && at.prompt != "" && current[n-1].Role == roleUser && current[n-1].Text == at.prompt {
+	t := readTurn(sessionRef)
+	if n := len(current); n > 0 && at.starting && t.leaveForLater(current[n-1], at.prompt) {
 		current = current[:n-1]
 	}
 
 	onFile := idSet(existing)
 	fresh := slices.DeleteFunc(slices.Clone(current), func(r record) bool { return onFile[r.ID] })
 	head, tail := ours(current, fresh, known)
+	if s.cutAt != "" && !onFile[s.cutAt] {
+		head = 0 // prompts from elsewhere may have been compacted away
+	}
 	tail = max(head, tail)
 	saved, others := slices.Concat(fresh[:head], fresh[tail:]), fresh[head:tail]
 	merged := append(mergeRecords(existing, current, s.stored), fresh[:head]...)
-	t := readTurn(sessionRef)
 	switch {
 	case at.settle || tail < len(fresh):
 		merged = slices.Concat(merged, withhold(others), fresh[tail:])
 	case len(others) > 0 && t != nil && t.Open:
 		merged = notePending(merged, t.Started, len(others))
+	}
+	if t != nil && t.Open && len(saved) > 0 && missesStart(*t, s, saved, onFile) {
+		if n := notice("start-"+t.Started, "This turn may be incomplete: Devin compacted the conversation before its first part was captured."); !onFile[n.ID] {
+			merged = append(merged, n)
+		}
 	}
 	if err := writeRecords(sessionRef, merged); err != nil {
 		return err
@@ -258,7 +276,7 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 	clearProblem(sessionRef)
 	if t != nil && t.Open && t.PromptMessage == "" {
 		for _, r := range saved {
-			if r.Role == roleUser && !r.Synthetic && hashText(r.Text) == t.Prompt {
+			if r.Role == roleUser && !r.Synthetic && hashPrompt(r.Text) == t.Prompt {
 				t.PromptMessage = r.ID
 				return writeTurn(sessionRef, *t)
 			}
@@ -267,11 +285,39 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 	return nil
 }
 
+// leaveForLater reports whether last, the newest message when a turn or session
+// starts, may be the prompt that starts it. Devin may store it before the hook
+// runs and in slightly different words. Should it turn out to be an older,
+// unanswered prompt, the end of the turn withholds it.
+func (t *turn) leaveForLater(last record, prompt string) bool {
+	if last.Role != roleUser {
+		return false
+	}
+	if hashPrompt(last.Text) == hashPrompt(prompt) {
+		return true
+	}
+	interrupted := t != nil && t.Open && t.PromptMessage == "" && hashPrompt(last.Text) == t.Prompt
+	return !last.Synthetic && !interrupted
+}
+
+// missesStart reports whether the open turn t was compacted without a link to
+// what came before, so that nothing shows what is missing. saved is what is
+// about to be recorded of it.
+func missesStart(t turn, s *storedSession, saved []record, onFile map[string]bool) bool {
+	if s.cutAt == "" {
+		return false
+	}
+	if t.PromptMessage != "" {
+		return !onFile[s.cutAt]
+	}
+	return !slices.ContainsFunc(saved, func(r record) bool { return r.Role == roleUser && !r.Synthetic })
+}
+
 // notePending says that a checkpoint made now lacks messages not settled yet. The
 // notice is withdrawn at the next sync.
 func notePending(records []record, started string, count int) []record {
 	n := notice("store-pending-"+started, fmt.Sprintf(
-		"This turn may be incomplete, %d later messages were not captured yet: another prompt followed before the turn ended here.", count))
+		"This turn may be incomplete, %d later messages were not captured yet: they may belong to other work until the turn ends here.", count))
 	for i, r := range records {
 		if r.ID == n.ID {
 			records[i] = n
@@ -287,7 +333,7 @@ func withhold(records []record) []record {
 	var out []record
 	count := 0
 	for _, r := range records {
-		if r.Role != roleNotice {
+		if r.Role != roleNotice && r.Text != compactedText {
 			count++
 			r = record{ID: r.ID, Role: roleWithheld}
 		}
