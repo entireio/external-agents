@@ -14,7 +14,7 @@ func TestPipeline_KnownSentenceReachesTheCheckpoint(t *testing.T) {
 	c := cp.session(t, "amber-kite")
 	for name, got := range map[string]string{"full.jsonl": c.Full, "transcript.jsonl": c.Compact} {
 		wantIn(t, name, got, "PROMPT-SENTINEL", "OUTPUT-SENTINEL", "REPLY-SENTINEL")
-		wantNotIn(t, name, got, "SIM-SYSTEM-PROMPT")
+		wantNotIn(t, name, got, "SIM-SYSTEM-PROMPT", "[Entire]")
 	}
 	wantIn(t, "prompt.txt", c.Prompts, "PROMPT-SENTINEL please add hello")
 }

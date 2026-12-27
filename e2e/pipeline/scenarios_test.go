@@ -113,6 +113,45 @@ func TestPipeline_CompactionKeepsEarlierMessages(t *testing.T) {
 	wantNotIn(t, "prompt.txt", c.Prompts, "SUMMARY-TEXT")
 }
 
+// A long turn can be compacted before it ends. Nothing has read its first part
+// from the store by then.
+func TestPipeline_CompactionInsideATurn(t *testing.T) {
+	t.Parallel()
+	for _, interrupted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("interrupted=%t", interrupted), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			s := w.session(id)
+			must(t, s.Start("startup"), s.Prompt("LONG-PROMPT"), s.Write("a.txt", "a\n"), s.Reply("BEFORE-COMPACTION"),
+				s.Compact("SUMMARY"), s.Reply("AFTER-COMPACTION"))
+			if interrupted {
+				turn(t, s, "NEXT-PROMPT", "b.txt", "NEXT-REPLY")
+			} else {
+				must(t, s.Stop())
+			}
+			c := w.commit("long turn").session(t, id)
+			wantIn(t, "compact", c.Compact, "AFTER-COMPACTION")
+			if !strings.Contains(c.Compact, "BEFORE-COMPACTION") && !strings.Contains(c.Compact, "[Entire]") {
+				t.Errorf("the part before compaction is missing and nothing says so:\n%s", clip(c.Compact))
+			}
+		})
+	}
+}
+
+// Whether Devin stores a prompt exactly as hooks receive it is not known.
+func TestPipeline_StoredPromptDiffersFromTheHook(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	s.Stored = func(prompt string) string { return prompt + "\n" }
+	must(t, s.Start("startup"))
+	turn(t, s, "FIRST-PROMPT", "a.txt", "FIRST-REPLY")
+	turn(t, s, "SECOND-PROMPT", "b.txt", "SECOND-REPLY")
+	c := w.commit("two turns").session(t, id)
+	wantIn(t, "compact", c.Compact, `"text":"FIRST-PROMPT`, `"text":"SECOND-PROMPT`, "SECOND-REPLY")
+	wantNotIn(t, "compact", c.Compact, "[Entire]")
+}
+
 func TestPipeline_TwoSessionsKeepTheirOwnContent(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -173,6 +212,58 @@ func TestPipeline_SecretsAreRedacted(t *testing.T) {
 	if objects, err := w.try(w.repo, "sh", "-c", "git cat-file --batch-all-objects --batch | grep -acF '"+token+"'"); err == nil {
 		t.Errorf("the token is in %s git objects", strings.TrimSpace(objects))
 	}
+}
+
+func TestPipeline_NoUnredactedCopyIsLeftBehind(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	token := "ghp_" + "x7Kq2LmN9pRsT4vWyZ1aB3cD5eF6gH8jK0Lm"
+	must(t, s.Start("startup"), s.Prompt("use "+token), s.Write("a.txt", "a\n"), s.Stop())
+	w.commit("secret")
+	must(t, s.End())
+	// entire-sessions is the CLI's own state, which this repository doesn't control.
+	out, _ := w.try(w.repo, "grep", "-rlaF", "--exclude-dir=metadata", "--exclude-dir=entire-sessions", token, ".entire", ".git")
+	if out != "" {
+		t.Errorf("an unredacted token is still on disk after the session ended:\n%s", out)
+	}
+}
+
+func TestPipeline_EnabledInTheMiddleOfASession(t *testing.T) {
+	t.Parallel()
+	w := newBareWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "OLD-PROMPT", "a.txt", "OLD-REPLY")
+	w.entire("enable", "--agent", "devin", "--telemetry=false")
+	w.enableExternalAgents()
+	turn(t, s, "NEW-PROMPT", "b.txt", "NEW-REPLY")
+	c := w.commit("both").session(t, id)
+	wantIn(t, "compact", c.Compact, "NEW-PROMPT", "NEW-REPLY", "[Entire]")
+	wantNotIn(t, "compact", c.Compact, "OLD-PROMPT", "OLD-REPLY")
+}
+
+func TestPipeline_LostHooksLoseNoTurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	lost := ""
+	s.Deliver = func(event string) int {
+		if event == lost {
+			return 0
+		}
+		return 1
+	}
+	must(t, s.Start("startup"))
+	turn(t, s, "ONE", "a.txt", "ONE-REPLY")
+	lost = "UserPromptSubmit"
+	turn(t, s, "TWO", "b.txt", "TWO-REPLY")
+	lost = "Stop"
+	turn(t, s, "THREE", "c.txt", "THREE-REPLY")
+	lost = ""
+	turn(t, s, "FOUR", "d.txt", "FOUR-REPLY")
+	c := w.commit("four turns").session(t, id)
+	wantIn(t, "compact", c.Compact, "ONE-REPLY", "TWO-REPLY", "THREE-REPLY", "FOUR-REPLY")
 }
 
 func TestPipeline_ClaudeHooksAlsoInstalled(t *testing.T) {
@@ -399,13 +490,15 @@ func TestPipeline_ForgedSessionIDStaysInside(t *testing.T) {
 	real := w.session("escaped")
 	real.Deliver = func(string) int { return 0 }
 	must(t, real.Prompt("REAL-PROMPT"))
-	forged := w.session("../../../../escaped")
-	forged.DataHome = ""
-	must(t, forged.Start("startup"), forged.Prompt("FORGED-PROMPT"), forged.Stop())
-	if len(forged.HookLog) == 0 {
-		t.Fatal("no hook ran, so this test proves nothing")
+	for up := 1; up <= 3; up++ {
+		forged := w.session(strings.Repeat("../", up) + "escaped")
+		forged.DataHome = ""
+		must(t, forged.Start("startup"), forged.Prompt("FORGED-PROMPT"), forged.Stop())
+		if len(forged.HookLog) == 0 {
+			t.Fatal("no hook ran, so this test proves nothing")
+		}
 	}
-	inside := filepath.Join(w.repo, ".entire", "tmp", "devin") + string(filepath.Separator)
+	inside := filepath.Join(w.repo, ".git", "entire-devin") + string(filepath.Separator)
 	must(t, filepath.WalkDir(w.root, func(path string, _ os.DirEntry, err error) error {
 		if err == nil && strings.Contains(filepath.Base(path), "escaped") && !strings.HasPrefix(path, inside) {
 			t.Errorf("a forged session ID wrote %s", path)

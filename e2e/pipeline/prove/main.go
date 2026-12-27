@@ -23,6 +23,7 @@ type breakage struct {
 	inCLI    bool
 	file     string // relative to the agent directory or the CLI checkout
 	old, new string
+	also     [2]string // a second guard in the same file, broken as well
 	test     string
 }
 
@@ -32,6 +33,8 @@ const (
 	hooksGo      = "internal/devin/hooks.go"
 	sqliteGo     = "internal/devin/sqlite.go"
 	pathsGo      = "internal/devin/paths.go"
+	syncGo       = "internal/devin/sync.go"
+	cleanupGo    = "internal/devin/cleanup.go"
 )
 
 var breakages = []breakage{
@@ -42,7 +45,7 @@ var breakages = []breakage{
 		old: `&toolResult{Output: r.Text, Status: status}`, new: `&toolResult{Status: status}`,
 		test: "LargeAndBinaryOutput"},
 	{name: "Devin's system prompt is captured", file: sqliteGo,
-		old: "\tdefault:\n\t\treturn record{}, false, nil", new: "\tdefault:\n\t\tr.Role = roleUser",
+		old: "\tdefault:\n\t\treturn record{}, false", new: "\tdefault:\n\t\tr.Role = roleUser",
 		test: "KnownSentenceReachesTheCheckpoint"},
 	{name: "tokens of earlier checkpoints are counted again", file: transcriptGo,
 		old: "recordsFrom(decodeRecords(data), offset)", new: "recordsFrom(decodeRecords(data), offset*0)",
@@ -50,26 +53,27 @@ var breakages = []breakage{
 	{name: "messages are keyed by node ID", file: sqliteGo,
 		old: "ID:        msg.MessageID,", new: "ID:        fmt.Sprint(n.NodeID),",
 		test: "ResumeKeepsLinesAndScope"},
-	{name: "compacted messages are forgotten", file: transcriptGo,
-		old: "merged := append([]record(nil), existing...)", new: "merged := append([]record(nil), existing[:0]...)",
+	{name: "compacted messages are forgotten", file: syncGo,
+		old: "merged := slices.Concat(mergeRecords(existing, current, s.stored),", new: "merged := slices.Concat(mergeRecords(existing[:0], current, s.stored),",
 		test: "CompactionKeepsEarlierMessages"},
 	{name: "the model is not reported", file: hooksGo,
-		old: "event.Model = latestModel(event.SessionID)", new: "",
+		old: "event.Model = latestModel(raw.SessionID)", new: "",
 		test: "SecondCheckpointHoldsOnlyItsOwnTurn"},
 	{name: "Desktop's store is not read", file: sqliteGo,
-		old: `filepath.Join(dataDir, "cli-next", "sessions.db"),`, new: "",
+		old: `[]string{"cli-next", "cli", "cli-federal"}`, new: `[]string{"cli", "cli-federal"}`,
 		test: "TwoSessionsKeepTheirOwnContent"},
 	{name: "all sessions share one transcript", file: pathsGo,
 		old: "\tsafe := sessionIDPathSanitizer", new: "\tsessionID = \"amber-kite\"\n\tsafe := sessionIDPathSanitizer",
 		test: "TwoSessionsKeepTheirOwnContent"},
 	{name: "session IDs go into paths as they are", file: pathsGo,
 		old: "\tsafe := sessionIDPathSanitizer.ReplaceAllString(sessionID, \"_\")", new: "\tsafe := sessionID",
+		also: [2]string{"if !sessionIDPattern.MatchString(id) ||", "if false && !sessionIDPattern.MatchString(id) ||"},
 		test: "ForgedSessionIDStaysInside"},
 	{name: "text is cut to ASCII", file: sqliteGo,
 		old: "if json.Unmarshal(raw, &text) == nil {\n\t\treturn text", new: "if json.Unmarshal(raw, &text) == nil {\n\t\treturn strings.Map(func(r rune) rune {\n\t\t\tif r > 127 {\n\t\t\t\treturn '?'\n\t\t\t}\n\t\t\treturn r\n\t\t}, text)",
 		test: "UnicodeSurvives"},
-	{name: "only the last messages are kept", file: transcriptGo,
-		old: "\treturn merged\n}", new: "\treturn merged[max(0, len(merged)-50):]\n}",
+	{name: "only the last messages are kept", file: syncGo,
+		old: "if err := writeRecords(sessionRef, merged); err != nil {", new: "if err := writeRecords(sessionRef, merged[max(0, len(merged)-50):]); err != nil {",
 		test: "LongSession"},
 	{name: "a missing CLI is an error", file: hooksGo,
 		old: "if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi", new: "entire hooks devin %s",
@@ -77,11 +81,11 @@ var breakages = []breakage{
 	{name: "a failing CLI fails the hook", file: hooksGo,
 		old: "entire hooks devin %s >/dev/null 2>&1 || true; fi", new: "entire hooks devin %s; fi",
 		test: "CLIThatRejectsDevinDoesNotBlockIt"},
-	{name: "capture needs a writable home", file: transcriptGo,
-		old: "func (a *Agent) PrepareTranscript(sessionRef string) error {", new: "func (a *Agent) PrepareTranscript(sessionRef string) error {\n\tif err := os.MkdirAll(os.Getenv(\"HOME\"), 0o700); err != nil {\n\t\treturn err\n\t}",
+	{name: "capture needs a writable home", file: pathsGo,
+		old: "func prepareSessionDir(sessionRef string) error {", new: "func prepareSessionDir(sessionRef string) error {\n\tif err := os.MkdirAll(os.Getenv(\"HOME\"), 0o700); err != nil {\n\t\treturn err\n\t}",
 		test: "UnwritableHomeStillCaptures"},
-	{name: "capture needs Brain", file: transcriptGo,
-		old: "func (a *Agent) PrepareTranscript(sessionRef string) error {", new: "func (a *Agent) PrepareTranscript(sessionRef string) error {\n\tif _, err := os.Stat(filepath.Join(filepath.Dir(os.Args[0]), \"entire-brain\")); err != nil {\n\t\treturn err\n\t}",
+	{name: "capture needs Brain", file: pathsGo,
+		old: "func prepareSessionDir(sessionRef string) error {", new: "func prepareSessionDir(sessionRef string) error {\n\tif _, err := os.Stat(filepath.Join(filepath.Dir(os.Args[0]), \"entire-brain\")); err != nil {\n\t\treturn err\n\t}",
 		test: "WithoutBrainOrGraph"},
 	{name: "uninstall removes the user's hooks", file: hooksGo,
 		old: "if len(others) == 0 {\n\t\t\tdelete(hooks, h.event)", new: "if len(others) >= 0 {\n\t\t\tdelete(hooks, h.event)",
@@ -92,9 +96,21 @@ var breakages = []breakage{
 	{name: "a turn is only read when it stops", file: transcriptGo,
 		old: "func (a *Agent) PrepareTranscript(sessionRef string) error {", new: "func (a *Agent) PrepareTranscript(sessionRef string) error {\n\tif true {\n\t\treturn nil\n\t}",
 		test: "CommitAfterInterruptedTurn"},
-	{name: "a turn is only read when it stops (commit inside a turn)", file: transcriptGo,
-		old: "func (a *Agent) PrepareTranscript(sessionRef string) error {", new: "func (a *Agent) PrepareTranscript(sessionRef string) error {\n\tif true {\n\t\treturn nil\n\t}",
+	{name: "messages of the running turn are withheld", file: syncGo,
+		old: "if known && t != nil && t.Open {\n\t\t\treturn 0, len(fresh)", new: "if known && t != nil && t.Open {\n\t\t\treturn 0, 0",
 		test: "CommitsMidTurn"},
+	{name: "a store that can't be read is not mentioned", file: transcriptGo,
+		old: "return errors.Join(err, noteMissingTurn(sessionRef, t.Started, err))", new: "return err",
+		test: "UnreadableStoreIsNotShownAsCaptured"},
+	{name: "any CLI is accepted", file: hooksGo,
+		old: "if slices.Compare(v[:], minCLIVersion[:]) < 0 {", new: "if false {",
+		test: "CLITooOldIsRefused"},
+	{name: "the raw transcript stays after the session", file: cleanupGo,
+		old: "savedByEntire(sessionRef, info) {\n\t\t_ = removeTranscript(sessionRef)", new: "savedByEntire(sessionRef, info) {",
+		test: "NoUnredactedCopyIsLeftBehind"},
+	{name: "work from before Entire was enabled is saved", file: syncGo,
+		old: "withhold(fresh[:from]), fresh[from:to], withhold(fresh[to:]))", new: "fresh[:from], fresh[from:to], fresh[to:])",
+		test: "EnabledInTheMiddleOfASession"},
 	{name: "redaction is off", inCLI: true, file: "redact/redact.go",
 		old: "func JSONLBytes(b []byte) (RedactedBytes, error) {", new: "func JSONLBytes(b []byte) (RedactedBytes, error) {\n\tif true {\n\t\treturn AlreadyRedacted(b), nil\n\t}",
 		test: "SecretsAreRedacted"},
@@ -165,10 +181,17 @@ func prove(b breakage, src string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if n := strings.Count(string(code), b.old); n != 1 {
-		return "", fmt.Errorf("the text to break is in %s %d times, want once", b.file, n)
+	broken := string(code)
+	for _, edit := range [][2]string{{b.old, b.new}, b.also} {
+		if edit[0] == "" {
+			continue
+		}
+		if n := strings.Count(broken, edit[0]); n != 1 {
+			return "", fmt.Errorf("the text to break is in %s %d times, want once", b.file, n)
+		}
+		broken = strings.Replace(broken, edit[0], edit[1], 1)
 	}
-	if err := os.WriteFile(path, []byte(strings.Replace(string(code), b.old, b.new, 1)), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(broken), 0o600); err != nil {
 		return "", err
 	}
 

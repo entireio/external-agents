@@ -38,6 +38,9 @@ type Session struct {
 	// Deliver says how often to run the hooks of an event: 0 loses it, 2
 	// repeats it. Nil means once.
 	Deliver func(event string) int
+	// Stored turns a prompt as typed, which hooks receive, into the text kept in
+	// the store. Nil means they are the same.
+	Stored func(prompt string) string
 
 	messages []map[string]any
 	turn     int
@@ -66,7 +69,11 @@ func (s *Session) Start(source string) error {
 // Prompt begins a turn.
 func (s *Session) Prompt(text string) error {
 	s.turn++
-	s.add("user", text, map[string]any{"is_user_input": true})
+	stored := text
+	if s.Stored != nil {
+		stored = s.Stored(text)
+	}
+	s.add("user", stored, map[string]any{"is_user_input": true})
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -234,13 +241,11 @@ func (s *Session) save() error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// Devin re-inserts the conversation under new node IDs, so do the same: an
-	// agent that keys on node_id must not pass.
+	// Devin re-inserts the conversation under new node IDs and leaves the old rows
+	// off the main chain, so do the same: an agent that keys on node_id, or reads
+	// every row, must not pass.
 	var base int64
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(node_id), -1) + 1 FROM message_nodes WHERE session_id = ?`, s.ID).Scan(&base); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM message_nodes WHERE session_id = ?`, s.ID); err != nil {
 		return err
 	}
 	for i, m := range s.messages {
