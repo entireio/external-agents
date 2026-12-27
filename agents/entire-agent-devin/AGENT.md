@@ -98,8 +98,11 @@ other keeps a line with no content, and a notice gives their number.
 
 What counts as showing it:
 
-- The turn ended with the `prompt_id` it started with here. All of it is saved.
-- For a turn that has not ended (a commit during it, or an interrupted one), the
+- `Stop` came with the `prompt_id` the turn started with here. All of the turn is
+  saved, including messages typed to steer it. Devin does not run one session in two
+  places at once: a second window could not open it before 3000.13.4 and joins the
+  first since ([changelog](https://docs.devin.ai/cli/changelog/stable)). *(Not tried.)*
+- For a turn without a `Stop` (a commit during it, or an interrupted one), the
   prompt's message has the hook's text and was stored within a minute of it. It is
   saved with what follows, up to the next message in the user's name. That includes
   messages the user did not type, such as reminders. The rest follows when the turn
