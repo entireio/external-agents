@@ -23,7 +23,9 @@ import (
 //
 //   - The turn ended here with the ID it started with here. Every hook of a turn
 //     carries the same ID, and the next prompt gets another, so the turn was here
-//     from start to end, and all of it is saved.
+//     from start to end, and all of it is saved, with what the user typed in the
+//     meantime to steer it. Devin does not run one session in two places at once:
+//     a second window cannot open it, or joins the first.
 //   - It follows this turn's prompt directly, with no other message in the user's
 //     name in between. This is what is saved of a turn that has not ended, which
 //     may have been interrupted and the session resumed elsewhere, where the same

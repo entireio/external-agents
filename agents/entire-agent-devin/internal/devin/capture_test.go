@@ -1167,9 +1167,16 @@ func TestCapture_InterruptedHereThenWorkedElsewhere(t *testing.T) {
 }
 
 // All hooks of a turn share an ID, so a turn that ends here with the ID it
-// started with was here throughout. Nothing of it is left out.
+// started with was here throughout. Nothing of it is left out. If the session ends
+// first the turn was interrupted, and its window may have been closed much later.
 func TestCapture_WholeTurnIsKept(t *testing.T) {
-	for name, ending := range map[string]string{"stop": HookNameStop, "session end": HookNameSessionEnd} {
+	for name, tc := range map[string]struct {
+		ending        string
+		kept, leftOut []string
+	}{
+		"stop":        {HookNameStop, []string{"ASK", "ONE", "TWO", "STEER", "THREE", "STEER-AGAIN", "FOUR"}, []string{"[Entire]"}},
+		"session end": {HookNameSessionEnd, []string{"[Entire]"}, []string{"TWO", "STEER", "THREE", "FOUR"}},
+	} {
 		t.Run(name, func(t *testing.T) {
 			db := newStore(t, dataDir(t), "cli")
 			c := newRepo(t)
@@ -1186,11 +1193,11 @@ func TestCapture_WholeTurnIsKept(t *testing.T) {
 				t.Fatal(err)
 			}
 			putChain(t, db, "s1", msgs...)
-			c.fire(ending, "p1", "")
+			c.fire(tc.ending, "p1", "")
 			if err := New().PrepareTranscript(ref); err != nil {
 				t.Fatal(err)
 			}
-			wantText(t, visible(t, readString(t, ref)), []string{"ASK", "ONE", "TWO", "STEER", "THREE", "STEER-AGAIN", "FOUR"}, []string{"[Entire]"})
+			wantText(t, visible(t, readString(t, ref)), tc.kept, tc.leftOut)
 		})
 	}
 }

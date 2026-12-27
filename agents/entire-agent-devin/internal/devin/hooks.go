@@ -97,12 +97,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		event.Model = latestModel(raw.SessionID)
 		endTurn(ref, raw.PromptID)
 	case HookNameSessionEnd:
-		// An interrupted turn fires no Stop. This may still be the end of it.
-		if t := readTurn(ref); t.isWhole(raw.PromptID) {
-			endTurn(ref, raw.PromptID)
-		} else {
-			_ = syncBeforeTurn(ref, "")
-		}
+		_ = syncBeforeTurn(ref, "") // a turn still open was interrupted: it fires no Stop
 		endSession(ref)
 	}
 	return event, nil
