@@ -14,8 +14,9 @@ const liveSessionID = "snowy-efraasia"
 // Payloads below are verbatim captures from devin 3000.2.17 (see AGENT.md).
 
 func TestParseHook_SessionStart(t *testing.T) {
-	transcriptDir := t.TempDir()
-	t.Setenv("ENTIRE_TEST_DEVIN_TRANSCRIPT_DIR", transcriptDir)
+	newStore(t, dataDir(t), "cli")
+	repo := t.TempDir()
+	t.Setenv("ENTIRE_REPO_ROOT", repo)
 
 	a := New()
 	payload := []byte(`{"hook_event_name":"SessionStart","source":"startup","session_id":"snowy-efraasia"}`)
@@ -29,14 +30,14 @@ func TestParseHook_SessionStart(t *testing.T) {
 	if event.SessionID != liveSessionID {
 		t.Errorf("SessionID = %q, want %q", event.SessionID, liveSessionID)
 	}
-	want := filepath.Join(transcriptDir, liveSessionID+".json")
+	want := filepath.Join(repo, ".entire", "tmp", "devin", liveSessionID+".jsonl")
 	if event.SessionRef != want {
 		t.Errorf("SessionRef = %q, want %q", event.SessionRef, want)
 	}
 }
 
 func TestParseHook_UserPromptSubmit(t *testing.T) {
-	t.Setenv("ENTIRE_TEST_DEVIN_TRANSCRIPT_DIR", t.TempDir())
+	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
 
 	a := New()
 	payload := []byte(`{"hook_event_name":"UserPromptSubmit","prompt":"Create a file named hello.txt","session_id":"snowy-efraasia","prompt_id":"54697fcd-fbea-4b60-b718-f3abcf9375fc"}`)
@@ -56,7 +57,7 @@ func TestParseHook_UserPromptSubmit(t *testing.T) {
 }
 
 func TestParseHook_StopAndSessionEnd(t *testing.T) {
-	t.Setenv("ENTIRE_TEST_DEVIN_TRANSCRIPT_DIR", t.TempDir())
+	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
 	a := New()
 
 	stop := []byte(`{"hook_event_name":"Stop","stop_hook_active":false,"session_id":"snowy-efraasia","prompt_id":"54697fcd-fbea-4b60-b718-f3abcf9375fc"}`)

@@ -26,7 +26,7 @@ type Devin struct{}
 func (d *Devin) Name() string               { return "devin" }
 func (d *Devin) Binary() string             { return "devin" }
 func (d *Devin) EntireAgent() string        { return "devin" }
-func (d *Devin) PromptPattern() string      { return `>` }
+func (d *Devin) PromptPattern() string      { return `❭ Ask Devin` }
 func (d *Devin) TimeoutMultiplier() float64 { return 2.0 }
 func (d *Devin) IsExternalAgent() bool      { return true }
 
@@ -65,11 +65,10 @@ func (d *Devin) RunPrompt(ctx context.Context, dir string, prompt string, opts .
 		return Output{}, fmt.Errorf("%s not in PATH: %w", d.Binary(), err)
 	}
 
-	// Print mode: Devin awaits Stop hooks, writes the canonical transcript,
-	// then fires SessionEnd before exiting. Workspace trust is disabled so
-	// fresh test repos don't hang on the trust prompt.
-	args := []string{"-p", prompt, "--permission-mode", "accept-edits", "--respect-workspace-trust", "false"}
-	displayArgs := []string{"-p", fmt.Sprintf("%q", prompt), "--permission-mode", "accept-edits", "--respect-workspace-trust", "false"}
+	// Workspace trust is disabled so fresh test repos don't hang on the trust
+	// prompt; in-process keeps the run from leaving a background daemon.
+	args := []string{"-p", prompt, "--permission-mode", "accept-edits", "--respect-workspace-trust", "false", "--process-model", "in-process"}
+	displayArgs := []string{"-p", fmt.Sprintf("%q", prompt), "--permission-mode", "accept-edits", "--respect-workspace-trust", "false", "--process-model", "in-process"}
 	if cfg.Model != "" {
 		args = append(args, "--model", cfg.Model)
 		displayArgs = append(displayArgs, "--model", cfg.Model)
@@ -108,6 +107,21 @@ func (d *Devin) RunPrompt(ctx context.Context, dir string, prompt string, opts .
 	return out, runErr
 }
 
-func (d *Devin) StartSession(context.Context, string) (Session, error) {
-	return nil, nil
+func (d *Devin) StartSession(_ context.Context, dir string) (Session, error) {
+	name := fmt.Sprintf("devin-test-%d", time.Now().UnixNano())
+	s, err := NewTmuxSession(name, dir, []string{"ENTIRE_TEST_TTY"}, d.Binary(),
+		"--permission-mode", "accept-edits", "--respect-workspace-trust", "false", "--process-model", "in-process")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.SetBusyPattern(`esc twice to interrupt`); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("compile devin busy pattern: %w", err)
+	}
+	if _, err := s.WaitFor(d.PromptPattern(), 30*time.Second); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("waiting for initial prompt: %w", err)
+	}
+	s.stableAtSend = ""
+	return s, nil
 }

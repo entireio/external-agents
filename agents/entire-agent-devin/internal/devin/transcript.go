@@ -1,255 +1,245 @@
 package devin
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
 
-// parseTranscript unmarshals an ATIF document.
-func parseTranscript(data []byte) (*ATIFTranscript, error) {
-	var t ATIFTranscript
-	if err := json.Unmarshal(data, &t); err != nil {
-		return nil, fmt.Errorf("failed to parse ATIF transcript: %w", err)
-	}
-	return &t, nil
+const (
+	roleUser      = "user"
+	roleAssistant = "assistant"
+	roleTool      = "tool"
+)
+
+// record is one line of the Entire-owned Devin transcript: a single user,
+// assistant or tool message read from Devin's session store.
+//
+// Entire scopes checkpoints by line offset, so a record keeps its line for the
+// life of the file: records are identified by Devin's message_id, updated in
+// place, and otherwise only appended (see mergeRecords).
+type record struct {
+	ID        string `json:"id"`
+	Timestamp string `json:"timestamp,omitempty"`
+	Role      string `json:"role"`
+	Text      string `json:"text,omitempty"`
+	// Synthetic marks user-role messages the user did not type, such as
+	// compaction summaries.
+	Synthetic bool             `json:"synthetic,omitempty"`
+	Thinking  string           `json:"thinking,omitempty"`
+	Model     string           `json:"model,omitempty"`
+	ToolCalls []recordToolCall `json:"tool_calls,omitempty"`
+	Usage     *recordUsage     `json:"usage,omitempty"`
+
+	// Tool results only.
+	ToolCallID string   `json:"tool_call_id,omitempty"`
+	Failed     bool     `json:"failed,omitempty"`
+	Files      []string `json:"files,omitempty"`
 }
 
-// PrepareTranscript materializes or waits for Devin's transcript. Devin
-// writes the canonical transcript only when a session run ends — so at
-// TurnEnd time the file is either absent (first run, mid-session) or stale
-// (resumed session). Entire requires the transcript file to exist before it
-// saves a checkpoint, so:
-//   - fresh file: return immediately
-//   - stale file: keep it — real data from the previous run beats a stub;
-//     no flush is coming mid-session
-//   - missing file: poll briefly (print mode writes it shortly after Stop
-//     fires), then materialize a minimal valid ATIF stub so the turn's code
-//     checkpoint can proceed. Devin overwrites the file with the complete
-//     transcript when the session ends (see AGENT.md, flush timing).
+type recordToolCall struct {
+	ID    string          `json:"id,omitempty"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input,omitempty"`
+}
+
+// recordUsage is one model call's token usage. InputTokens excludes cache
+// reads, matching both Devin's metrics and Entire's accounting.
+type recordUsage struct {
+	InputTokens         int `json:"input_tokens"`
+	OutputTokens        int `json:"output_tokens"`
+	CacheReadTokens     int `json:"cache_read_tokens"`
+	CacheCreationTokens int `json:"cache_creation_tokens"`
+}
+
+// decodeRecords parses transcript lines. Each returned record sits at its line
+// offset; a line that does not parse yields a zero record so offsets hold.
+func decodeRecords(data []byte) []record {
+	var records []record
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var r record
+		if err := json.Unmarshal(line, &r); err != nil {
+			r = record{}
+		}
+		records = append(records, r)
+	}
+	return records
+}
+
+func encodeRecords(records []record) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	for _, r := range records {
+		if err := enc.Encode(r); err != nil {
+			return nil, fmt.Errorf("encode transcript record: %w", err)
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+// mergeRecords folds the session's current messages into the records already
+// on disk. Known messages are updated in place and new ones appended, so
+// messages Devin drops from its active chain (compaction, revert) stay in the
+// transcript and no existing line moves.
+func mergeRecords(existing, current []record) []record {
+	merged := append([]record(nil), existing...)
+	index := make(map[string]int, len(merged))
+	for i, r := range merged {
+		if r.ID != "" {
+			index[r.ID] = i
+		}
+	}
+	for _, r := range current {
+		if i, ok := index[r.ID]; ok {
+			merged[i] = r
+			continue
+		}
+		index[r.ID] = len(merged)
+		merged = append(merged, r)
+	}
+	return merged
+}
+
+func readRecords(path string) ([]record, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read transcript: %w", err)
+	}
+	return decodeRecords(data), nil
+}
+
+func recordsFrom(records []record, offset int) []record {
+	return records[min(max(offset, 0), len(records)):]
+}
+
+// PrepareTranscript brings the transcript at sessionRef up to date with
+// Devin's session store.
+//
+// A session absent from the store leaves an existing transcript alone: it was
+// restored from a checkpoint made elsewhere. Any other failure is returned so
+// the caller does not mistake an old transcript for a current one. When there
+// is no transcript at all, an empty one is left behind because Entire needs
+// the file to exist before it saves the turn's code changes.
 func (a *Agent) PrepareTranscript(sessionRef string) error {
-	if sessionRef == "" {
+	if strings.TrimSpace(sessionRef) == "" {
+		return errors.New("session_ref is required")
+	}
+	err := syncTranscript(sessionRef)
+	if err == nil {
 		return nil
 	}
-	// A transcript we materialized (marked, or a bare stub) is refreshed from
-	// the live session store on every checkpoint — Devin's canonical file may
-	// still be a whole session away. Devin-authored transcripts (no marker)
-	// keep the fresh/stale/poll behavior below.
-	if _, err := os.Stat(sessionRef); err == nil && isEntireMaterialized(sessionRef) {
-		// Best-effort: keep the existing file if the refresh fails.
-		_ = a.materializeLiveTranscript(sessionRef)
-		return nil
-	}
-	const (
-		maxWait      = 2 * time.Second
-		pollInterval = 50 * time.Millisecond
-		maxSkew      = 2 * time.Second
-		// staleThreshold: a transcript that hasn't been touched in minutes
-		// belongs to a previous session run and no flush is coming.
-		staleThreshold = 2 * time.Minute
-	)
-
-	hookStart := time.Now()
-	if info, err := os.Stat(sessionRef); err == nil {
-		age := time.Since(info.ModTime())
-		if age < maxSkew {
-			return nil // Already fresh
-		}
-		if age > staleThreshold {
-			return nil // Previous run's transcript; no flush coming mid-session
-		}
-	}
-
-	deadline := hookStart.Add(maxWait)
-	for time.Now().Before(deadline) {
-		if info, err := os.Stat(sessionRef); err == nil && info.ModTime().After(hookStart.Add(-maxSkew)) {
+	_, statErr := os.Stat(sessionRef)
+	if statErr == nil {
+		if errors.Is(err, errSessionNotFound) {
 			return nil
 		}
-		time.Sleep(pollInterval)
+		return err
 	}
-
-	if _, err := os.Stat(sessionRef); os.IsNotExist(err) {
-		// Devin has not flushed the canonical ATIF file yet. Try to build one
-		// from the live SQLite session store; if that fails, fall back to a
-		// minimal stub so the checkpoint can proceed.
-		if err := a.materializeLiveTranscript(sessionRef); err != nil {
-			return writeStubTranscript(sessionRef)
-		}
+	if !errors.Is(statErr, os.ErrNotExist) {
+		return errors.Join(err, statErr)
 	}
-	return nil // Stale file left in place: best-effort
+	if mkErr := os.MkdirAll(filepath.Dir(sessionRef), 0o750); mkErr != nil {
+		return errors.Join(err, mkErr)
+	}
+	return errors.Join(err, atomicWriteFile(sessionRef, nil, 0o600))
 }
 
-// writeStubTranscript writes a minimal valid ATIF document for a session
-// whose canonical transcript has not been flushed yet. Never overwrites an
-// existing file. Devin regenerates transcripts from its session store on
-// exit, so the stub's lifetime ends with the session run.
-func writeStubTranscript(sessionRef string) error {
-	sessionID := strings.TrimSuffix(filepath.Base(sessionRef), ".json")
-	stub := ATIFTranscript{
-		SchemaVersion: "ATIF-v1.7",
-		SessionID:     sessionID,
-		Steps:         []ATIFStep{},
-	}
-	data, err := json.Marshal(stub)
+func syncTranscript(sessionRef string) error {
+	sessionID := strings.TrimSuffix(filepath.Base(sessionRef), filepath.Ext(sessionRef))
+	current, err := loadSessionRecords(sessionID)
 	if err != nil {
-		return fmt.Errorf("failed to marshal stub transcript: %w", err)
+		return err
+	}
+	existing, err := readRecords(sessionRef)
+	if err != nil {
+		return err
+	}
+	data, err := encodeRecords(mergeRecords(existing, current))
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(sessionRef), 0o750); err != nil {
-		return fmt.Errorf("failed to create transcript directory: %w", err)
+		return fmt.Errorf("create transcript directory: %w", err)
 	}
-	f, err := os.OpenFile(sessionRef, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		if os.IsExist(err) {
-			return nil // Real transcript landed in the meantime — keep it
-		}
-		return fmt.Errorf("failed to create stub transcript: %w", err)
-	}
-	defer f.Close()
-	if _, err := f.Write(data); err != nil {
-		return fmt.Errorf("failed to write stub transcript: %w", err)
-	}
-	return nil
+	return atomicWriteFile(sessionRef, data, 0o600)
 }
 
-// isEntireMaterialized reports whether the transcript at path was written by
-// this integration rather than by Devin itself: either the agent info carries
-// our marker, or the file is a stub (no steps, no agent block).
-func isEntireMaterialized(path string) bool {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	t, err := parseTranscript(data)
-	if err != nil {
-		return false
-	}
-	var agent struct {
-		Extra map[string]any `json:"extra"`
-	}
-	if len(t.Agent) > 0 {
-		if err := json.Unmarshal(t.Agent, &agent); err == nil {
-			if v, ok := agent.Extra["entire_materialized"].(bool); ok && v {
-				return true
-			}
-		}
-	}
-	return len(t.Steps) == 0 && len(t.Agent) == 0
-}
-
-// GetTranscriptPosition returns the current step count of a Devin transcript.
-// Devin uses a JSON document with a steps array, so position is the number of
-// steps. Returns 0 if the file doesn't exist or is empty.
+// GetTranscriptPosition returns the number of records in the transcript.
 func (a *Agent) GetTranscriptPosition(path string) (int, error) {
-	if path == "" {
-		return 0, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("failed to read transcript file: %w", err)
-	}
-	if len(data) == 0 {
-		return 0, nil
-	}
-	t, err := parseTranscript(data)
-	if err != nil {
-		return 0, err
-	}
-	return len(t.Steps), nil
+	records, err := readRecords(path)
+	return len(records), err
 }
 
-// ExtractModifiedFiles extracts files modified since a given step index.
+// ExtractModifiedFiles returns files changed by records from offset on, and
+// the transcript's current position.
 func (a *Agent) ExtractModifiedFiles(path string, offset int) ([]string, int, error) {
-	if path == "" {
-		return nil, 0, nil
-	}
-	data, readErr := os.ReadFile(path)
-	if readErr != nil {
-		if os.IsNotExist(readErr) {
-			return nil, 0, nil
-		}
-		return nil, 0, fmt.Errorf("failed to read transcript file: %w", readErr)
-	}
-	t, parseErr := parseTranscript(data)
-	if parseErr != nil {
-		return nil, 0, parseErr
-	}
-	return extractModifiedFilesFromSteps(t.Steps, offset), len(t.Steps), nil
-}
-
-// extractModifiedFiles extracts all modified file paths from a raw transcript.
-func extractModifiedFiles(data []byte) ([]string, error) {
-	t, err := parseTranscript(data)
+	records, err := readRecords(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return extractModifiedFilesFromSteps(t.Steps, 0), nil
+	return modifiedFiles(recordsFrom(records, offset)), len(records), nil
 }
 
-// extractModifiedFilesFromSteps collects file paths from write/edit tool
-// calls on agent steps, starting at the given step index, deduplicated in
-// first-seen order.
-func extractModifiedFilesFromSteps(steps []ATIFStep, startOffset int) []string {
-	if startOffset < 0 {
-		startOffset = 0
-	}
-	seen := make(map[string]struct{})
-	var files []string
-	for i := startOffset; i < len(steps); i++ {
-		var info atifStepInfo
-		if err := json.Unmarshal(steps[i], &info); err != nil {
-			continue // Skip malformed steps
+// modifiedFiles collects changed paths in first-seen order. Devin lists the
+// files a tool touched on its result; a write whose result is missing (an
+// interrupted turn) falls back to the path it was called with.
+func modifiedFiles(records []record) []string {
+	files := []string{}
+	seen := map[string]bool{}
+	add := func(path string) {
+		if path != "" && !seen[path] {
+			seen[path] = true
+			files = append(files, path)
 		}
-		for _, call := range info.ToolCalls {
-			if !isFileModificationTool(call.FunctionName) {
+	}
+	answered := map[string]bool{}
+	for _, r := range records {
+		if r.Role == roleTool {
+			answered[r.ToolCallID] = true
+		}
+	}
+	for _, r := range records {
+		for _, path := range r.Files {
+			add(path)
+		}
+		for _, call := range r.ToolCalls {
+			if answered[call.ID] || !isFileModificationTool(call.Name) {
 				continue
 			}
-			var input fileToolInput
-			if err := json.Unmarshal(call.Arguments, &input); err != nil || input.FilePath == "" {
-				continue
+			var input struct {
+				FilePath string `json:"file_path"`
 			}
-			if _, ok := seen[input.FilePath]; !ok {
-				seen[input.FilePath] = struct{}{}
-				files = append(files, input.FilePath)
+			if json.Unmarshal(call.Input, &input) == nil {
+				add(input.FilePath)
 			}
 		}
 	}
 	return files
 }
 
-// ExtractPrompts returns user prompts from the transcript starting at the
-// given step index.
+// ExtractPrompts returns the prompts the user typed from offset on.
 func (a *Agent) ExtractPrompts(sessionRef string, offset int) ([]string, error) {
-	data, err := os.ReadFile(sessionRef)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("failed to read transcript file: %w", err)
-	}
-	t, err := parseTranscript(data)
+	records, err := readRecords(sessionRef)
 	if err != nil {
 		return nil, err
 	}
-	if offset < 0 {
-		offset = 0
-	}
-	var prompts []string
-	for i := offset; i < len(t.Steps); i++ {
-		var info atifStepInfo
-		if err := json.Unmarshal(t.Steps[i], &info); err != nil {
-			continue
-		}
-		if info.Source == "user" && info.Message != "" {
-			prompts = append(prompts, info.Message)
+	prompts := []string{}
+	for _, r := range recordsFrom(records, offset) {
+		if r.Role == roleUser && !r.Synthetic && r.Text != "" {
+			prompts = append(prompts, r.Text)
 		}
 	}
 	return prompts, nil
@@ -260,145 +250,44 @@ func (a *Agent) ExtractSummary(_ string) (string, bool, error) {
 	return "", false, nil
 }
 
-// CalculateTokens computes token usage from the transcript starting at the
-// given step offset. Devin's per-step metrics report prompt_tokens inclusive
-// of cache reads, so fresh input is prompt_tokens - cached_tokens.
+// CalculateTokens sums the usage of model calls recorded from offset on.
 func (a *Agent) CalculateTokens(data []byte, offset int) (protocol.TokenUsageResponse, error) {
-	t, err := parseTranscript(data)
-	if err != nil {
-		return protocol.TokenUsageResponse{}, err
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	usage := protocol.TokenUsageResponse{}
-	for i := offset; i < len(t.Steps); i++ {
-		var info atifStepInfo
-		if err := json.Unmarshal(t.Steps[i], &info); err != nil || info.Metrics == nil {
+	var usage protocol.TokenUsageResponse
+	for _, r := range recordsFrom(decodeRecords(data), offset) {
+		if r.Usage == nil {
 			continue
 		}
-		fresh := info.Metrics.PromptTokens - info.Metrics.CachedTokens
-		if fresh < 0 {
-			fresh = 0
-		}
-		usage.InputTokens += fresh
-		usage.CacheReadTokens += info.Metrics.CachedTokens
-		usage.OutputTokens += info.Metrics.CompletionTokens
+		usage.InputTokens += r.Usage.InputTokens
+		usage.OutputTokens += r.Usage.OutputTokens
+		usage.CacheReadTokens += r.Usage.CacheReadTokens
+		usage.CacheCreationTokens += r.Usage.CacheCreationTokens
 		usage.APICallCount++
 	}
 	return usage, nil
 }
 
-// ChunkTranscript splits an ATIF transcript by distributing steps across
-// chunks, preserving the envelope (schema_version, session_id, agent,
-// final_metrics) in each chunk so every chunk is independently parseable.
+// ChunkTranscript splits content into chunks of at most maxSize bytes,
+// breaking after a line where one ends inside the chunk.
 func (a *Agent) ChunkTranscript(content []byte, maxSize int) ([][]byte, error) {
 	if maxSize <= 0 {
-		return nil, fmt.Errorf("invalid max size %d", maxSize)
+		return nil, fmt.Errorf("max-size must be positive, got %d", maxSize)
 	}
-	t, err := parseTranscript(content)
-	if err != nil {
-		// Not an ATIF document (e.g. protocol round-trip data): chunk by raw
-		// size so the content still survives storage limits losslessly.
-		return chunkBytes(content, maxSize), nil //nolint:nilerr // fallback path, not an error
-	}
-	if len(t.Steps) == 0 || len(content) <= maxSize {
-		return [][]byte{content}, nil
-	}
-
-	envelope := ATIFTranscript{
-		SchemaVersion: t.SchemaVersion,
-		SessionID:     t.SessionID,
-		Agent:         t.Agent,
-		FinalMetrics:  t.FinalMetrics,
-	}
-	envelopeBytes, err := json.Marshal(envelope)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal envelope for chunking: %w", err)
-	}
-	baseSize := len(envelopeBytes) + len(`,"steps":[]`)
-
-	var chunks [][]byte
-	var current []ATIFStep
-	currentSize := baseSize
-
-	flush := func() error {
-		if len(current) == 0 {
-			return nil
-		}
-		chunk := envelope
-		chunk.Steps = current
-		data, err := json.Marshal(chunk)
-		if err != nil {
-			return fmt.Errorf("failed to marshal chunk: %w", err)
-		}
-		chunks = append(chunks, data)
-		current = nil
-		currentSize = baseSize
-		return nil
-	}
-
-	for _, step := range t.Steps {
-		stepSize := len(step) + 1 // +1 for comma separator
-		if currentSize+stepSize > maxSize && len(current) > 0 {
-			if err := flush(); err != nil {
-				return nil, err
-			}
-		}
-		current = append(current, step)
-		currentSize += stepSize
-	}
-	if err := flush(); err != nil {
-		return nil, err
-	}
-	if len(chunks) == 0 {
-		return nil, errors.New("failed to create any chunks")
-	}
-	return chunks, nil
-}
-
-// chunkBytes splits content into maxSize-byte chunks (non-ATIF fallback).
-func chunkBytes(content []byte, maxSize int) [][]byte {
-	if len(content) <= maxSize {
-		return [][]byte{content}
-	}
-	var chunks [][]byte
+	chunks := [][]byte{}
 	for len(content) > maxSize {
-		chunks = append(chunks, content[:maxSize])
-		content = content[maxSize:]
+		end := maxSize
+		if i := bytes.LastIndexByte(content[:maxSize], '\n'); i >= 0 {
+			end = i + 1
+		}
+		chunks = append(chunks, content[:end])
+		content = content[end:]
 	}
-	return append(chunks, content)
+	return append(chunks, content), nil
 }
 
-// ReassembleTranscript merges ATIF chunks by concatenating their step arrays.
-// The envelope is taken from the first chunk.
+// ReassembleTranscript is the inverse of ChunkTranscript.
 func (a *Agent) ReassembleTranscript(chunks [][]byte) ([]byte, error) {
 	if len(chunks) == 0 {
 		return nil, errors.New("no chunks to reassemble")
 	}
-	if _, err := parseTranscript(chunks[0]); err != nil {
-		// Raw-size chunks from the non-ATIF fallback: concatenate.
-		var out []byte
-		for _, chunk := range chunks {
-			out = append(out, chunk...)
-		}
-		return out, nil
-	}
-	var result *ATIFTranscript
-	for i, chunk := range chunks {
-		t, err := parseTranscript(chunk)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse chunk %d: %w", i, err)
-		}
-		if i == 0 {
-			result = t
-			continue
-		}
-		result.Steps = append(result.Steps, t.Steps...)
-	}
-	data, err := json.Marshal(result)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal reassembled transcript: %w", err)
-	}
-	return data, nil
+	return bytes.Join(chunks, nil), nil
 }

@@ -7,25 +7,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+
+	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
 
-// TranscriptsDir returns the directory where Devin CLI stores canonical
-// session transcripts: <data-dir>/cli/transcripts. The directory is flat —
-// one <session_id>.json per session, not per-project. Devin Desktop
-// ("cli-next") never writes a canonical transcript there — its sessions are
-// always served by the SQLite materializer — but Entire-materialized
-// transcripts land in this directory regardless of which store the live
-// session was read from.
-func TranscriptsDir() (string, error) {
-	if override := os.Getenv("ENTIRE_TEST_DEVIN_TRANSCRIPT_DIR"); override != "" {
-		return override, nil
-	}
-	dataDir, err := devinDataDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dataDir, "cli", "transcripts"), nil
-}
+// transcriptSubdir holds the transcripts this agent builds from Devin's session
+// store. Devin's own transcripts are not used: it writes them only on exit.
+const transcriptSubdir = "devin"
 
 // devinDataDir returns Devin's per-user data directory
 // (~/.local/share/devin on Unix, %APPDATA%\devin on Windows).
@@ -47,15 +35,14 @@ func devinDataDir() (string, error) {
 	return filepath.Join(homeDir, ".local", "share", "devin"), nil
 }
 
-// GetSessionDir returns the directory where Devin stores session transcripts.
-// Devin's transcript directory is flat, so repoPath is unused.
-func (a *Agent) GetSessionDir(_ string) (string, error) {
-	return TranscriptsDir()
+// GetSessionDir returns the repo-local directory holding Devin transcripts.
+func (a *Agent) GetSessionDir(repoPath string) (string, error) {
+	return filepath.Join(protocol.DefaultSessionDir(repoPath), transcriptSubdir), nil
 }
 
 // safePathSessionID replaces runs outside A-Za-z0-9_.- with an underscore
 // and maps an empty ID to "unknown". Dots are preserved; ResolveSessionFile
-// appends .json so even "." and ".." become filenames rather than path
+// appends .jsonl so even "." and ".." become filenames rather than path
 // segments.
 func safePathSessionID(sessionID string) string {
 	if sessionID == "" {
@@ -66,22 +53,12 @@ func safePathSessionID(sessionID string) string {
 
 var sessionIDPathSanitizer = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
-// ResolveSessionFile returns the path to a Devin transcript file.
-// Devin names transcripts directly as <session_id>.json.
+// ResolveSessionFile returns the transcript path for a session.
 func (a *Agent) ResolveSessionFile(sessionDir, sessionID string) string {
-	return filepath.Join(sessionDir, safePathSessionID(sessionID)+".json")
+	return filepath.Join(sessionDir, safePathSessionID(sessionID)+".jsonl")
 }
 
-// sessionRefForID computes the canonical transcript path for a session ID.
-// Returns "" when the transcript directory cannot be resolved (home dir /
-// APPDATA unavailable — pathological).
+// sessionRefForID returns the current repo's transcript path for a session.
 func sessionRefForID(sessionID string) string {
-	if sessionID == "" {
-		return ""
-	}
-	dir, err := TranscriptsDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(dir, safePathSessionID(sessionID)+".json")
+	return filepath.Join(protocol.DefaultSessionDir(protocol.RepoRoot()), transcriptSubdir, safePathSessionID(sessionID)+".jsonl")
 }

@@ -35,18 +35,31 @@ const (
 
 // ParseHook translates a Devin hook payload into a normalized lifecycle
 // event. Devin payloads carry no transcript_path, so SessionRef is derived
-// from the session ID via the canonical transcript location.
+// from the session ID.
 func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, error) {
 	if len(input) == 0 {
 		return nil, nil // No payload — nothing to parse (protocol contract)
 	}
 	switch hookName {
 	case HookNameSessionStart:
-		return parseSessionInfoEvent(input, eventSessionStart)
+		event, err := parseSessionInfoEvent(input, eventSessionStart)
+		if err == nil && event != nil {
+			// A resumed session may have turns Entire never saw. Record them
+			// now so they do not count as part of the next turn. Best-effort:
+			// a new session has no messages yet, and turn end syncs again.
+			_ = syncTranscript(event.SessionRef)
+		}
+		return event, err
 	case HookNameUserPromptSubmit:
 		return parseTurnStart(input)
 	case HookNameStop:
-		return parseSessionInfoEvent(input, eventTurnEnd)
+		event, err := parseSessionInfoEvent(input, eventTurnEnd)
+		if err == nil && event != nil {
+			// Devin's payloads do not name the model. Best-effort: a missing
+			// model must not cost the turn its checkpoint.
+			event.Model = latestModel(event.SessionID)
+		}
+		return event, err
 	case HookNameSessionEnd:
 		return parseSessionInfoEvent(input, eventSessionEnd)
 	default:

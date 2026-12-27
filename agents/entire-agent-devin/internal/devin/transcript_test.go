@@ -1,269 +1,374 @@
 package devin
 
 import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
-	"time"
+
+	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
 
-// sampleTranscript mirrors the live-captured ATIF-v1.7 shape (see AGENT.md):
-// system/user/agent steps, tool_calls on agent steps, per-step metrics.
-const sampleTranscript = `{
-  "schema_version": "ATIF-v1.7",
-  "session_id": "almond-cylinder",
-  "agent": {"name": "devin", "version": "3000.2.17", "model_name": "SWE-1.7", "extra": {"backend": "Windsurf"}},
-  "steps": [
-    {"step_id": 1, "timestamp": "2026-07-27T11:59:51Z", "source": "system", "message": "system prompt"},
-    {"step_id": 2, "timestamp": "2026-07-27T11:59:51Z", "source": "user", "message": "Append a line to hello.txt"},
-    {"step_id": 3, "timestamp": "2026-07-27T12:01:40Z", "source": "agent", "message": "", "model_name": "SWE-1.7",
-     "tool_calls": [{"tool_call_id": "read_0", "function_name": "read", "arguments": {"file_path": "/repo/hello.txt"}}],
-     "metrics": {"prompt_tokens": 12431, "completion_tokens": 393, "cached_tokens": 10917}},
-    {"step_id": 4, "timestamp": "2026-07-27T12:01:45Z", "source": "agent", "message": "", "model_name": "SWE-1.7",
-     "tool_calls": [{"tool_call_id": "edit_0", "function_name": "edit", "arguments": {"file_path": "/repo/hello.txt", "old_string": "a", "new_string": "b"}},
-                    {"tool_call_id": "write_0", "function_name": "write", "arguments": {"file_path": "/repo/new.txt", "content": "x"}}],
-     "metrics": {"prompt_tokens": 12896, "completion_tokens": 254, "cached_tokens": 12430}},
-    {"step_id": 5, "timestamp": "2026-07-27T12:01:50Z", "source": "agent", "message": "Done.", "model_name": "SWE-1.7",
-     "metrics": {"prompt_tokens": 13231, "completion_tokens": 49, "cached_tokens": 12895}}
-  ],
-  "final_metrics": {"total_prompt_tokens": 38558, "total_completion_tokens": 696, "total_cached_tokens": 36242, "total_steps": 5}
-}`
+// snapshot is a session captured from Devin CLI 3000.18.13 by
+// scripts/verify-devin.sh, with system prompts and local paths scrubbed.
+type snapshot struct {
+	ID          string `json:"id"`
+	MainChainID int64  `json:"main_chain_id"`
+	Nodes       []struct {
+		NodeID       int64           `json:"node_id"`
+		ParentNodeID *int64          `json:"parent_node_id"`
+		CreatedAt    int64           `json:"created_at"`
+		ChatMessage  json.RawMessage `json:"chat_message"`
+	} `json:"nodes"`
+}
 
-func writeSampleTranscript(t *testing.T) string {
+func loadSnapshot(t *testing.T, name string) snapshot {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "almond-cylinder.json")
-	if err := os.WriteFile(path, []byte(sampleTranscript), 0o600); err != nil {
+	data, err := os.ReadFile(filepath.Join("testdata", name+".json"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	return path
+	var s snapshot
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
-func TestGetTranscriptPosition(t *testing.T) {
-	t.Parallel()
-	d := New()
-
-	path := writeSampleTranscript(t)
-	pos, err := d.GetTranscriptPosition(path)
+// newStore creates an empty Devin store ("cli" or "cli-next") in a directory
+// whose name needs URI escaping, and points the agent at it.
+func newStore(t *testing.T, dataDir, store string) *sql.DB {
+	t.Helper()
+	t.Setenv("XDG_DATA_HOME", dataDir)
+	t.Setenv("APPDATA", dataDir)
+	dir := filepath.Join(dataDir, "devin", store)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "sessions.db"))
 	if err != nil {
-		t.Fatalf("GetTranscriptPosition: %v", err)
+		t.Fatal(err)
 	}
-	if pos != 5 {
-		t.Errorf("position = %d, want 5", pos)
-	}
+	t.Cleanup(func() { _ = db.Close() })
+	mustExec(t, db, `PRAGMA journal_mode=WAL`)
+	mustExec(t, db, `CREATE TABLE sessions (id TEXT PRIMARY KEY, main_chain_id INTEGER)`)
+	mustExec(t, db, `CREATE TABLE message_nodes (
+		row_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, node_id INTEGER NOT NULL,
+		parent_node_id INTEGER, chat_message TEXT NOT NULL, created_at INTEGER NOT NULL, metadata TEXT,
+		UNIQUE(session_id, node_id))`)
+	return db
+}
 
-	if pos, err := d.GetTranscriptPosition(filepath.Join(t.TempDir(), "missing.json")); err != nil || pos != 0 {
-		t.Errorf("missing file: pos = %d, err = %v; want 0, nil", pos, err)
-	}
-	if pos, err := d.GetTranscriptPosition(""); err != nil || pos != 0 {
-		t.Errorf("empty path: pos = %d, err = %v; want 0, nil", pos, err)
+func mustExec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(query, args...); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func TestExtractModifiedFiles_Offsets(t *testing.T) {
-	t.Parallel()
-	d := New()
-	path := writeSampleTranscript(t)
+func dataDir(t *testing.T) string {
+	return filepath.Join(t.TempDir(), "data dir 100%")
+}
 
-	// From the start: edit + write files, deduplicated; read is not a modification.
-	files, pos, err := d.ExtractModifiedFiles(path, 0)
+func putSnapshot(t *testing.T, db *sql.DB, s snapshot) {
+	t.Helper()
+	mustExec(t, db, `DELETE FROM message_nodes WHERE session_id = ?`, s.ID)
+	mustExec(t, db, `INSERT OR REPLACE INTO sessions VALUES (?, ?)`, s.ID, s.MainChainID)
+	for _, n := range s.Nodes {
+		mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, ?)`,
+			s.ID, n.NodeID, n.ParentNodeID, string(n.ChatMessage), n.CreatedAt)
+	}
+}
+
+// putChain stores messages as a single chain, replacing the session's others.
+func putChain(t *testing.T, db *sql.DB, sessionID string, messages ...string) {
+	t.Helper()
+	mustExec(t, db, `DELETE FROM message_nodes WHERE session_id = ?`, sessionID)
+	mustExec(t, db, `INSERT OR REPLACE INTO sessions VALUES (?, ?)`, sessionID, len(messages)-1)
+	for i, m := range messages {
+		var parent any
+		if i > 0 {
+			parent = i - 1
+		}
+		mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, 1798333916)`,
+			sessionID, i, parent, m)
+	}
+}
+
+func prepare(t *testing.T, ref string) []byte {
+	t.Helper()
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatalf("PrepareTranscript: %v", err)
+	}
+	data, err := os.ReadFile(ref)
 	if err != nil {
-		t.Fatalf("ExtractModifiedFilesFromOffset: %v", err)
+		t.Fatal(err)
 	}
-	if pos != 5 {
-		t.Errorf("position = %d, want 5", pos)
+	return data
+}
+
+func lines(data []byte) []string {
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+func TestTranscript_RealSessionAcrossResume(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	first := loadSnapshot(t, "first-turn")
+	ref := filepath.Join(t.TempDir(), first.ID+".jsonl")
+	a := New()
+
+	putSnapshot(t, db, first)
+	turn1 := prepare(t, ref)
+	offset, err := a.GetTranscriptPosition(ref)
+	if err != nil {
+		t.Fatal(err)
 	}
-	want := []string{"/repo/hello.txt", "/repo/new.txt"}
-	if len(files) != len(want) || files[0] != want[0] || files[1] != want[1] {
+	// user, write call, result, exec call, result, reply. Devin's store also
+	// holds system prompts and duplicate copies of these messages.
+	if offset != 6 {
+		t.Fatalf("position after first turn = %d, want 6\n%s", offset, turn1)
+	}
+	if bytes.Contains(turn1, []byte("SYSTEM-PROMPT")) {
+		t.Error("system messages must not reach the transcript")
+	}
+	if got := decodeRecords(turn1)[0].Timestamp; got != "2026-12-27T01:11:56.678952Z" {
+		t.Errorf("timestamp = %q", got)
+	}
+
+	// Resuming renumbers every node; earlier lines must stay byte-identical.
+	putSnapshot(t, db, loadSnapshot(t, "resumed"))
+	turn2 := prepare(t, ref)
+	if !bytes.HasPrefix(turn2, turn1) {
+		t.Fatalf("resume rewrote earlier lines:\n%s", turn2)
+	}
+
+	files, position, err := a.ExtractModifiedFiles(ref, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"/repo/hello.txt", "/repo/a.txt"}; !reflect.DeepEqual(files, want) {
 		t.Errorf("files = %v, want %v", files, want)
 	}
+	if position != len(lines(turn2)) {
+		t.Errorf("position = %d, want line count %d", position, len(lines(turn2)))
+	}
+	files, _, _ = a.ExtractModifiedFiles(ref, offset)
+	if want := []string{"/repo/a.txt"}; !reflect.DeepEqual(files, want) {
+		t.Errorf("files in second turn = %v, want %v", files, want)
+	}
+	prompts, _ := a.ExtractPrompts(ref, offset)
+	if want := []string{"Edit a.txt so it says PROBE-TWO. Reply PROBE-DONE-TWO."}; !reflect.DeepEqual(prompts, want) {
+		t.Errorf("prompts in second turn = %q, want %q", prompts, want)
+	}
 
-	// From offset 4: only the final step, which has no tool calls.
-	files, _, err = d.ExtractModifiedFiles(path, 4)
+	usage, _ := a.CalculateTokens(turn1, 0)
+	want := protocol.TokenUsageResponse{InputTokens: 35228, OutputTokens: 105, CacheReadTokens: 14336, APICallCount: 3}
+	if !reflect.DeepEqual(usage, want) {
+		t.Errorf("first turn usage = %+v, want %+v", usage, want)
+	}
+	usage, _ = a.CalculateTokens(turn2, offset)
+	want = protocol.TokenUsageResponse{InputTokens: 14759, OutputTokens: 141, CacheReadTokens: 53376, APICallCount: 4}
+	if !reflect.DeepEqual(usage, want) {
+		t.Errorf("second turn usage = %+v, want %+v", usage, want)
+	}
+
+	// Entire finds a checkpoint's start by compacting the lines before it and
+	// counting the shared leading output lines.
+	full, err := compactRecords(decodeRecords(turn2))
 	if err != nil {
-		t.Fatalf("ExtractModifiedFilesFromOffset offset 4: %v", err)
-	}
-	if len(files) != 0 {
-		t.Errorf("files from offset 4 = %v, want none", files)
-	}
-}
-
-func TestCalculateTokens(t *testing.T) {
-	t.Parallel()
-	d := New()
-
-	usage, err := d.CalculateTokens([]byte(sampleTranscript), 0)
-	if err != nil {
-		t.Fatalf("CalculateTokenUsage: %v", err)
-	}
-	// InputTokens = sum(prompt - cached): (12431-10917)+(12896-12430)+(13231-12895) = 1514+466+336
-	if usage.InputTokens != 2316 {
-		t.Errorf("InputTokens = %d, want 2316", usage.InputTokens)
-	}
-	if usage.CacheReadTokens != 10917+12430+12895 {
-		t.Errorf("CacheReadTokens = %d, want %d", usage.CacheReadTokens, 10917+12430+12895)
-	}
-	if usage.OutputTokens != 393+254+49 {
-		t.Errorf("OutputTokens = %d, want %d", usage.OutputTokens, 393+254+49)
-	}
-	if usage.APICallCount != 3 {
-		t.Errorf("APICallCount = %d, want 3", usage.APICallCount)
-	}
-
-	// Offset past the first agent step scopes the sums.
-	usage, err = d.CalculateTokens([]byte(sampleTranscript), 3)
-	if err != nil {
-		t.Fatalf("CalculateTokenUsage offset 3: %v", err)
-	}
-	if usage.APICallCount != 2 || usage.OutputTokens != 254+49 {
-		t.Errorf("offset usage = %+v, want 2 calls, %d output", usage, 254+49)
-	}
-}
-
-func TestChunkAndReassembleTranscript(t *testing.T) {
-	t.Parallel()
-	d := New()
-	// Small maxSize forces one step per chunk.
-	chunks, err := d.ChunkTranscript([]byte(sampleTranscript), 900)
-	if err != nil {
-		t.Fatalf("ChunkTranscript: %v", err)
-	}
-	if len(chunks) < 2 {
-		t.Fatalf("chunks = %d, want >= 2", len(chunks))
-	}
-
-	reassembled, err := d.ReassembleTranscript(chunks)
-	if err != nil {
-		t.Fatalf("ReassembleTranscript: %v", err)
-	}
-	rt, err := parseTranscript(reassembled)
-	if err != nil {
-		t.Fatalf("parse reassembled: %v", err)
-	}
-	if len(rt.Steps) != 5 {
-		t.Errorf("reassembled steps = %d, want 5", len(rt.Steps))
-	}
-	if rt.SessionID != "almond-cylinder" || rt.SchemaVersion != "ATIF-v1.7" {
-		t.Errorf("envelope lost: %q %q", rt.SessionID, rt.SchemaVersion)
-	}
-
-	// Reassembled transcript must still yield the same analysis results.
-	files, err := extractModifiedFiles(reassembled)
-	if err != nil {
-		t.Fatalf("ExtractModifiedFiles: %v", err)
-	}
-	if len(files) != 2 {
-		t.Errorf("files after reassembly = %v, want 2 entries", files)
-	}
-}
-
-func TestChunkTranscript_FitsInOneChunk(t *testing.T) {
-	t.Parallel()
-	d := New()
-	chunks, err := d.ChunkTranscript([]byte(sampleTranscript), 1<<20)
-	if err != nil {
-		t.Fatalf("ChunkTranscript: %v", err)
-	}
-	if len(chunks) != 1 {
-		t.Errorf("chunks = %d, want 1", len(chunks))
-	}
-	if string(chunks[0]) != sampleTranscript {
-		t.Error("single chunk should be the original content, unmodified")
-	}
-}
-
-func TestReassembleTranscript_Empty(t *testing.T) {
-	t.Parallel()
-	d := New()
-	if _, err := d.ReassembleTranscript(nil); err == nil {
-		t.Error("expected error for empty chunks")
-	}
-}
-
-func TestPrepareTranscript_FastPaths(t *testing.T) {
-	t.Parallel()
-	d := New()
-	// Fresh file: returns immediately.
-	fresh := writeSampleTranscript(t)
-	start := time.Now()
-	if err := d.PrepareTranscript(fresh); err != nil {
-		t.Fatalf("PrepareTranscript fresh: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Errorf("fresh file took %v, want immediate return", elapsed)
-	}
-
-	// Stale file (old mtime): returns immediately, no flush is coming.
-	stale := writeSampleTranscript(t)
-	old := time.Now().Add(-10 * time.Minute)
-	if err := os.Chtimes(stale, old, old); err != nil {
 		t.Fatal(err)
 	}
-	start = time.Now()
-	if err := d.PrepareTranscript(stale); err != nil {
-		t.Fatalf("PrepareTranscript stale: %v", err)
+	prefix, err := compactRecords(decodeRecords(turn1))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Errorf("stale file took %v, want immediate return", elapsed)
+	if !bytes.HasPrefix(full, prefix) || len(full) == len(prefix) {
+		t.Errorf("compact output of the first turn is not a strict prefix:\n%s\n---\n%s", prefix, full)
 	}
-
-	// Empty ref: no-op.
-	if err := d.PrepareTranscript(""); err != nil {
-		t.Fatalf("PrepareTranscript empty ref: %v", err)
+	if !bytes.Contains(prefix, []byte("PROBE-ONE\\n\\nExit code: 0")) {
+		t.Errorf("tool output missing from compact transcript:\n%s", prefix)
 	}
 }
 
-func TestPrepareTranscript_MaterializesStubWhenMissing(t *testing.T) {
-	t.Parallel()
-	d := New()
-	path := filepath.Join(t.TempDir(), "brisk-otter.json")
-
-	if err := d.PrepareTranscript(path); err != nil {
-		t.Fatalf("PrepareTranscript: %v", err)
-	}
-
-	data, err := os.ReadFile(path)
+// Turns taken while Entire was not watching must be on disk before the next
+// turn starts, or they would count as part of it.
+func TestParseHook_ReadsSessionStore(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
+	s := loadSnapshot(t, "first-turn")
+	putSnapshot(t, db, s)
+	event, err := New().ParseHook(HookNameSessionStart, []byte(`{"source":"resume","session_id":"`+s.ID+`"}`))
 	if err != nil {
-		t.Fatalf("stub transcript was not materialized: %v", err)
+		t.Fatal(err)
 	}
-	stub, err := parseTranscript(data)
-	if err != nil {
-		t.Fatalf("stub is not valid ATIF: %v", err)
+	if n, err := New().GetTranscriptPosition(event.SessionRef); err != nil || n != 6 {
+		t.Errorf("position = %d, %v, want 6", n, err)
 	}
-	if stub.SessionID != "brisk-otter" {
-		t.Errorf("stub session_id = %q, want brisk-otter", stub.SessionID)
-	}
-	if len(stub.Steps) != 0 {
-		t.Errorf("stub steps = %d, want 0", len(stub.Steps))
-	}
-
-	// The stub must satisfy the analyzer surface too.
-	pos, err := d.GetTranscriptPosition(path)
-	if err != nil || pos != 0 {
-		t.Errorf("stub position = %d, %v; want 0, nil", pos, err)
+	event, err = New().ParseHook(HookNameStop, []byte(`{"session_id":"`+s.ID+`"}`))
+	if err != nil || event.Model != "swe-2-flash-medium" {
+		t.Errorf("stop event = %+v, %v, want the session's model", event, err)
 	}
 }
 
-func TestPrepareTranscript_WaitsForFlush(t *testing.T) {
-	t.Parallel()
-	d := New()
-	path := filepath.Join(t.TempDir(), "late.json")
+func TestPrepareTranscript_KeepsMessagesDroppedByCompaction(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	ref := filepath.Join(t.TempDir(), "s1.jsonl")
+	putChain(t, db, "s1",
+		`{"message_id":"u1","role":"user","content":"first","metadata":{"is_user_input":true}}`,
+		`{"message_id":"a1","role":"assistant","content":"reply"}`)
+	before := prepare(t, ref)
+	putChain(t, db, "s1",
+		`{"message_id":"sum","role":"user","content":"summary of earlier work","metadata":{}}`,
+		`{"message_id":"u2","role":"user","content":"second","metadata":{"is_user_input":true}}`)
+	after := prepare(t, ref)
+	if !bytes.HasPrefix(after, before) || len(lines(after)) != 4 {
+		t.Fatalf("transcript after compaction:\n%s", after)
+	}
+	prompts, _ := New().ExtractPrompts(ref, 0)
+	if want := []string{"first", "second"}; !reflect.DeepEqual(prompts, want) {
+		t.Errorf("prompts = %q, want %q", prompts, want)
+	}
+}
 
-	go func() {
-		time.Sleep(150 * time.Millisecond)
-		if err := os.WriteFile(path, []byte(sampleTranscript), 0o600); err != nil {
-			panic(err)
+func TestPrepareTranscript_MessageWithoutIDIsNotDuplicated(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	ref := filepath.Join(t.TempDir(), "s1.jsonl")
+	user := `{"role":"user","content":[{"type":"text","text":"hi "},{"type":"text","text":"there"}],"metadata":{"is_user_input":true}}`
+	putChain(t, db, "s1", user)
+	prepare(t, ref)
+	putChain(t, db, "s1", `{"role":"system","content":"new"}`, user) // new node ID
+	if got := decodeRecords(prepare(t, ref)); len(got) != 1 || got[0].Text != "hi there" {
+		t.Errorf("records = %+v", got)
+	}
+}
+
+func TestPrepareTranscript_Failures(t *testing.T) {
+	restored := []byte(`{"id":"u1","role":"user","text":"restored"}` + "\n")
+
+	t.Run("unknown session keeps restored transcript", func(t *testing.T) {
+		newStore(t, dataDir(t), "cli")
+		ref := filepath.Join(t.TempDir(), "gone.jsonl")
+		if err := os.WriteFile(ref, restored, 0o600); err != nil {
+			t.Fatal(err)
 		}
-	}()
+		if got := prepare(t, ref); !bytes.Equal(got, restored) {
+			t.Errorf("transcript = %s", got)
+		}
+	})
+	t.Run("unknown session without transcript", func(t *testing.T) {
+		newStore(t, dataDir(t), "cli")
+		ref := filepath.Join(t.TempDir(), "sub", "gone.jsonl")
+		if err := New().PrepareTranscript(ref); !errors.Is(err, errSessionNotFound) {
+			t.Errorf("err = %v, want errSessionNotFound", err)
+		}
+		if data, err := os.ReadFile(ref); err != nil || len(data) != 0 {
+			t.Errorf("want empty transcript, got %q, %v", data, err)
+		}
+	})
+	t.Run("corrupt store is an error, transcript untouched", func(t *testing.T) {
+		dir := dataDir(t)
+		db := newStore(t, dir, "cli")
+		_ = db.Close()
+		if err := os.WriteFile(filepath.Join(dir, "devin", "cli", "sessions.db"), []byte("not a database, at all"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ref := filepath.Join(t.TempDir(), "s1.jsonl")
+		if err := os.WriteFile(ref, restored, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := New().PrepareTranscript(ref); err == nil || errors.Is(err, errSessionNotFound) {
+			t.Errorf("err = %v, want a store error", err)
+		}
+		if got, _ := os.ReadFile(ref); !bytes.Equal(got, restored) {
+			t.Errorf("transcript changed to %s", got)
+		}
+	})
+}
 
-	start := time.Now()
-	if err := d.PrepareTranscript(path); err != nil {
-		t.Fatalf("PrepareTranscript: %v", err)
+func TestLoadSessionRecords_Stores(t *testing.T) {
+	msg := func(text string) string {
+		return `{"message_id":"m","role":"user","content":"` + text + `","metadata":{"is_user_input":true}}`
 	}
-	elapsed := time.Since(start)
-	if _, err := os.Stat(path); err != nil {
-		t.Fatal("file was not written by the goroutine")
+	dir := dataDir(t)
+	cli, desktop := newStore(t, dir, "cli"), newStore(t, dir, "cli-next")
+	putChain(t, cli, "cli-only", msg("from cli"))
+	putChain(t, desktop, "desktop-only", msg("from desktop"))
+	putChain(t, cli, "both", msg("from cli"))
+	putChain(t, desktop, "both", msg("from desktop"))
+	for id, want := range map[string]string{"cli-only": "from cli", "desktop-only": "from desktop", "both": "from desktop"} {
+		records, err := loadSessionRecords(id)
+		if err != nil || len(records) != 1 || records[0].Text != want {
+			t.Errorf("%s: records = %+v, err = %v, want %q", id, records, err, want)
+		}
 	}
-	if elapsed >= 2*time.Second {
-		t.Errorf("waited full timeout (%v) despite flush landing at 150ms", elapsed)
+}
+
+func TestLoadSessionRecords_WhileDevinWrites(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	putChain(t, db, "s1", `{"message_id":"m","role":"user","content":"hi"}`)
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE sessions SET main_chain_id = NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if records, err := loadSessionRecords("s1"); err != nil || len(records) != 1 {
+		t.Errorf("records = %v, err = %v", records, err)
+	}
+}
+
+func TestModifiedFiles(t *testing.T) {
+	call := func(id, name string) record {
+		return record{Role: roleAssistant, ToolCalls: []recordToolCall{{ID: id, Name: name, Input: json.RawMessage(`{"file_path":"/repo/` + id + `"}`)}}}
+	}
+	records := []record{
+		call("read", "read"),
+		call("interrupted", "edit"), // no result recorded
+		call("rejected", "write"), {Role: roleTool, ToolCallID: "rejected", Failed: true},
+		{Role: roleTool, ToolCallID: "patch", Files: []string{"/repo/p1", "/repo/p2", "/repo/p1"}},
+	}
+	want := []string{"/repo/interrupted", "/repo/p1", "/repo/p2"}
+	if got := modifiedFiles(records); !reflect.DeepEqual(got, want) {
+		t.Errorf("modifiedFiles = %v, want %v", got, want)
+	}
+}
+
+func TestCompactRecords(t *testing.T) {
+	got, err := compactRecords([]record{
+		{ID: "s", Role: roleUser, Text: "summary", Synthetic: true},
+		{ID: "a", Role: roleAssistant, Thinking: "private", ToolCalls: []recordToolCall{{ID: "c1", Name: "exec", Input: json.RawMessage(`{"command":"false"}`)}}},
+		{ID: "t", Role: roleTool, ToolCallID: "c1", Text: "boom", Failed: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"v":1,"agent":"devin","cli_version":"unknown","type":"assistant","id":"a","content":[{"type":"tool_use","id":"c1","name":"exec","input":{"command":"false"},"result":{"output":"boom","status":"error"}}]}` + "\n"
+	if string(got) != want {
+		t.Errorf("compact =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestChunkTranscript_RoundTrip(t *testing.T) {
+	content := []byte("short\n" + strings.Repeat("x", 25) + "\ntail")
+	chunks, err := New().ChunkTranscript(content, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(chunks[0]) != "short\n" {
+		t.Errorf("first chunk = %q, want a break at the line end", chunks[0])
+	}
+	if slices.ContainsFunc(chunks, func(c []byte) bool { return len(c) > 10 }) {
+		t.Errorf("chunk over limit: %q", chunks)
+	}
+	if got, err := New().ReassembleTranscript(chunks); err != nil || !bytes.Equal(got, content) {
+		t.Errorf("reassembled = %q, %v", got, err)
 	}
 }

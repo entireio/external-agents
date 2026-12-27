@@ -44,124 +44,65 @@ type compactToolResult struct {
 	Status string `json:"status"`
 }
 
-// compactStep is the ATIF step subset the compactor reads: message text,
-// tool calls, and the observation block that carries tool results keyed by
-// source_call_id.
-type compactStep struct {
-	Timestamp   string              `json:"timestamp"`
-	Source      string              `json:"source"`
-	Message     string              `json:"message"`
-	ToolCalls   []compactToolCall   `json:"tool_calls,omitempty"`
-	Observation *compactObservation `json:"observation,omitempty"`
-}
-
-type compactToolCall struct {
-	ToolCallID   string          `json:"tool_call_id"`
-	FunctionName string          `json:"function_name"`
-	Arguments    json.RawMessage `json:"arguments"`
-}
-
-type compactObservation struct {
-	Results []compactObservationResult `json:"results"`
-}
-
-type compactObservationResult struct {
-	SourceCallID string `json:"source_call_id"`
-	Content      string `json:"content"`
-}
-
-// CompactTranscript converts Devin's ATIF transcript into Entire Transcript
-// Format (JSONL of user/assistant lines with text and tool_use blocks).
+// CompactTranscript converts the Devin transcript into Entire Transcript
+// Format: user and assistant lines, with each tool result nested in the
+// tool_use block that produced it.
 func (a *Agent) CompactTranscript(sessionRef string) (protocol.CompactTranscriptResponse, error) {
 	data, err := os.ReadFile(sessionRef)
 	if err != nil {
 		return protocol.CompactTranscriptResponse{}, err
 	}
-	compacted, err := compactTranscriptBytes(data)
+	compacted, err := compactRecords(decodeRecords(data))
 	if err != nil {
 		return protocol.CompactTranscriptResponse{}, err
 	}
 	return protocol.CompactTranscriptResponse{Transcript: base64.StdEncoding.EncodeToString(compacted)}, nil
 }
 
-func compactTranscriptBytes(data []byte) ([]byte, error) {
-	t, err := parseTranscript(data)
-	if err != nil {
-		return nil, fmt.Errorf("parse ATIF transcript: %w", err)
+func compactRecords(records []record) ([]byte, error) {
+	results := map[string]*compactToolResult{}
+	for _, r := range records {
+		if r.Role == roleTool {
+			status := "success"
+			if r.Failed {
+				status = "error"
+			}
+			results[r.ToolCallID] = &compactToolResult{Output: r.Text, Status: status}
+		}
 	}
 
 	var buf bytes.Buffer
-	for _, raw := range t.Steps {
-		var step compactStep
-		if err := json.Unmarshal(raw, &step); err != nil {
-			continue // Skip malformed steps
-		}
-		switch step.Source {
-		case "user":
-			if step.Message == "" {
+	for _, r := range records {
+		line := compactLine{V: 1, Agent: AgentName, CLIVersion: compactCLIVersion, Type: r.Role, TS: r.Timestamp, ID: r.ID}
+		switch r.Role {
+		case roleUser:
+			if r.Synthetic || r.Text == "" {
 				continue
 			}
-			if err := writeCompactLine(&buf, compactLine{
-				V:          1,
-				Agent:      AgentName,
-				CLIVersion: compactCLIVersion,
-				Type:       "user",
-				TS:         step.Timestamp,
-				Content:    []compactUserTextBlock{{Text: step.Message}},
-			}); err != nil {
-				return nil, err
+			line.Content = []compactUserTextBlock{{Text: r.Text}}
+		case roleAssistant:
+			var content []any
+			if r.Text != "" {
+				content = append(content, compactAssistantTextBlock{Type: "text", Text: r.Text})
 			}
-		case "agent":
-			content := assistantBlocks(step)
+			for _, call := range r.ToolCalls {
+				content = append(content, compactToolUseBlock{
+					Type: "tool_use", ID: call.ID, Name: call.Name,
+					Input: decodeRawObject(call.Input), Result: results[call.ID],
+				})
+			}
 			if len(content) == 0 {
 				continue
 			}
-			if err := writeCompactLine(&buf, compactLine{
-				V:          1,
-				Agent:      AgentName,
-				CLIVersion: compactCLIVersion,
-				Type:       "assistant",
-				TS:         step.Timestamp,
-				Content:    content,
-			}); err != nil {
-				return nil, err
-			}
+			line.Content = content
 		default:
-			// system and other sources carry no conversation content
+			continue
+		}
+		if err := writeCompactLine(&buf, line); err != nil {
+			return nil, err
 		}
 	}
 	return buf.Bytes(), nil
-}
-
-// assistantBlocks converts an agent step into compact content blocks: the
-// response text (if any) followed by one tool_use block per tool call, with
-// results joined from the step's observation by source_call_id.
-func assistantBlocks(step compactStep) []any {
-	var content []any
-	if step.Message != "" {
-		content = append(content, compactAssistantTextBlock{Type: "text", Text: step.Message})
-	}
-
-	resultsByCall := make(map[string]string)
-	if step.Observation != nil {
-		for _, result := range step.Observation.Results {
-			resultsByCall[result.SourceCallID] = result.Content
-		}
-	}
-
-	for _, call := range step.ToolCalls {
-		block := compactToolUseBlock{
-			Type:  "tool_use",
-			ID:    call.ToolCallID,
-			Name:  call.FunctionName,
-			Input: decodeRawObject(call.Arguments),
-		}
-		if output, ok := resultsByCall[call.ToolCallID]; ok {
-			block.Result = &compactToolResult{Output: output, Status: "success"}
-		}
-		content = append(content, block)
-	}
-	return content
 }
 
 // decodeRawObject decodes raw JSON into a generic value for re-marshaling,

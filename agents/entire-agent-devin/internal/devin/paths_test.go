@@ -11,7 +11,7 @@ func TestResolveSessionFile_SanitizesSessionID(t *testing.T) {
 	sessionDir := t.TempDir()
 
 	got := d.ResolveSessionFile(sessionDir, "../../etc/passwd")
-	want := filepath.Join(sessionDir, ".._.._etc_passwd.json")
+	want := filepath.Join(sessionDir, ".._.._etc_passwd.jsonl")
 	if got != want {
 		t.Errorf("ResolveSessionFile = %q, want %q", got, want)
 	}
@@ -20,7 +20,7 @@ func TestResolveSessionFile_SanitizesSessionID(t *testing.T) {
 	}
 
 	got = d.ResolveSessionFile(sessionDir, "")
-	want = filepath.Join(sessionDir, "unknown.json")
+	want = filepath.Join(sessionDir, "unknown.jsonl")
 	if got != want {
 		t.Errorf("ResolveSessionFile empty = %q, want %q", got, want)
 	}

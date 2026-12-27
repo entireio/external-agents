@@ -1,8 +1,8 @@
 // Package devin implements the Entire external agent protocol for Devin CLI
 // ("Devin for Terminal", Cognition). Devin uses Claude Code-format lifecycle
-// hooks installed in .devin/hooks.v1.json and stores its canonical transcript
-// as an ATIF JSON document keyed by session ID. See AGENT.md for the verified
-// behavior this integration is built on.
+// hooks installed in .devin/hooks.v1.json and keeps live sessions in SQLite,
+// from which this agent builds its own JSONL transcript. See AGENT.md for the
+// verified behavior this integration is built on.
 package devin
 
 import (
@@ -83,7 +83,7 @@ func (a *Agent) FormatResumeCommand(sessionID string) string {
 	return "devin -r " + shellQuote(sessionID)
 }
 
-// ReadSession reads a session from Devin's storage (ATIF transcript file).
+// ReadSession reads a session from its Entire-owned transcript.
 func (a *Agent) ReadSession(input *protocol.HookInputJSON) (protocol.AgentSessionJSON, error) {
 	if input == nil || input.SessionRef == "" {
 		return protocol.AgentSessionJSON{}, errors.New("session reference (transcript path) is required")
@@ -94,26 +94,19 @@ func (a *Agent) ReadSession(input *protocol.HookInputJSON) (protocol.AgentSessio
 		return protocol.AgentSessionJSON{}, fmt.Errorf("failed to read transcript: %w", err)
 	}
 
-	// Non-fatal when the file isn't ATIF (e.g. protocol round-trip data):
-	// the session is still usable without the file list.
-	modifiedFiles, _ := extractModifiedFiles(data)
-	if modifiedFiles == nil {
-		modifiedFiles = []string{}
-	}
-
 	return protocol.AgentSessionJSON{
 		SessionID:     input.SessionID,
 		AgentName:     AgentName,
 		RepoPath:      protocol.RepoRoot(),
 		SessionRef:    input.SessionRef,
 		NativeData:    data,
-		ModifiedFiles: modifiedFiles,
+		ModifiedFiles: modifiedFiles(decodeRecords(data)),
 		NewFiles:      []string{},
 		DeletedFiles:  []string{},
 	}, nil
 }
 
-// WriteSession writes a session back to Devin's transcript location.
+// WriteSession restores a session's transcript.
 //
 // Limitation (see AGENT.md): Devin resumes conversations from its SQLite
 // store, not this file, so restoring the transcript preserves it for
@@ -138,7 +131,7 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 	return nil
 }
 
-// ReadTranscript reads the raw ATIF transcript bytes for a session.
+// ReadTranscript reads the raw transcript bytes for a session.
 func (a *Agent) ReadTranscript(sessionRef string) ([]byte, error) {
 	data, err := os.ReadFile(sessionRef)
 	if err != nil {
