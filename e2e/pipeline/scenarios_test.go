@@ -462,3 +462,31 @@ func TestPipeline_CloudCommitMidTurn(t *testing.T) {
 		s.Exec("git add -A && git commit -qm mid"), s.Reply("CLOUD-AFTER"), s.Stop())
 	wantIn(t, "checkpoint", w.checkpointOf("HEAD").session(t, id).Compact, "CLOUD-MID", "a.txt", "CLOUD-AFTER")
 }
+
+// The session-handoff skill in entireio/skills reads the live transcript with
+// `session info --transcript` and falls back to the checkpoint. Removing the
+// agent's working copy after a commit must not leave it with neither.
+func TestPipeline_AnotherAgentCanReadTheSession(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "HANDOFF-PROMPT", "a.txt", "HANDOFF-REPLY")
+	wantIn(t, "session list", w.entire("session", "list", "--json"), id, "Devin")
+	wantIn(t, "live transcript", w.entire("session", "info", id, "--transcript"), "HANDOFF-PROMPT", "HANDOFF-REPLY")
+	cp := w.commit("done")
+	wantIn(t, "stored transcript", w.entire("checkpoint", "explain", cp.ID, "--transcript"), "HANDOFF-PROMPT", "HANDOFF-REPLY")
+	// The skill keeps only lines of these types.
+	var kept strings.Builder
+	for _, line := range strings.Split(cp.session(t, id).Full, "\n") {
+		if strings.Contains(line, `"type":"user"`) || strings.Contains(line, `"type":"assistant"`) {
+			kept.WriteString(line)
+		}
+	}
+	wantIn(t, "what the skill keeps", kept.String(), "HANDOFF-PROMPT", "HANDOFF-REPLY")
+	if out, err := w.try(w.repo, filepath.Join(binDir, "entire"), "session", "info", id, "--transcript"); err != nil {
+		wantIn(t, "the error the skill falls back on", out, "has no transcript path recorded")
+	} else {
+		wantIn(t, "live transcript after the commit", out, "HANDOFF-PROMPT", "HANDOFF-REPLY")
+	}
+}
