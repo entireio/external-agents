@@ -63,10 +63,11 @@ func run(m *testing.M) int {
 }
 
 type world struct {
-	t    *testing.T
-	root string
-	repo string
-	env  []string
+	t       *testing.T
+	root    string
+	repo    string
+	env     []string
+	noStore bool // its sessions have no local store, as in the cloud
 }
 
 // newWorld makes a repository with Entire enabled for Devin. Nothing is taken
@@ -202,6 +203,7 @@ type captured struct {
 }
 
 type checkpoint struct {
+	noStore  bool
 	ID       string
 	Ref      string
 	Sessions map[string]captured
@@ -215,7 +217,7 @@ func (w *world) checkpointOf(rev string) checkpoint {
 	if id == "" {
 		w.t.Fatalf("%s has no Entire-Checkpoint trailer:\n%s\n%s", rev, w.git("log", "-1", rev), w.logs())
 	}
-	cp := checkpoint{ID: id, Ref: "refs/entire/checkpoints/" + id[len(id)-2:] + "/" + id, Sessions: map[string]captured{}}
+	cp := checkpoint{noStore: w.noStore, ID: id, Ref: "refs/entire/checkpoints/" + id[len(id)-2:] + "/" + id, Sessions: map[string]captured{}}
 	for _, line := range strings.Split(w.git("ls-tree", "-r", "--name-only", cp.Ref), "\n") {
 		dir, name := filepath.Split(line)
 		if dir == "" || name != "metadata.json" {
@@ -250,6 +252,11 @@ func (cp checkpoint) session(t *testing.T, id string) captured {
 	c, ok := cp.Sessions[id]
 	if !ok {
 		t.Fatalf("checkpoint %s has no session %q, only %v", cp.ID, id, cp.Sessions)
+	}
+	// The agent falls back to what hooks report, which holds prompts and replies
+	// too. A test with a store must not pass that way.
+	if !cp.noStore && strings.Contains(c.Full, "recorded from Devin's hooks") {
+		t.Errorf("Devin's store has session %q, but it was not read:\n%s", id, clip(c.Compact))
 	}
 	return c
 }

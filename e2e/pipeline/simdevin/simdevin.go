@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -42,6 +43,9 @@ type Session struct {
 	// Stored turns a prompt as typed, which hooks receive, into the text kept in
 	// the store. Nil means they are the same.
 	Stored func(prompt string) string
+	// AtOnce runs the copies that Deliver asks for at the same moment.
+	AtOnce bool
+	mu     sync.Mutex
 	// Unlinked leaves out the link from a compaction summary to the messages it
 	// was made from.
 	Unlinked bool
@@ -312,6 +316,15 @@ func (s *Session) fire(event string, fields map[string]any) error {
 	if s.Deliver != nil {
 		times = s.Deliver(event)
 	}
+	if s.AtOnce {
+		errs := make([]error, times)
+		var wg sync.WaitGroup
+		for i := range times {
+			wg.Go(func() { errs[i] = s.runHooks(event, stdin) })
+		}
+		wg.Wait()
+		return errors.Join(errs...)
+	}
 	for range times {
 		if err := s.runHooks(event, stdin); err != nil {
 			return err
@@ -355,7 +368,9 @@ func (s *Session) runHooks(event string, stdin []byte) error {
 				cmd.Env = append(append([]string{}, s.Env...), "DEVIN_PROJECT_DIR="+s.Repo, "CLAUDE_PROJECT_DIR="+s.Repo)
 				cmd.Stdin = bytes.NewReader(stdin)
 				out, err := cmd.CombinedOutput()
+				s.mu.Lock()
 				s.HookLog = append(s.HookLog, HookRun{Event: event, Source: src.name, Output: string(out), Err: err})
+				s.mu.Unlock()
 			}
 		}
 	}

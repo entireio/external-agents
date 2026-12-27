@@ -13,9 +13,10 @@ mise run test:e2e:pipeline                                  # entire from PATH
 E2E_ENTIRE_BIN=/path/to/entire mise run test:e2e:pipeline   # a given build
 ```
 
-`E2E_DEVIN_PLUGIN_HOOKS` names the Devin plugin's `hooks.json`, from
-`devin/hooks/` in entireio/skills. Without it, the test of the plugin's hooks is
-skipped.
+The plugin's hooks come from `testdata/plugin-hooks.json`, a copy of
+`devin/hooks/hooks.json` in entireio/skills (4977a63). Set
+`E2E_DEVIN_PLUGIN_HOOKS` to test another version, and update the copy when that
+file changes. No test here is skipped: a missing CLI or hooks file is a failure.
 
 ## What a pass does not prove
 

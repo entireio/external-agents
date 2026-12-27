@@ -35,6 +35,7 @@ const (
 	pathsGo      = "internal/devin/paths.go"
 	syncGo       = "internal/devin/sync.go"
 	cleanupGo    = "internal/devin/cleanup.go"
+	eventsGo     = "internal/devin/hook_capture.go"
 )
 
 var breakages = []breakage{
@@ -123,6 +124,21 @@ var breakages = []breakage{
 	{name: "the raw transcript goes before Entire has it", file: cleanupGo,
 		old: "; err == nil && info.Mode().IsRegular() && savedByEntire(sessionRef, info) {", new: "; err == nil && info.Mode().IsRegular() {",
 		test: "CommitAfterAnInterruptedSession"},
+	{name: "a turn reported twice counts twice", file: hooksGo,
+		old: "return !endedBefore || !unchanged", new: "return !endedBefore || !unchanged || true",
+		test: "PluginHooks"},
+	{name: "without a store nothing says what is missing", file: eventsGo,
+		old: "marked[e.PromptID] = true", new: "marked[e.PromptID] = true\n\t\t\t\tif true {\n\t\t\t\t\treturn\n\t\t\t\t}",
+		test: "WithoutALocalStore"},
+	{name: "tool calls are not noted", file: hooksGo,
+		old: "return nil, noteEvent(ref, eventTool, raw, input)", new: "return nil, nil",
+		test: "CloudCommitMidTurn"},
+	{name: "repeated tool calls are all kept", file: eventsGo,
+		old: "|| e.Time.Sub(seen).Abs() < repeatWindow)", new: "|| e.Time.Sub(seen).Abs() < 0*repeatWindow)",
+		test: "TwoCopiesOfEveryHook"},
+	{name: "hook events stay after the turn", file: hooksGo,
+		old: "_ = removeIfPresent(sibling(sessionRef, eventsExt))", new: "",
+		test: "WithoutALocalStore"},
 	{name: "redaction is off", inCLI: true, file: "redact/redact.go",
 		old: "func JSONLBytes(b []byte) (RedactedBytes, error) {", new: "func JSONLBytes(b []byte) (RedactedBytes, error) {\n\tif true {\n\t\treturn AlreadyRedacted(b), nil\n\t}",
 		test: "SecretsAreRedacted"},

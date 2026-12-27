@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/entireio/external-agents/e2e/pipeline/simdevin"
 )
@@ -240,21 +241,29 @@ func TestPipeline_LargeAndBinaryOutput(t *testing.T) {
 
 func TestPipeline_SecretsAreRedacted(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
-	s := w.session(id)
-	// Made-up values in real formats, split so that secret scanners skip this file.
-	token := "ghp_" + "x7Kq2LmN9pRsT4vWyZ1aB3cD5eF6gH8jK0Lm"
-	awsKey := "AKIA" + "Q3EGR7TVN5WXKM2J"
-	must(t, s.Start("startup"), s.Prompt("SECRET-PROMPT use "+token), s.Write("a.txt", "a\n"),
-		s.ToolOutput("exec", "AWS_ACCESS_KEY_ID="+awsKey+"\nGITHUB_TOKEN="+token), s.Reply("KEPT-REPLY "+token), s.Stop())
-	cp := w.commit("secret")
-	c := cp.session(t, id)
-	wantIn(t, "compact", c.Compact, "SECRET-PROMPT", "KEPT-REPLY")
-	for name, got := range map[string]string{"full": c.Full, "compact": c.Compact, "prompt.txt": c.Prompts, "metadata": c.RawMeta} {
-		wantNotIn(t, name, got, token, awsKey)
-	}
-	if objects, err := w.try(w.repo, "sh", "-c", "git cat-file --batch-all-objects --batch | grep -acF '"+token+"'"); err == nil {
-		t.Errorf("the token is in %s git objects", strings.TrimSpace(objects))
+	for _, cloud := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cloud=%t", cloud), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			s := w.session(id)
+			if cloud {
+				s = w.cloud()
+			}
+			// Made-up values in real formats, split so that secret scanners skip this file.
+			token := "ghp_" + "x7Kq2LmN9pRsT4vWyZ1aB3cD5eF6gH8jK0Lm"
+			awsKey := "AKIA" + "Q3EGR7TVN5WXKM2J"
+			must(t, s.Start("startup"), s.Prompt("SECRET-PROMPT use "+token), s.Write("a.txt", "a\n"),
+				s.ToolOutput("exec", "AWS_ACCESS_KEY_ID="+awsKey+"\nGITHUB_TOKEN="+token), s.Reply("KEPT-REPLY "+token), s.Stop())
+			cp := w.commit("secret")
+			c := cp.session(t, id)
+			wantIn(t, "compact", c.Compact, "SECRET-PROMPT", "KEPT-REPLY")
+			for name, got := range map[string]string{"full": c.Full, "compact": c.Compact, "prompt.txt": c.Prompts, "metadata": c.RawMeta} {
+				wantNotIn(t, name, got, token, awsKey)
+			}
+			if objects, err := w.try(w.repo, "sh", "-c", "git cat-file --batch-all-objects --batch | grep -acF '"+token+"'"); err == nil {
+				t.Errorf("the token is in %s git objects", strings.TrimSpace(objects))
+			}
+		})
 	}
 }
 
@@ -378,11 +387,16 @@ func TestPipeline_UnreadableStoreIsNotShownAsCaptured(t *testing.T) {
 func TestPipeline_WithoutALocalStore(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	s := w.session(id)
-	s.DataHome = "" // cloud, as the plan expects it
+	s := w.cloud()
 	must(t, s.Start("startup"), s.Prompt("CLOUD-PROMPT"), s.Write("a.txt", "a\n"), s.Exec("echo CLOUD-OUTPUT"), s.Reply("CLOUD-REPLY"), s.Stop())
 	c := w.commit("cloud").session(t, id)
-	wantIn(t, "compact", c.Compact, "CLOUD-PROMPT", "CLOUD-OUTPUT", "CLOUD-REPLY")
+	wantIn(t, "compact", c.Compact, "CLOUD-PROMPT", "CLOUD-OUTPUT", "CLOUD-REPLY", "[Entire] This turn is incomplete")
+	// The hook events hold everything unredacted, and a cloud machine may never
+	// start another session that would clean up.
+	left, err := filepath.Glob(filepath.Join(w.repo, ".git", "entire-devin", "*.events"))
+	if err != nil || len(left) > 0 {
+		t.Errorf("left after the turn: %v, %v", left, err)
+	}
 }
 
 func TestPipeline_GitHistoryEdits(t *testing.T) {
@@ -566,8 +580,9 @@ func TestPipeline_ForgedSessionIDStaysInside(t *testing.T) {
 // Devin's docs do say that cloud never fires SessionEnd and that every wake is a
 // resume.
 func (w *world) cloud() *simdevin.Session {
+	w.noStore = true
 	s := w.session(id)
-	s.DataHome = ""
+	s.DataHome = "" // cloud, as the plan expects it
 	return s
 }
 
@@ -641,13 +656,17 @@ func TestPipeline_AnotherAgentCanReadTheSession(t *testing.T) {
 }
 
 // The Devin plugin declares the same hooks that "entire enable" installs, so a
-// repository can have either or both. E2E_DEVIN_PLUGIN_HOOKS is the plugin's
-// hooks.json, from entireio/skills.
+// repository can have either or both. testdata/plugin-hooks.json is a copy of
+// devin/hooks/hooks.json in entireio/skills. E2E_DEVIN_PLUGIN_HOOKS names
+// another one to test.
 func TestPipeline_PluginHooks(t *testing.T) {
 	t.Parallel()
 	hooks := os.Getenv("E2E_DEVIN_PLUGIN_HOOKS")
 	if hooks == "" {
-		t.Skip("E2E_DEVIN_PLUGIN_HOOKS is not set")
+		hooks = filepath.Join("testdata", "plugin-hooks.json")
+	}
+	if _, err := os.Stat(hooks); err != nil {
+		t.Fatal(err)
 	}
 	for _, repoHooks := range []bool{false, true} {
 		t.Run(fmt.Sprintf("repoHooks=%t", repoHooks), func(t *testing.T) {
@@ -689,5 +708,27 @@ func TestPipeline_PluginHooks(t *testing.T) {
 				t.Errorf("session list says %+v, want one session with 2 turns and 40 output tokens", sessions)
 			}
 		})
+	}
+}
+
+func TestPipeline_CloudInterruptedTurn(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.cloud()
+	must(t, s.Start("startup"), s.Prompt("CUT-PROMPT"), s.Write("a.txt", "a\n"), s.Exec("echo CUT-$((40+2))"))
+	turn(t, s, "NEXT-PROMPT", "b.txt", "NEXT-REPLY")
+	wantIn(t, "compact", w.commit("both").session(t, id).Compact, "CUT-PROMPT", "CUT-42", "NEXT-PROMPT", "NEXT-REPLY")
+}
+
+// Devin may run the same command again, a while later, with the same output.
+func TestPipeline_CloudSameCommandAgain(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.cloud()
+	must(t, s.Start("startup"), s.Prompt("RUN-IT-TWICE"), s.Write("a.txt", "a\n"), s.Exec("echo AGAIN-$((40+2))"))
+	time.Sleep(2500 * time.Millisecond)
+	must(t, s.Exec("echo AGAIN-$((40+2))"), s.Reply("DONE"), s.Stop())
+	if n := strings.Count(w.commit("twice").session(t, id).Compact, "AGAIN-42"); n != 2 {
+		t.Errorf("the checkpoint holds the output %d times, want 2", n)
 	}
 }
