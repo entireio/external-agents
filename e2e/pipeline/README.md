@@ -47,7 +47,8 @@ tests gave the same results on 0.11.6, 0.12.0, 0.12.2, 0.13.1, 0.13.4, 0.13.7,
 The `Attach` and `Import` tests need a CLI that calls `fetch-transcript` and
 `import-sessions`, which 0.14.1 does not. `ImportFromTheCloud` uses a stand-in for
 Devin's API, written from its documentation. It never reaches the real one.
-`ClaudeHooksAlsoInstalled` needs a fix that is not in 0.14.1 either.
+`ClaudeHooksAlsoInstalled` and `AdoptedSessionIsInTheNextCommit` need fixes that are
+not in 0.14.1 either.
 
 ## Proving that the tests can fail
 

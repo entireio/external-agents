@@ -38,6 +38,7 @@ const (
 	eventsGo     = "internal/devin/hook_capture.go"
 	fetchGo      = "internal/devin/fetch.go"
 	importGo     = "internal/devin/import.go"
+	agentGo      = "internal/devin/agent.go"
 	cloudGo      = "internal/devin/cloud.go"
 )
 
@@ -187,6 +188,18 @@ var breakages = []breakage{
 	{name: "a cloud import does not say that it is incomplete", file: cloudGo,
 		old: `notice("imported-cloud", cloudNotice)`, new: `notice("imported-cloud", "")`,
 		test: "ImportFromTheCloud"},
+	{name: "a cloud import does not say which repository it asked for", file: cloudGo,
+		old: "resp.Repository = repo.name", new: "_ = repo.name",
+		test: "ImportFromTheCloud"},
+	{name: "a reply that came after a cloud import is never saved", file: cloudGo,
+		old: `turns[i].ID += "/" + records[end-1].ID`, new: "_ = records[end-1].ID",
+		test: "ImportFromTheCloud"},
+	{name: "the command that continues a session is another one", file: agentGo,
+		old: `"devin -r "`, new: `"devin -c "`,
+		test: "CommandsOnASession"},
+	{name: "a session moves to another repository without asking", inCLI: true, file: "cmd/entire/cli/session_adopt.go",
+		old: "external.IsExternal(ag) && !sameSessionStore", new: "external.IsExternal(ag) && false",
+		test: "AdoptedSessionIsInTheNextCommit"},
 	{name: "redaction is off", inCLI: true, file: "redact/redact.go",
 		old: "func JSONLBytes(b []byte) (RedactedBytes, error) {", new: "func JSONLBytes(b []byte) (RedactedBytes, error) {\n\tif true {\n\t\treturn AlreadyRedacted(b), nil\n\t}",
 		test: "SecretsAreRedacted"},

@@ -107,7 +107,7 @@ func TestPipeline_ImportFromTheCloud(t *testing.T) {
 	before := w.saved()
 
 	list := w.entire("import", "devin", "--cloud")
-	wantIn(t, "list", list, "devin-done", "Title of devin-done", "Nothing was imported")
+	wantIn(t, "list", list, "sessions of acme/app", "devin-done", "Title of devin-done", "Nothing was imported")
 	wantNotIn(t, "list", list, "devin-elsewhere", "devin-running")
 	if slices.ContainsFunc(api.asked, func(s string) bool { return strings.HasSuffix(s, "/messages") }) {
 		t.Errorf("listing read conversations: %v", api.asked)
@@ -132,6 +132,9 @@ func TestPipeline_ImportFromTheCloud(t *testing.T) {
 	wantIn(t, "saved", after, "FIRST-PROMPT", "FIRST-REPLY", "SECOND-PROMPT", "SECOND-REPLY", "It is incomplete")
 	wantNotIn(t, "saved", after, "ELSEWHERE-", "RUNNING-", "AGAIN-", secret, api.key)
 	wantIn(t, "second import", w.entire(append(command, "devin-done", "--force")...), "Imported 0 turn(s)")
+	api.messages["devin-done"] = append(api.messages["devin-done"], said("e5", "devin", "", "LATER-REPLY"))
+	wantIn(t, "import after another reply", w.entire(append(command, "devin-done", "--force")...), "Imported 1 turn(s)")
+	wantIn(t, "saved", w.saved(), "LATER-REPLY")
 
 	for _, asked := range api.asked {
 		if !strings.HasPrefix(asked, "GET ") {
