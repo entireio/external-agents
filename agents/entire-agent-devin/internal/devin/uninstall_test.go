@@ -3,6 +3,7 @@ package devin
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -147,15 +148,14 @@ func TestUninstallHooks_ClearedTurnThatNeverStopped(t *testing.T) {
 	}
 }
 
-// Entire saves a review in one checkpoint and leaves its line count at 0 when
-// files stay uncommitted. Only that makes a finished session count as saved.
-func TestUninstallHooks_ReviewSession(t *testing.T) {
+// Only the line count shows what is saved. Entire also sets fully_condensed on a
+// review session whose last turn, which changed no file, is in no checkpoint.
+func TestUninstallHooks_OnlyTheLineCountShowsWhatIsSaved(t *testing.T) {
 	for state, saved := range map[string]bool{
-		`{"kind":"agent_review","fully_condensed":true,"checkpoint_ids":["a1"]}`:                              true,
-		`{"kind":"agent_review","fully_condensed":true}`:                                                      false,
-		`{"kind":"agent_review","checkpoint_ids":["a1"]}`:                                                     false,
-		`{"fully_condensed":true,"checkpoint_ids":["a1"],"checkpoint_transcript_start":1}`:                    false,
-		`{"kind":"agent_review","fully_condensed":true,"checkpoint_ids":["a1"],"turn_checkpoint_ids":["a1"]}`: false,
+		`{"kind":"agent_review","fully_condensed":true,"checkpoint_ids":["a1"],"checkpoint_transcript_start":1}`: false,
+		`{"kind":"agent_review","fully_condensed":true,"checkpoint_ids":["a1"]}`:                                 false,
+		`{"checkpoint_transcript_start":LINES}`:                                                                  true,
+		`{"checkpoint_transcript_start":LINES,"turn_checkpoint_ids":["a1"]}`:                                     false,
 	} {
 		t.Run(state, func(t *testing.T) {
 			dataDir(t)
@@ -163,6 +163,11 @@ func TestUninstallHooks_ReviewSession(t *testing.T) {
 			ref := c.prompt("s1", "p1", "SECRET")
 			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
 			c.checkpoint(ref)
+			records, err := readRecords(ref)
+			if err != nil || len(records) < 2 {
+				t.Fatal(len(records), err)
+			}
+			state := strings.Replace(state, "LINES", strconv.Itoa(len(records)), 1)
 			if err := os.WriteFile(filepath.Join(c.repo, ".git", "entire-sessions", "s1.json"), []byte(state), 0o600); err != nil {
 				t.Fatal(err)
 			}
