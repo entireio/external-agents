@@ -53,6 +53,7 @@ func (a *Agent) Info() protocol.InfoResponse {
 			Hooks:              true,
 			TranscriptAnalyzer: true,
 			TranscriptPreparer: true,
+			TranscriptFetcher:  true,
 			TokenCalculator:    true,
 			CompactTranscript:  true,
 			UsesTerminal:       true,

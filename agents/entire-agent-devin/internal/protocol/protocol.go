@@ -46,6 +46,10 @@ type transcriptPreparer interface {
 	PrepareTranscript(sessionRef string) error
 }
 
+type transcriptFetcher interface {
+	FetchTranscript(sessionID string) (string, error)
+}
+
 type resumeFormatter interface {
 	FormatResumeCommand(sessionID string) string
 }
@@ -201,6 +205,20 @@ func HandleCompactTranscript(args []string, stdout io.Writer, compactor transcri
 		return err
 	}
 	return WriteJSON(stdout, compacted)
+}
+
+func HandleFetchTranscript(args []string, stdout io.Writer, fetcher transcriptFetcher) error {
+	fs := flag.NewFlagSet("fetch-transcript", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	sessionID := fs.String("session-id", "", "session id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	path, err := fetcher.FetchTranscript(*sessionID)
+	if err != nil {
+		return err
+	}
+	return WriteJSON(stdout, SessionFileResponse{SessionFile: path})
 }
 
 func HandlePrepareTranscript(args []string, preparer transcriptPreparer) error {

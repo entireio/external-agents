@@ -90,15 +90,18 @@ until that session is captured again.
   more than two seconds late, the call is saved twice.
 - From hooks, images and other long base64 data are left out, sometimes with a word
   directly next to them.
-- In a session over about 9 MB, long tool output loses its middle, and if that is
-  not enough the oldest messages lose their text. Each cut is marked. Entire
-  accepts at most 10 MB from an agent.
+- In a session over about 9 MB, long tool output loses its middle, and if that is not
+  enough the oldest messages lose their text. Each cut is marked. Entire 0.14.1 accepts
+  at most 10 MB from an agent. With a version that states a higher limit, more is kept.
 - One session working in two repositories at the same moment could save the other
   repository's messages in this one. Devin's changelog says that a session runs in one
   place at a time, so this should not happen. It has not been tried.
 - A session that has several repositories open at once is saved in each of them that
   has Entire's hooks.
-- `entire session attach` does not find Devin sessions that no hook recorded.
+- `entire session attach <session-id> -a devin` adds a session that no hook recorded.
+  This needs an Entire newer than 0.14.1. Devin says only which folder a session was in
+  last, so the whole session is saved, and Entire asks first. It is refused if Devin
+  has it in another repository, or if it edited files outside this one.
 - Devin's experimental `DEVIN_SESSION_STORE=files` mode is not supported.
 - Devin also runs Claude Code hooks from `.claude/` and `~/.claude/`. Sessions
   are still credited to Devin when this agent is enabled, but if Entire's Claude

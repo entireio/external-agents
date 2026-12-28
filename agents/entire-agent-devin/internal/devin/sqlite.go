@@ -37,6 +37,8 @@ type storedSession struct {
 	// cutAt is the ID of the summary the conversation starts with when Devin
 	// compacted it and nothing leads to what came before, or "".
 	cutAt string
+	// directory is the one Devin says the session belongs to, or "".
+	directory string
 	// updated is when the newest message was stored, in Unix seconds.
 	updated int64
 }
@@ -180,6 +182,8 @@ func loadFromStore(path, sessionID string) (*storedSession, error) {
 	}
 
 	s := &storedSession{}
+	// Best-effort, since only attaching a session needs it.
+	_ = tx.QueryRow(`SELECT COALESCE(working_directory, '') FROM sessions WHERE id = ?`, sessionID).Scan(&s.directory)
 	summaries := summarySources(nodes)
 	chain, complete := conversation(nodes, head, summaries)
 	if !complete {
