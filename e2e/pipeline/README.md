@@ -44,7 +44,7 @@ below reaches the checkpoint intact. Where the simulated data comes from:
 tests gave the same results on 0.11.6, 0.12.0, 0.12.2, 0.13.1, 0.13.4, 0.13.7,
 0.14.0 and 0.14.1.
 
-The two `Attach` tests need a CLI that calls `fetch-transcript`, which 0.14.1 does not.
+The `Attach` tests need a CLI that calls `fetch-transcript`, which 0.14.1 does not.
 `ClaudeHooksAlsoInstalled` needs a fix that is not in 0.14.1 either.
 
 ## Proving that the tests can fail

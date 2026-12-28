@@ -558,6 +558,50 @@ func TestPipeline_AttachAfterwards(t *testing.T) {
 	w.entire("agent", "remove", "devin") // the work is saved, so nothing holds this up
 }
 
+func TestPipeline_AttachDeclinedLeavesNoContent(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	s.Deliver = func(string) int { return 0 }
+	must(t, s.Start("startup"))
+	turn(t, s, "DECLINED-PROMPT", "a.txt", "DECLINED-REPLY")
+	w.git("add", "-A")
+	w.git("commit", "-q", "-m", "not captured")
+	if out, err := w.try(w.repo, filepath.Join(binDir, "entire"), "session", "attach", id, "--agent", "devin"); err == nil {
+		t.Fatalf("attached without a yes:\n%s", out)
+	}
+	// The session goes on, now with hooks. Only what is new may be saved.
+	s.Deliver = nil
+	must(t, s.Start("resume"))
+	turn(t, s, "AGREED-PROMPT", "b.txt", "AGREED-REPLY")
+	c := w.commit("captured").session(t, id)
+	wantIn(t, "checkpoint", c.Compact, "AGREED-PROMPT", "AGREED-REPLY")
+	wantNotIn(t, "checkpoint", c.Compact+c.Full+c.Prompts, "DECLINED-PROMPT", "DECLINED-REPLY")
+	if left, err := w.try(w.repo, "grep", "-rlE", "DECLINED-(PROMPT|REPLY)", ".git", ".entire"); err == nil {
+		t.Errorf("the declined content is still in:\n%s", left)
+	}
+}
+
+func TestPipeline_AttachAgainAddsWhatIsNew(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	s.Deliver = func(string) int { return 0 }
+	must(t, s.Start("startup"))
+	for _, n := range []string{"ONE", "TWO"} {
+		turn(t, s, n+"-PROMPT", n+".txt", n+"-REPLY")
+		w.git("add", "-A")
+		w.git("commit", "-q", "-m", n)
+		w.entire("session", "attach", id, "--agent", "devin", "--force")
+	}
+	c := w.checkpointOf("HEAD").session(t, id)
+	for _, text := range []string{"ONE-PROMPT", "ONE-REPLY", "TWO-PROMPT", "TWO-REPLY"} {
+		if n := strings.Count(c.Compact, `"text":"`+text+`"}]}`); n != 1 {
+			t.Errorf("%s is there %d times, want 1:\n%s", text, n, clip(c.Compact))
+		}
+	}
+}
+
 func TestPipeline_AttachRefusesWorkOfAnotherRepository(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
