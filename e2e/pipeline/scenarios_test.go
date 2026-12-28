@@ -547,8 +547,43 @@ func TestPipeline_AttachAfterwards(t *testing.T) {
 	if got := w.trailer("HEAD"); got != "" {
 		t.Fatalf("already linked to %s, so this test proves nothing", got)
 	}
+	// Nobody agreed to save it yet.
+	out, _ := w.try(w.repo, filepath.Join(binDir, "entire"), "session", "attach", id, "--agent", "devin")
+	wantIn(t, "question", out, "--force")
+	if got := w.trailer("HEAD"); got != "" {
+		t.Fatalf("saved without a yes: %s", got)
+	}
 	w.entire("session", "attach", id, "--agent", "devin", "--force")
 	wantIn(t, "attached", w.checkpointOf("HEAD").session(t, id).Compact, "MISSED-PROMPT", "MISSED-REPLY")
+	w.entire("agent", "remove", "devin") // the work is saved, so nothing holds this up
+}
+
+func TestPipeline_AttachRefusesWorkOfAnotherRepository(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	silent := func(string) int { return 0 }
+	belongs, edited := w.session("belongs-elsewhere"), w.session("edited-elsewhere")
+	belongs.Deliver, edited.Deliver = silent, silent
+	belongs.Repo = filepath.Join(w.root, "other")
+	must(t, belongs.Start("startup"), edited.Start("startup"))
+	must(t, belongs.Prompt("OTHER-PROMPT"), belongs.Reply("OTHER-REPLY"), belongs.Stop())
+	turn(t, edited, "OTHER-PROMPT", "a.txt", "OTHER-REPLY")
+	must(t, edited.Prompt("OTHER-PROMPT"), edited.Write("../other/b.txt", "b\n"), edited.Reply("OTHER-REPLY"), edited.Stop())
+	w.git("add", "-A")
+	w.git("commit", "-q", "-m", "not captured")
+	for _, s := range []*simdevin.Session{belongs, edited} {
+		out, err := w.try(w.repo, filepath.Join(binDir, "entire"), "session", "attach", s.ID, "--agent", "devin", "--force")
+		if err == nil {
+			t.Errorf("attached %s:\n%s", s.ID, out)
+		}
+		wantIn(t, "reason", out, "another folder")
+	}
+	if got := w.trailer("HEAD"); got != "" {
+		t.Errorf("the commit is linked to %s", got)
+	}
+	if left, err := w.try(w.repo, "grep", "-rlE", "OTHER-(PROMPT|REPLY)", ".git", ".entire"); err == nil {
+		t.Errorf("content of the refused sessions is in:\n%s", left)
+	}
 }
 
 func TestPipeline_ForgedSessionIDStaysInside(t *testing.T) {

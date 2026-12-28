@@ -36,6 +36,7 @@ const (
 	syncGo       = "internal/devin/sync.go"
 	cleanupGo    = "internal/devin/cleanup.go"
 	eventsGo     = "internal/devin/hook_capture.go"
+	fetchGo      = "internal/devin/fetch.go"
 )
 
 var breakages = []breakage{
@@ -142,6 +143,12 @@ var breakages = []breakage{
 	{name: "a cloud session goes before a checkpoint has it", file: cleanupGo,
 		old: "if onlyFromHooks(sessionRef, records) {\n\t\treturn hooksInCheckpoint", new: "if false && onlyFromHooks(sessionRef, records) {\n\t\treturn hooksInCheckpoint",
 		test: "CloudCommitAfterResume"},
+	{name: "a session of another repository is attached", file: fetchGo,
+		old: `if s.directory != "" && !here.has(s.directory) {`, new: `if false {`,
+		test: "AttachRefusesWorkOfAnotherRepository"},
+	{name: "a session that edited another repository is attached", file: fetchGo,
+		old: "if dir := s.folderOf(path); !here.has(dir) {", new: "if dir := s.folderOf(path); false {",
+		test: "AttachRefusesWorkOfAnotherRepository"},
 	{name: "redaction is off", inCLI: true, file: "redact/redact.go",
 		old: "func JSONLBytes(b []byte) (RedactedBytes, error) {", new: "func JSONLBytes(b []byte) (RedactedBytes, error) {\n\tif true {\n\t\treturn AlreadyRedacted(b), nil\n\t}",
 		test: "SecretsAreRedacted"},

@@ -244,7 +244,7 @@ func (s *Session) save() error {
 	for _, q := range []string{
 		`PRAGMA busy_timeout=5000`,
 		`PRAGMA journal_mode=WAL`,
-		`CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, main_chain_id INTEGER)`,
+		`CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, main_chain_id INTEGER, working_directory TEXT)`,
 		`CREATE TABLE IF NOT EXISTS message_nodes (
 			row_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, node_id INTEGER NOT NULL,
 			parent_node_id INTEGER, chat_message TEXT NOT NULL, created_at INTEGER NOT NULL, metadata TEXT,
@@ -285,7 +285,7 @@ func (s *Session) save() error {
 		}
 	}
 	s.lastNode = base + int64(len(s.messages)) - 1
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO sessions VALUES (?, ?)`, s.ID, base+int64(len(s.messages))-1); err != nil {
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)`, s.ID, base+int64(len(s.messages))-1, s.Repo); err != nil {
 		return err
 	}
 	return tx.Commit()
