@@ -4,38 +4,64 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"os"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
-// maxTranscriptBytes keeps the transcript under the 10 MB Entire accepts from
-// an agent. Past that it saves no checkpoint for the turn at all.
-const maxTranscriptBytes = 9 << 20
+// maxTranscriptBytes is how long a transcript may get. Entire refuses more than
+// a certain amount from an agent and then saves no checkpoint for the turn at
+// all. Versions that do not state their limit stop at 10 MB.
+func maxTranscriptBytes() int {
+	const least, margin = 9 << 20, 1 << 20
+	stated, err := strconv.Atoi(os.Getenv("ENTIRE_MAX_TRANSCRIPT_BYTES"))
+	if err != nil {
+		return least
+	}
+	return max(stated-margin, least)
+}
 
 var errTooLong = errors.New("session has too many messages to save")
 
 // encodeRecords writes records as transcript lines. When they do not fit in
-// maxTranscriptBytes, the longest texts lose their middle, and if that is not
+// the limit, the longest texts lose their middle, and if that is not
 // enough the oldest messages lose their text. Each cut is marked where it was
 // made, and every record keeps its line.
 func encodeRecords(records []record) ([]byte, error) {
+	maximum := maxTranscriptBytes()
 	data, err := writeLines(toLines(records))
-	if err != nil || len(data) <= maxTranscriptBytes {
+	if err != nil || len(data) <= maximum {
 		return data, err
 	}
-	shortened := records
-	for limit := 256 << 10; limit >= 1<<10; limit /= 4 {
+	// Find the longest a text may be, to within a tenth.
+	var fits []byte
+	var shortened []record
+	least, most := 1<<10, maximum
+	for limit := least; ; limit = int(math.Sqrt(float64(least) * float64(most))) {
 		shortened = make([]record, len(records))
 		for i, r := range records {
 			shortened[i] = r.shorten(limit)
 		}
-		if data, err = writeLines(toLines(shortened)); err != nil || len(data) <= maxTranscriptBytes {
-			return data, err
+		if data, err = writeLines(toLines(shortened)); err != nil {
+			return nil, err
+		}
+		if len(data) <= maximum {
+			fits, least = data, limit
+		} else {
+			most = limit
+		}
+		if fits == nil {
+			break
+		}
+		if most-least <= least/10 {
+			return fits, nil
 		}
 	}
 	// Drop about as many bytes as are over, oldest first.
-	excess := len(data) - maxTranscriptBytes
+	excess := len(data) - maximum
 	for i := 0; i < len(shortened) && excess > 0; i++ {
 		before, err := writeLines(toLines(shortened[i : i+1]))
 		if err != nil {
@@ -51,7 +77,7 @@ func encodeRecords(records []record) ([]byte, error) {
 	if data, err = writeLines(toLines(shortened)); err != nil {
 		return nil, err
 	}
-	if len(data) > maxTranscriptBytes {
+	if len(data) > maximum {
 		return nil, fmt.Errorf("%w: %d", errTooLong, len(records))
 	}
 	return data, nil

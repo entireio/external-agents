@@ -80,7 +80,7 @@ func dataDir(t *testing.T) string {
 func putSnapshot(t *testing.T, db *sql.DB, s snapshot) {
 	t.Helper()
 	mustExec(t, db, `DELETE FROM message_nodes WHERE session_id = ?`, s.ID)
-	mustExec(t, db, `INSERT OR REPLACE INTO sessions VALUES (?, ?)`, s.ID, s.MainChainID)
+	mustExec(t, db, `INSERT OR REPLACE INTO sessions (id, main_chain_id) VALUES (?, ?)`, s.ID, s.MainChainID)
 	for _, n := range s.Nodes {
 		mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, ?)`,
 			s.ID, n.NodeID, n.ParentNodeID, string(n.ChatMessage), n.CreatedAt)
@@ -91,7 +91,7 @@ func putSnapshot(t *testing.T, db *sql.DB, s snapshot) {
 func putChain(t *testing.T, db *sql.DB, sessionID string, messages ...string) {
 	t.Helper()
 	mustExec(t, db, `DELETE FROM message_nodes WHERE session_id = ?`, sessionID)
-	mustExec(t, db, `INSERT OR REPLACE INTO sessions VALUES (?, ?)`, sessionID, len(messages)-1)
+	mustExec(t, db, `INSERT OR REPLACE INTO sessions (id, main_chain_id) VALUES (?, ?)`, sessionID, len(messages)-1)
 	for i, m := range messages {
 		var parent any
 		if i > 0 {

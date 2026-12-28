@@ -158,7 +158,18 @@ message that is not valid JSON and for a chain that does not lead back to its ro
 A session no hook has fired for is left alone: it was restored from a checkpoint.
 
 **Size.** Entire refuses more than 10 MB from an agent and then saves nothing, so the
-transcript is kept under 9 MB (`size.go`).
+transcript is kept under 9 MB (`size.go`). Later versions state their limit in
+`ENTIRE_MAX_TRANSCRIPT_BYTES`.
+
+**Attach.** `fetch-transcript` writes a session that no hook reported (`fetch.go`).
+`sessions.working_directory` and the paths of edited files must be in this repository
+or a worktree of it. Shell commands and files that were only read are not looked at,
+which the notice in the transcript says.
+
+**Import.** `import-sessions` writes past sessions to a folder Entire gives it
+(`import.go`). Without names it takes turns that edited files here only; the other
+turns keep their lines without content. By name the rules of attach apply. Sessions
+that hooks recorded are left out.
 
 ## Capabilities
 
@@ -167,6 +178,8 @@ transcript is kept under 9 MB (`size.go`).
 | hooks | yes | See above |
 | transcript_analyzer | yes | Position, files, prompts |
 | transcript_preparer | yes | Builds the transcript from the store |
+| transcript_fetcher | yes | For `entire session attach`. Entire 0.14.1 ignores it |
+| session_importer | yes | For `entire import devin`. Entire 0.14.1 ignores it |
 | token_calculator | yes | Per-call metrics |
 | compact_transcript | yes | Entire Transcript Format |
 | uses_terminal | yes | |
