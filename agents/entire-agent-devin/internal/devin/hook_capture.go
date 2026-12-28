@@ -345,19 +345,24 @@ func writeFromEvents(sessionRef string, existing []record, events []hookEvent) e
 	if err := writeRecords(sessionRef, records); err != nil {
 		return err
 	}
-	// A hook that gave up waiting for the lock may have added one since.
-	events, err := readEvents(sessionRef)
-	if err != nil {
+	if err := dropEvents(sessionRef, records); err != nil {
 		return err
-	}
-	if n := len(events); n > 0 && len(newRecords(records, events)) == 0 &&
-		// Without a prompt ID, only this shows that a second copy of the prompt's
-		// hook is one.
-		(events[n-1].Kind != eventPrompt || time.Since(events[n-1].Time) > repeatWindow) {
-		if err := removeIfPresent(sibling(sessionRef, eventsExt)); err != nil {
-			return err
-		}
 	}
 	clearProblem(sessionRef)
 	return nil
+}
+
+// dropEvents removes the noted events if records, now in the transcript, have all
+// of them. A hook that gave up waiting for the lock may have added one since.
+func dropEvents(sessionRef string, records []record) error {
+	events, err := readEvents(sessionRef)
+	if err != nil || len(events) == 0 || len(newRecords(records, events)) > 0 {
+		return err
+	}
+	// Without a prompt ID, only this shows that a second copy of the prompt's hook
+	// is one.
+	if last := events[len(events)-1]; last.Kind == eventPrompt && time.Since(last.Time) <= repeatWindow {
+		return nil
+	}
+	return removeIfPresent(sibling(sessionRef, eventsExt))
 }

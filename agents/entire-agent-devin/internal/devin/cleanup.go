@@ -33,7 +33,10 @@ const (
 	// unsavedTranscriptAge is how long a transcript that Entire has not saved is
 	// kept, so that a commit made after an interrupted turn still has it.
 	unsavedTranscriptAge = 24 * time.Hour
-	indexAge             = 30 * 24 * time.Hour
+	// unfinishedTurnAge is the same for a session with checkpoints that Entire has
+	// yet to finish: they get the whole transcript once more when the turn ends.
+	unfinishedTurnAge = 7 * 24 * time.Hour
+	indexAge          = 30 * 24 * time.Hour
 )
 
 func sibling(sessionRef, ext string) string {
@@ -203,8 +206,8 @@ func expireTurns(sessionRef string, prompted bool) error {
 			}
 		}
 	}
-	if len(state.TurnCheckpointIDs) > 0 && !prompted && !ended.Before(cutoff) {
-		return nil // these checkpoints get the transcript once more when the turn ends
+	if len(state.TurnCheckpointIDs) > 0 && !prompted && time.Since(ended) <= unfinishedTurnAge {
+		return nil
 	}
 	end()
 	if len(expired) == 0 {
@@ -301,21 +304,62 @@ func sweepSession(sessionRef string, starting bool) {
 	}
 }
 
-// removeSessionFiles removes everything this agent keeps for the repository and
-// its worktrees.
-func removeSessionFiles() error {
+// sessionsDir is where this agent keeps the sessions of the repository and its
+// worktrees.
+func sessionsDir() (string, error) {
 	ref, err := sessionRefForID("any")
 	if err != nil {
-		return err
+		return "", err
 	}
-	dir := filepath.Dir(ref)
-	if err := refuseLinks(ref); err != nil {
-		return err
+	return filepath.Dir(ref), refuseLinks(ref)
+}
+
+// removeSavedSessions removes the raw content of every session that is saved
+// elsewhere or too old. It fails if there are others.
+func removeSavedSessions(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read captured sessions: %w", err)
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("remove captured sessions: %w", err)
+	unsaved := map[string]bool{}
+	for _, entry := range entries {
+		if ext := filepath.Ext(entry.Name()); ext != transcriptExt && ext != eventsExt {
+			continue
+		}
+		ref := sibling(filepath.Join(dir, entry.Name()), transcriptExt)
+		if entry.Type().IsRegular() && !removeIfSaved(ref) {
+			unsaved[ref] = true
+		}
+	}
+	if n := len(unsaved); n > 0 {
+		return fmt.Errorf("%s holds work of %d Devin session(s), in this repository or a worktree of it, that no checkpoint has yet. It is not redacted. "+
+			"To keep it, commit it while Entire is enabled here. To give it up, delete the folder. Then try again. Until then Entire's Devin hooks stay", dir, n)
 	}
 	return nil
+}
+
+func removeIfSaved(sessionRef string) bool {
+	unlock, ok := lockSession(sessionRef, time.Second)
+	if !ok {
+		return false
+	}
+	defer unlock()
+	if err := expireTurns(sessionRef, false); err != nil {
+		return false
+	}
+	records, _, err := knownRecords(sessionRef)
+	if err != nil {
+		return false
+	}
+	saved := !hasContent(records)
+	if onlyFromHooks(sessionRef, records) {
+		saved = hooksInCheckpoint(sessionRef, records)
+	} else if info, err := os.Lstat(sessionRef); !saved && err == nil {
+		stored, storeErr := sessionIsStored(sessionIDFromRef(sessionRef))
+		restored := readTurn(sessionRef) == nil // from a checkpoint: no hook has fired
+		saved = restored || stored && storeErr == nil || savedByEntire(sessionRef, info) || time.Since(info.ModTime()) > unsavedTranscriptAge
+	}
+	return saved && removeTranscript(sessionRef) == nil
 }
 
 // problemFile records the last capture failure, for setup checks: Entire

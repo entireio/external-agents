@@ -643,7 +643,11 @@ func TestHookCapture_NothingExpiresBeforeCheckpointsAreFinished(t *testing.T) {
 	c.send(HookNameStop, stopPayload("s1", "p2", "done"))
 	c.hook(HookNameSessionStart, "s2", "")
 	wantText(t, visible(t, readString(t, ref)), []string{"OLD", "NEW"}, []string{"missing here"})
-	c.prompt("s1", "p3", "NEXT")
+	backdate(t, ref, 6*24*time.Hour) // the turn goes on after a long pause
+	c.prompt("s2", "q1", "other")
+	wantText(t, visible(t, readString(t, ref)), []string{"OLD", "NEW"}, []string{"missing here"})
+	backdate(t, ref, 24*time.Hour)
+	c.prompt("s2", "q2", "other")
 	if left := c.copies("OLD"); len(left) != 0 {
 		t.Errorf("raw content is left in %v", left)
 	}
@@ -680,6 +684,9 @@ func TestHooksWaitForTheLock(t *testing.T) {
 			return err
 		},
 		"prepare": func(_ *capture, ref string) error { return New().PrepareTranscript(ref) },
+		"restore": func(_ *capture, ref string) error {
+			return New().WriteSession(protocol.AgentSessionJSON{SessionID: "s1", SessionRef: ref, NativeData: []byte("{}\n")})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dataDir(t)
@@ -693,7 +700,7 @@ func TestHooksWaitForTheLock(t *testing.T) {
 			go func() { done <- run(c, ref) }()
 			select {
 			case err := <-done:
-				t.Errorf("did not wait: %v", err)
+				t.Fatalf("did not wait: %v", err)
 			case <-time.After(500 * time.Millisecond):
 			}
 			unlock()
@@ -889,5 +896,174 @@ func TestHookCapture_PromptWithoutIDReportedTwice(t *testing.T) {
 	got := visible(t, readString(t, ref))
 	if n := strings.Count(got, `"again"`); n != 1 {
 		t.Errorf("the prompt is there %d times:\n%s", n, got)
+	}
+}
+
+// The next prompt starts another turn, so nothing is added to the last one's
+// checkpoints any more.
+func TestHookCapture_UnfinishedCheckpointsDoNotOutliveTheTurn(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "OLD")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	c.checkpoint(ref)
+	path := filepath.Join(c.repo, ".git", "entire-sessions", "s1.json")
+	if err := os.WriteFile(path, []byte(`{"turn_checkpoint_ids":["a"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backdate(t, ref, 25*time.Hour)
+	c.prompt("s1", "p2", "NEW")
+	if left := c.copies("OLD"); len(left) != 0 {
+		t.Errorf("raw content is left in %v", left)
+	}
+}
+
+func TestEndSession_RemovesNothingWithoutTheLock(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ONE")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	c.checkpoint(ref)
+	endSession(ref, false)
+	if len(c.copies("ONE")) == 0 {
+		t.Error("removed while another hook may be writing")
+	}
+	endSession(ref, true)
+	if left := c.copies("ONE"); len(left) != 0 {
+		t.Errorf("raw content is left in %v", left)
+	}
+}
+
+// A lone prompt does not settle that there is no store: Devin may only be late.
+func TestHookCapture_LonePromptWaitsForTheStore(t *testing.T) {
+	dir := dataDir(t)
+	c := newRepo(t)
+	c.prompt("s1", "p1", "ask")
+	c.hook(HookNameSessionStart, "s1", "") // the session is resumed before Devin answers
+	putChain(t, newStore(t, dir, "cli"), "s1", userMsg("u1", "ask"), assistantMsg("a1", "between"), assistantMsg("a2", "done"))
+	ref := c.prompt("s1", "p2", "more")
+	c.send(HookNameStop, stopPayload("s1", "p2", "done"))
+	wantText(t, readString(t, ref), nil, []string{hookRecordPrefix})
+}
+
+// Old events of a session that Devin's store has after all are only dropped.
+func TestHookCapture_OldEventsOfAStoredSession(t *testing.T) {
+	dir := dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ask")
+	backdate(t, ref, 25*time.Hour)
+	putChain(t, newStore(t, dir, "cli"), "s1", userMsg("u1", "ask"), assistantMsg("a1", "done"))
+	c.hook(HookNameSessionStart, "s2", "")
+	if hasEvents(ref) {
+		t.Error("the events are still there")
+	}
+	records, _, err := knownRecords(ref)
+	if err != nil || slices.ContainsFunc(records, isHookRecord) || slices.ContainsFunc(records, func(r record) bool { return r.Role == roleNotice }) {
+		t.Errorf("records = %+v, %v", records, err)
+	}
+}
+
+// Whichever hook comes first after a day removes the old turn, in its own session
+// and in others.
+func TestHookCapture_EveryHookChecksForOldTurns(t *testing.T) {
+	stop := func(c *capture, id string) { c.send(HookNameStop, stopPayload(id, "now", "done")) }
+	for name, hook := range map[string]func(c *capture, id string){
+		"start":  func(c *capture, id string) { c.hook(HookNameSessionStart, id, "") },
+		"prompt": func(c *capture, id string) { c.prompt(id, "p9", "x") },
+		"stop":   stop,
+		"end":    func(c *capture, id string) { c.hook(HookNameSessionEnd, id, "") },
+	} {
+		for _, id := range []string{"s1", "s2"} {
+			if name == "end" && id == "s2" {
+				continue // ends only itself
+			}
+			t.Run(name+" of "+id, func(t *testing.T) {
+				dataDir(t)
+				c := newRepo(t)
+				ref := c.prompt("s1", "p1", "OLD")
+				c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+				backdate(t, ref, 23*time.Hour)
+				c.prompt(id, "now", "NEW") // running when the old turn's day is over
+				if len(c.copies("OLD")) == 0 {
+					t.Fatal("removed within a day")
+				}
+				backdate(t, ref, 2*time.Hour)
+				hook(c, id)
+				if left := c.copies("OLD"); len(left) != 0 {
+					t.Errorf("raw content is left in %v", left)
+				}
+			})
+		}
+	}
+}
+
+// Sessions run side by side. Another one's prompt does not mean that this one is
+// over, and its next checkpoint should have all of it.
+func TestHookCapture_OtherSessionsPromptRemovesNothingRecent(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ONE")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	c.checkpoint(ref)
+	c.prompt("s2", "q1", "other")
+	c.send(HookNameStop, stopPayload("s2", "q1", "done"))
+	wantText(t, visible(t, readString(t, ref)), []string{"ONE"}, nil)
+}
+
+func TestReadEvents_RepeatedReplyCountsOnce(t *testing.T) {
+	dataDir(t)
+	ref := newRepo(t).prompt("s1", "p1", "ask")
+	reply := hookPayload{SessionID: "s1", PromptID: "p1", LastAssistantMessage: "done"}
+	for range 2 {
+		if err := noteEvent(ref, eventReply, reply, []byte("same")); err != nil {
+			t.Fatal(err)
+		}
+		age(t, ref, -time.Minute)
+	}
+	events, err := readEvents(ref)
+	if err != nil || len(events) != 2 { // the prompt and the reply
+		t.Errorf("events = %+v, %v", events, err)
+	}
+}
+
+// A hook that stopped waiting for the lock can add an event while another one
+// writes the transcript.
+func TestDropEvents_KeepsWhatTheTranscriptLacks(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ask")
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{}`, `"ONE"`))
+	events, err := readEvents(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := newRecords(nil, events)
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{}`, `"LATE"`))
+	if err := dropEvents(ref, records); err != nil || !hasEvents(ref) {
+		t.Fatalf("the late event was dropped: %v", err)
+	}
+	if events, err = readEvents(ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropEvents(ref, newRecords(nil, events)); err != nil || hasEvents(ref) {
+		t.Errorf("events that are in the transcript were kept: %v", err)
+	}
+}
+
+// If nothing but the notices of an earlier removal is missing, a checkpoint is
+// restored as it was.
+func TestWriteSession_RestoresACheckpointAsItWas(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ONE")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	saved := readString(t, ref)
+	c.checkpoint(ref)
+	c.hook(HookNameSessionStart, "s2", "")
+	if err := New().WriteSession(protocol.AgentSessionJSON{SessionID: "s1", SessionRef: ref, NativeData: []byte(saved)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readString(t, ref); got != saved {
+		t.Errorf("restored:\n%s\nwant:\n%s", got, saved)
 	}
 }

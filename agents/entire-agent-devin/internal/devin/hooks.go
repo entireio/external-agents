@@ -318,9 +318,23 @@ func (a *Agent) InstallHooks(_ bool, force bool) (int, error) {
 
 // UninstallHooks removes Entire hooks from .devin/hooks.v1.json, and the file
 // if nothing else is in it. It also removes what was captured and not redacted:
-// without hooks, nothing else would.
+// without hooks, nothing else would. If that is the only record of some work, it
+// changes neither and says so.
 func (a *Agent) UninstallHooks() error {
-	return errors.Join(uninstallHooks(), removeSessionFiles())
+	dir, err := sessionsDir()
+	if err != nil {
+		return err
+	}
+	if err := removeSavedSessions(dir); err != nil {
+		return err
+	}
+	if err := uninstallHooks(); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove captured sessions: %w", err)
+	}
+	return nil
 }
 
 func uninstallHooks() error {
