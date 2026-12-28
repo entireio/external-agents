@@ -95,15 +95,18 @@ func onlyFromHooks(sessionRef string, records []record) bool {
 // reported. Entire's copy of the transcript is not enough: the next turn's
 // replaces it.
 func hooksInCheckpoint(sessionRef string, records []record) bool {
-	if t := readTurn(sessionRef); t != nil && t.Open {
-		return false // its checkpoints get the transcript once more when it ends
-	}
 	events, err := readEvents(sessionRef)
 	if err != nil || len(newRecords(records, events)) > 0 {
 		return false
 	}
+	if !hasContent(records) {
+		return true
+	}
+	if t := readTurn(sessionRef); t != nil && t.Open {
+		return false // its checkpoints get the transcript once more when it ends
+	}
 	state := readEntireState(sessionRef)
-	return !hasContent(records) || state.CheckpointTranscriptStart == len(records) && len(state.TurnCheckpointIDs) == 0
+	return state.CheckpointTranscriptStart == len(records) && len(state.TurnCheckpointIDs) == 0
 }
 
 func hasContent(records []record) bool {
@@ -337,9 +340,18 @@ func removeSavedSessions(dir string) error {
 		}
 	}
 	if n := len(unsaved); n > 0 {
-		return fmt.Errorf("%s holds work of %d Devin session(s), in this repository or a worktree of it, that no checkpoint has yet. It is not redacted. "+
-			"To give it up, delete the folder and try again. To keep it, commit it and try again. If the rest of Entire was just removed, first enable Entire again "+
-			"and continue each session for one turn. Until then Entire's Devin hooks stay", dir, n)
+		ids := make([]string, 0, n)
+		for ref := range unsaved {
+			ids = append(ids, sessionIDFromRef(ref))
+		}
+		slices.Sort(ids)
+		if n > 5 {
+			ids = append(ids[:5], "...")
+		}
+		return fmt.Errorf("%s holds work of %d Devin session(s) (%s), in this repository or a worktree of it, that may not be in a checkpoint yet. It is not redacted. "+
+			"To give it up, delete the folder and try again. To keep it, commit it, then run `entire agent remove devin`, and only then `entire disable --uninstall`. "+
+			"If you just ran `entire disable --uninstall`, a commit alone may save nothing: within a day, run `entire enable --agent devin`, commit, "+
+			"and run `entire session attach <session-id> -a devin`. Entire's Devin hooks stay until then", dir, n, strings.Join(ids, ", "))
 	}
 	return nil
 }

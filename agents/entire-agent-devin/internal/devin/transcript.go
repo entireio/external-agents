@@ -144,6 +144,30 @@ func (a *Agent) ExtractModifiedFiles(path string, offset int) ([]string, int, er
 	return modifiedFiles(recordsFrom(records, offset)), len(records), nil
 }
 
+// callPosition locates a tool call: a record and an index in its ToolCalls.
+type callPosition struct{ record, call int }
+
+// toolAnswers maps each call to the record holding its result. Some model
+// providers reuse call IDs within a session, so a result belongs to the latest
+// call before it with its ID, and a call takes only one.
+func toolAnswers(records []record) map[callPosition]int {
+	latest := map[string]callPosition{}
+	answers := map[callPosition]int{}
+	for i, r := range records {
+		for j, call := range r.ToolCalls {
+			latest[call.ID] = callPosition{i, j}
+		}
+		if r.Role != roleTool {
+			continue
+		}
+		if at, ok := latest[r.ToolCallID]; ok {
+			answers[at] = i
+			delete(latest, r.ToolCallID)
+		}
+	}
+	return answers
+}
+
 // modifiedFiles collects changed paths in first-seen order. Devin lists the
 // files a tool touched on its result; a write whose result is missing (an
 // interrupted turn) falls back to the path it was called with.
@@ -156,22 +180,13 @@ func modifiedFiles(records []record) []string {
 			files = append(files, path)
 		}
 	}
-	answers := map[string]int{} // results per call ID, which can repeat
-	for _, r := range records {
-		if r.Role == roleTool {
-			answers[r.ToolCallID]++
-		}
-	}
-	for _, r := range records {
+	answers := toolAnswers(records)
+	for i, r := range records {
 		for _, path := range r.Files {
 			add(path)
 		}
-		for _, call := range r.ToolCalls {
-			if answers[call.ID] > 0 {
-				answers[call.ID]--
-				continue
-			}
-			if !isFileModificationTool(call.Name) {
+		for j, call := range r.ToolCalls {
+			if _, answered := answers[callPosition{i, j}]; answered || !isFileModificationTool(call.Name) {
 				continue
 			}
 			var input struct {

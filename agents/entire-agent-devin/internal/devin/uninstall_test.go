@@ -112,3 +112,37 @@ func TestUninstallHooks_LeavesTheTargetOfALink(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A turn whose process was killed never ends. It must not block removal for good.
+func TestUninstallHooks_TurnThatNeverStopped(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "SECRET")
+	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
+		t.Fatalf("error = %v, want one that names the session", err)
+	}
+	backdate(t, ref, 25*time.Hour)
+	if err := New().UninstallHooks(); err != nil {
+		t.Fatal(err)
+	}
+	if left := c.copies("SECRET"); len(left) != 0 {
+		t.Errorf("raw content is left in %v", left)
+	}
+}
+
+// The same if the content was cleared before, by another session's hook.
+func TestUninstallHooks_ClearedTurnThatNeverStopped(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "SECRET")
+	backdate(t, ref, 25*time.Hour)
+	if err := expireTurns(ref, false); err != nil {
+		t.Fatal(err)
+	}
+	if tn := readTurn(ref); tn == nil || !tn.Open {
+		t.Fatalf("turn = %+v, want one that is still open", tn)
+	}
+	if err := New().UninstallHooks(); err != nil {
+		t.Fatal(err)
+	}
+}

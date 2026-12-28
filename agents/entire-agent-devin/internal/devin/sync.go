@@ -213,12 +213,12 @@ func (t *turn) start(fresh []record) int {
 	if t.LeftPrompt == "" || len(fresh) == 0 || fresh[0].ID != t.LeftPrompt || t.isPrompt(fresh[0]) {
 		return 0
 	}
-	for _, r := range fresh[1:] {
+	for i, r := range fresh[1:] {
 		if r.Role != roleUser {
 			break
 		}
 		if !r.Synthetic {
-			return 1
+			return i + 1
 		}
 	}
 	return 0
@@ -346,14 +346,16 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 	}
 	current := s.records
 	t := readTurn(sessionRef)
-	if n := len(current); n > 0 && at.starting && t.leaveForLater(current[n-1], at.prompt) {
-		if at.left != nil {
-			*at.left = current[n-1].ID
+	onFile := idSet(existing)
+	if at.starting {
+		if i := t.leaveForLater(current, onFile, at.prompt); i < len(current) {
+			if at.left != nil {
+				*at.left = current[i].ID
+			}
+			current = current[:i]
 		}
-		current = current[:n-1]
 	}
 	if !at.ended.IsZero() {
-		onFile := idSet(existing)
 		if i := slices.IndexFunc(current, func(r record) bool {
 			return !onFile[r.ID] && r.Role != roleNotice && (r.Created.IsZero() || r.Created.After(at.ended))
 		}); i >= 0 {
@@ -361,7 +363,6 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 		}
 	}
 
-	onFile := idSet(existing)
 	fresh := slices.DeleteFunc(slices.Clone(current), func(r record) bool { return onFile[r.ID] })
 	head, tail := ours(current, fresh, known)
 	if s.cutAt != "" && !onFile[s.cutAt] {
@@ -396,19 +397,29 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 	return nil
 }
 
-// leaveForLater reports whether last, the newest message when a turn or session
-// starts, may be the prompt that starts it. Devin may store it before the hook
-// runs and in slightly different words. Should it turn out to be an older,
-// unanswered prompt, the end of the turn withholds it.
-func (t *turn) leaveForLater(last record, prompt string) bool {
-	if last.Role != roleUser {
-		return false
+// leaveForLater returns where in current the messages begin that may already be
+// part of what starts now: the last prompt, if nothing has answered it yet. Devin
+// may store it before the hook runs, in other words (an @-file or a slash command
+// is expanded) and followed by messages the user did not type. Should it turn out
+// to be an older, unanswered prompt, the end of the turn withholds it.
+func (t *turn) leaveForLater(current []record, onFile map[string]bool, prompt string) int {
+	for i := len(current) - 1; i >= 0; i-- {
+		r := current[i]
+		if r.Role != roleUser || r.Text == compactedText || onFile[r.ID] {
+			break
+		}
+		if hashPrompt(r.Text) == hashPrompt(prompt) {
+			return i
+		}
+		if r.Synthetic {
+			continue
+		}
+		if t != nil && t.Open && t.PromptMessage == "" && t.isPrompt(r) {
+			break // the prompt of a turn that was interrupted
+		}
+		return i
 	}
-	if hashPrompt(last.Text) == hashPrompt(prompt) {
-		return true
-	}
-	interrupted := t != nil && t.Open && t.PromptMessage == "" && t.isPrompt(last)
-	return !last.Synthetic && !interrupted
+	return len(current)
 }
 
 // missesStart reports whether the open turn t was compacted without a link to
