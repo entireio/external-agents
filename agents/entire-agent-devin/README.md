@@ -116,8 +116,8 @@ until that session is captured again.
   service user that only has the permission
   [`ViewOrgSessions`](https://docs.devin.ai/api-reference/v3/sessions/get-organizations-session-messages),
   and `DEVIN_ORG_ID`, both from the environment. A personal access token looks the same
-  and is not refused, but may do more than read sessions. The key is not stored, and goes to `https://api.devin.ai` and
-  nowhere else.
+  and is not refused, but may do more than read sessions. The key is not stored, and
+  goes to `https://api.devin.ai` and nowhere else.
   Without names it only lists the sessions Devin has for the repository that `origin`
   names. `--session <id>` imports one, unless it has a pull request in another
   repository or is still running. The API gives the conversation, but no tool calls,
@@ -130,9 +130,9 @@ until that session is captured again.
   then saved a second time. If the last turn has grown since a session was imported,
   importing it again saves that turn again, whole.
 - `entire session adopt <session-id> --from <path>` moves a session to another worktree
-  or repository, with a version of Entire that looks up external agents there; no
-  released version does yet. The whole conversation so far goes along. If it comes from
-  another repository, Entire says so and asks first.
+  of the same repository, with a version of Entire that looks up external agents there;
+  no released version does yet. It refuses a session from another repository. Start a new
+  Devin session in this one instead.
 - Sessions that Devin runs outside a Git repository are not recorded, and
   `entire personal-repo` does not get them: Entire enables external agents per
   repository.

@@ -181,7 +181,8 @@ rate limits, and whether session IDs equal those that hooks report. Organization
 domain of their own have [their own API
 address](https://docs.devin.ai/api-reference/v3/overview), which is not supported. An
 error at any point imports nothing. A turn's ID has the ID of its last message in it, so
-a turn that has grown is imported again. The host is a variable only so that tests can replace it, also when linking:
+a turn that has grown is imported again. The host is a variable only so that tests can
+replace it, also when linking:
 `-ldflags "-X …/internal/devin.cloudAPI=http://127.0.0.1:1234"`.
 
 ## Capabilities
