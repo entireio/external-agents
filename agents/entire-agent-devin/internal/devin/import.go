@@ -1,7 +1,6 @@
 package devin
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -16,9 +15,11 @@ import (
 // Reasons why a session is left out of an import, for the user.
 const (
 	otherFolder    = "belongs to another folder"
+	goneFolder     = "has a folder that is gone, and nothing shows that it was in this repository"
 	unknownFolder  = "has no folder that Devin recorded"
 	noEditsHere    = "has no turn that edited files in this repository only"
 	alreadyKnown   = "was already recorded by Entire's hooks"
+	alreadyThere   = "was already attached"
 	unusualID      = "has an ID that is not a plain name"
 	couldNotBeRead = "could not be read"
 )
@@ -49,7 +50,11 @@ func (a *Agent) ImportSessions(req protocol.ImportSessionsRequest) (protocol.Imp
 			case s.directory == "":
 				leaveOut(s.id, unknownFolder)
 			case !here.has(s.directory):
-				leaveOut(s.id, otherFolder)
+				reason := otherFolder
+				if _, gone := nearestFolder(s.directory); gone != "" {
+					reason = goneFolder
+				}
+				leaveOut(s.id, reason)
 			default:
 				ids = append(ids, s.id)
 			}
@@ -81,8 +86,12 @@ func importSession(id string, named bool, here *repository, dir string) (session
 	if err != nil {
 		return session, "", err
 	}
-	if existing, _, err := knownRecords(ref); err != nil || len(existing) > 0 || hasEvents(ref) {
+	existing, _, err := knownRecords(ref)
+	switch fetched := isFetched(ref, existing); {
+	case err != nil, !fetched && (len(existing) > 0 || hasEvents(ref)):
 		return session, alreadyKnown, nil //nolint:nilerr // damaged or not, it is the hooks' record
+	case fetched && knownToEntire(ref):
+		return session, alreadyThere, nil
 	}
 	s, err := loadSession(id)
 	switch {
@@ -144,7 +153,7 @@ func (s *storedSession) importTurns(here *repository, whole bool) (records []rec
 		}
 		if whole && len(rest) == 0 {
 			records = append(records, notice("imported",
-				"This session was imported afterwards. Its edits are in this repository, but anything else it did in another folder is included."))
+				"This session was imported afterwards. It edited no files in other folders, as far as Devin recorded, but anything else it did or read there is included."))
 		}
 		turns = append(turns, protocol.ImportedTurn{
 			ID: part[0].ID, LineStart: start, LineEnd: len(records),
@@ -154,18 +163,30 @@ func (s *storedSession) importTurns(here *repository, whole bool) (records []rec
 	return records, turns, leftOut
 }
 
-// editsOnly reports whether a turn edited files here and nowhere else.
+// editsOnly reports whether a turn edited files here and did not try to anywhere
+// else.
 func (s *storedSession) editsOnly(here *repository, turn []record) bool {
-	files := modifiedFiles(turn)
-	return len(files) > 0 && !slices.ContainsFunc(files, func(path string) bool { return !here.has(s.folderOf(path)) })
+	edited := modifiedFiles(turn)
+	elsewhere := func(path string) bool { return !here.has(s.folderOf(path)) }
+	return len(edited) > 0 && !slices.ContainsFunc(append(edited, namedFiles(turn, true)...), elsewhere)
 }
 
-// folderOf returns the folder of a file the session edited. A relative path is
-// relative to a folder that may have changed. The one that is known is all there
-// is to go by.
+// folderOf returns the folder of a file the session edited, where links lead. A
+// relative path is relative to a folder that may have changed. The one that is
+// known is all there is to go by, and without it the answer is "".
 func (s *storedSession) folderOf(path string) string {
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(cmp.Or(s.directory, protocol.RepoRoot()), path)
+		if s.directory == "" {
+			return ""
+		}
+		path = s.directory + string(filepath.Separator) + path
+	}
+	if file, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Dir(file)
+	}
+	// Not cleaned first: ".." after a link is not the folder the link is in.
+	if dir, err := filepath.EvalSymlinks(path[:strings.LastIndexAny(path, `/`+string(filepath.Separator))+1]); err == nil {
+		return dir
 	}
 	return filepath.Dir(path)
 }

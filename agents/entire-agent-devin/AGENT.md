@@ -163,13 +163,16 @@ transcript is kept under 9 MB (`size.go`). Later versions state their limit in
 
 **Attach.** `fetch-transcript` writes a session that no hook reported (`fetch.go`).
 `sessions.working_directory` and the paths of edited files must be in this repository
-or a worktree of it. Shell commands and files that were only read are not looked at,
-which the notice in the transcript says.
+or a worktree of it. For a folder that is gone, `git log` must show files in it. Shell
+commands and files that were only read are not looked at, which the notice in the
+transcript says. Entire asks the user only after the file is written, so until it has
+saved the session, the notice marks the file as not agreed to. Reading it again
+repeats the check and adds newer messages, and the first hook removes its content.
 
 **Import.** `import-sessions` writes past sessions to a folder Entire gives it
 (`import.go`). Without names it takes turns that edited files here only; the other
 turns keep their lines without content. By name the rules of attach apply. Sessions
-that hooks recorded are left out.
+that hooks recorded or the user attached are left out.
 
 ## Capabilities
 

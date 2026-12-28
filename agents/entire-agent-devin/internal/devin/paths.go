@@ -68,11 +68,7 @@ func (a *Agent) GetSessionDir(repoPath string) (string, error) {
 func gitCommonDir(repoPath string) string {
 	cmd := exec.Command("git", "rev-parse", "--git-common-dir")
 	cmd.Dir = repoPath
-	// Inside a git hook these name the repository being committed to.
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}, strings.ToUpper(name))
-	})
+	cmd.Env = envWithoutGitDir()
 	out, err := cmd.Output()
 	dir := strings.TrimRight(string(out), "\r\n")
 	if err != nil || dir == "" {
@@ -83,6 +79,15 @@ func gitCommonDir(repoPath string) string {
 		dir = filepath.Join(repoPath, dir)
 	}
 	return dir
+}
+
+// envWithoutGitDir leaves out what names the repository being committed to inside
+// a git hook.
+func envWithoutGitDir() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}, strings.ToUpper(name))
+	})
 }
 
 // prepareSessionDir creates the directory of a transcript for the user only. It

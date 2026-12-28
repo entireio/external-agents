@@ -99,15 +99,20 @@ until that session is captured again.
 - A session that has several repositories open at once is saved in each of them that
   has Entire's hooks.
 - `entire session attach <session-id> -a devin` adds a session that no hook recorded.
-  This needs an Entire newer than 0.14.1. Devin says only which folder a session was in
-  last, so the whole session is saved, and Entire asks first. It is refused if Devin
-  has it in another repository, or if it edited files outside this one.
-- `entire import devin` imports sessions of the past month that no hook recorded, from
-  the same newer Entire. It takes only sessions Devin has in this repository, and of
-  those only turns that edited files here and nowhere else. Turns that only talked or
-  only ran commands are left out and counted. What a shell command did in another
-  folder during an imported turn is not noticed. `--session <id>` imports a session
-  whole, under the same conditions as attaching it.
+  No released version of Entire uses this yet. Devin says only which folder a session
+  was in last, so the whole session is saved, and Entire asks first. It is refused if
+  Devin has it in another repository, if it edited files outside this one, or if
+  nothing shows where it was. A folder that is gone counts as part of this repository
+  only if the repository's history has files in it.
+- `entire import devin` imports sessions of the past month that no hook recorded. No
+  released version of Entire has this command yet. It takes only sessions Devin has in
+  this repository, and of those only turns that edited files here and nowhere else.
+  Turns that only talked or only ran commands are left out and counted.
+  `--session <id>` imports a session whole, under the same conditions as attaching it.
+- Attach and import only look at the files Devin's edit tools changed. What a session
+  or turn read in another folder, or did there with a shell command, is included
+  without being noticed. A relative path counts from the folder Devin has for the
+  session, even if the session had changed to another folder.
 - Devin's experimental `DEVIN_SESSION_STORE=files` mode is not supported.
 - Devin also runs Claude Code hooks from `.claude/` and `~/.claude/`. Sessions
   are still credited to Devin when this agent is enabled, but if Entire's Claude
