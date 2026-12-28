@@ -20,6 +20,10 @@ import (
 // binDir holds the agent under test, next to a link to the Entire CLI.
 var binDir string
 
+// agentDir is the agent's source. E2E_DEVIN_AGENT_DIR lets pipeline/prove build a
+// deliberately broken copy.
+var agentDir = filepath.Join("..", "..", "agents", "entire-agent-devin")
+
 func TestMain(m *testing.M) { os.Exit(run(m)) }
 
 func run(m *testing.M) int {
@@ -32,10 +36,8 @@ func run(m *testing.M) int {
 		}
 		entire = p
 	}
-	// E2E_DEVIN_AGENT_DIR lets pipeline/prove build a deliberately broken copy.
-	agentDir := os.Getenv("E2E_DEVIN_AGENT_DIR")
-	if agentDir == "" {
-		agentDir = filepath.Join("..", "..", "agents", "entire-agent-devin")
+	if dir := os.Getenv("E2E_DEVIN_AGENT_DIR"); dir != "" {
+		agentDir = dir
 	}
 	var err error
 	if binDir, err = os.MkdirTemp("", "entire-pipeline-"); err != nil {

@@ -38,6 +38,7 @@ const (
 	eventsGo     = "internal/devin/hook_capture.go"
 	fetchGo      = "internal/devin/fetch.go"
 	importGo     = "internal/devin/import.go"
+	cloudGo      = "internal/devin/cloud.go"
 )
 
 var breakages = []breakage{
@@ -171,6 +172,21 @@ var breakages = []breakage{
 	{name: "sessions that hooks recorded are imported again", file: importGo,
 		old: "case err != nil, !fetched && (len(existing) > 0 || hasEvents(ref)):", new: "case err != nil:",
 		test: "ImportTakesOnlyWorkDoneHere"},
+	{name: "a cloud session with a pull request elsewhere is imported", file: cloudGo,
+		old: "if !repo.hasPullRequest(pr.URL) {", new: "if false && !repo.hasPullRequest(pr.URL) {",
+		test: "ImportFromTheCloud"},
+	{name: "a running cloud session is imported", file: cloudGo,
+		old: `case "exit",`, new: `case "running", "exit",`,
+		test: "ImportFromTheCloud"},
+	{name: "a cloud session that hooks recorded is imported again", file: cloudGo,
+		old: `[]string{id, strings.TrimPrefix(id, "devin-")}`, new: "[]string{id}",
+		test: "ImportFromTheCloud"},
+	{name: "the first page of a cloud session passes for all of it", file: cloudGo,
+		old: "if !page.HasNextPage {", new: "if true || !page.HasNextPage {",
+		test: "ImportFromTheCloud"},
+	{name: "a cloud import does not say that it is incomplete", file: cloudGo,
+		old: `notice("imported-cloud", cloudNotice)`, new: `notice("imported-cloud", "")`,
+		test: "ImportFromTheCloud"},
 	{name: "redaction is off", inCLI: true, file: "redact/redact.go",
 		old: "func JSONLBytes(b []byte) (RedactedBytes, error) {", new: "func JSONLBytes(b []byte) (RedactedBytes, error) {\n\tif true {\n\t\treturn AlreadyRedacted(b), nil\n\t}",
 		test: "SecretsAreRedacted"},

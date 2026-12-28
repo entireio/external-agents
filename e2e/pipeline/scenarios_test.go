@@ -567,8 +567,8 @@ func TestPipeline_AttachDeclinedLeavesNoContent(t *testing.T) {
 	turn(t, s, "DECLINED-PROMPT", "a.txt", "DECLINED-REPLY")
 	w.git("add", "-A")
 	w.git("commit", "-q", "-m", "not captured")
-	if out, err := w.try(w.repo, filepath.Join(binDir, "entire"), "session", "attach", id, "--agent", "devin"); err == nil {
-		t.Fatalf("attached without a yes:\n%s", out)
+	if out, err := w.try(w.repo, filepath.Join(binDir, "entire"), "session", "attach", id, "--agent", "devin"); err == nil || !strings.Contains(out, "--force") {
+		t.Fatalf("attached, or failed without asking for a yes:\n%s", out)
 	}
 	// The session goes on, now with hooks. Only what is new may be saved.
 	s.Deliver = nil
