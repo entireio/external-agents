@@ -5,7 +5,6 @@ package pipeline
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -63,8 +62,9 @@ func TestPipeline_RefusedPushSendsTheCheckpointLater(t *testing.T) {
 	wantIn(t, "remote", got, "REFUSED-PROMPT")
 }
 
-// A session can move to another worktree, and with the user's agreement to
-// another repository. The next commit there has what was said before the move.
+// A session can move to another worktree, and the next commit there has what was
+// said before the move. It can't move to another repository, even with --force: its
+// transcript stays behind, and would be lost with the old repository.
 func TestPipeline_AdoptedSessionIsInTheNextCommit(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -86,34 +86,32 @@ func TestPipeline_AdoptedSessionIsInTheNextCommit(t *testing.T) {
 	for _, target := range []*world{worktree, other} {
 		must(t, os.MkdirAll(filepath.Join(target.repo, ".entire"), 0o755))
 		target.enableExternalAgents()
+		must(t, os.WriteFile(filepath.Join(target.repo, "waiting.txt"), []byte("x"), 0o600))
 	}
-	for name, tc := range map[string]struct {
-		target *world
-		asks   bool
-	}{"to-worktree": {worktree, false}, "to-repository": {other, true}} {
-		s := w.session(name)
-		must(t, s.Start("startup"))
-		turn(t, s, "BEFORE-MOVING-"+name, name+".txt", "REPLY-"+name)
-		must(t, os.WriteFile(filepath.Join(tc.target.repo, "moved.txt"), []byte(name), 0o600))
-		before := tc.target.saved()
-		adopt := []string{"session", "adopt", name, "--from", w.repo}
-		out, err := w.try(tc.target.repo, filepath.Join(binDir, "entire"), adopt...)
+	s := w.session(id)
+	must(t, s.Start("startup"))
+	turn(t, s, "BEFORE-MOVING", "a.txt", "FIRST-REPLY")
+	adopt := []string{"session", "adopt", id, "--from", w.repo}
+	refused := func(target *world, want string, args ...string) {
+		t.Helper()
+		out, err := w.try(target.repo, filepath.Join(binDir, "entire"), append(adopt, args...)...)
 		if err == nil {
-			t.Errorf("%s: moved without a yes:\n%s", name, out)
+			t.Errorf("%s: moved:\n%s", target.repo, out)
 		}
-		wantIn(t, name, out, "--force")
-		if strings.Contains(out, "whole conversation") != tc.asks {
-			t.Errorf("%s: whether it says what goes along: want %t\n%s", name, tc.asks, out)
-		}
-		if tc.target.saved() != before {
-			t.Errorf("%s: something was saved without a yes", name)
-		}
-		tc.target.entire(append(adopt, "--force")...)
-		got := tc.target.commit("work").session(t, name)
-		wantIn(t, name, got.Full, "BEFORE-MOVING-"+name, "REPLY-"+name)
-
-		s.Repo = tc.target.repo
-		turn(t, s, "AFTER-MOVING-"+name, name+"-2.txt", "ok")
-		wantIn(t, name, tc.target.commit("more").session(t, name).Full, "AFTER-MOVING-"+name)
+		wantIn(t, target.repo, out, want)
 	}
+	refused(worktree, "--force")
+	refused(other, "can't move to another repository", "--force")
+	other.git("add", "-A")
+	other.git("commit", "-q", "-m", "work")
+	if other.trailer("HEAD") != "" || other.saved() != "" {
+		t.Error("the refused move left a session in the other repository")
+	}
+
+	worktree.entire(append(adopt, "--force")...)
+	got := worktree.commit("work").session(t, id)
+	wantIn(t, "worktree", got.Full, "BEFORE-MOVING", "FIRST-REPLY")
+	s.Repo = worktree.repo
+	turn(t, s, "AFTER-MOVING", "b.txt", "ok")
+	wantIn(t, "worktree", worktree.commit("more").session(t, id).Full, "AFTER-MOVING")
 }
