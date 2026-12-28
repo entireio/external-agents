@@ -77,8 +77,18 @@ type entireState struct {
 	TurnCheckpointIDs []string `json:"turn_checkpoint_ids"`
 }
 
+func entireStatePath(sessionRef string) string {
+	return filepath.Join(filepath.Dir(filepath.Dir(sessionRef)), "entire-sessions", sessionIDFromRef(sessionRef)+".json")
+}
+
+// knownToEntire reports whether Entire has saved anything of the session.
+func knownToEntire(sessionRef string) bool {
+	_, err := os.Lstat(entireStatePath(sessionRef))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 func readEntireState(sessionRef string) (state entireState) {
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(sessionRef)), "entire-sessions", sessionIDFromRef(sessionRef)+".json"))
+	data, err := os.ReadFile(entireStatePath(sessionRef))
 	if err != nil || json.Unmarshal(data, &state) != nil {
 		return entireState{CheckpointTranscriptSize: -1}
 	}

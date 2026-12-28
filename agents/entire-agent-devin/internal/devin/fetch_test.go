@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -42,6 +43,7 @@ func TestFetchTranscript(t *testing.T) {
 	}
 	got := readString(t, path)
 	wantText(t, visible(t, got), []string{"ask", "reply", "[Entire]"}, nil)
+	saveState(t, c, "s1")
 
 	// The session goes on with hooks: nothing is added twice.
 	c.hook(HookNameUserPromptSubmit, "s1", "more")
@@ -89,7 +91,21 @@ func TestFetchTranscript_AfterRemoval(t *testing.T) {
 func TestFetchTranscript_EditsElsewhere(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	c := newRepo(t)
-	git(t, c.repo, "commit", "-q", "--allow-empty", "-m", "x")
+	writeFile(t, filepath.Join(c.repo, "old", "sub", "b"), "x")
+	git(t, c.repo, "add", ".")
+	git(t, c.repo, "update-index", "--add", "--cacheinfo", "160000,"+strings.Repeat("1", 40)+",module")
+	git(t, c.repo, "commit", "-q", "-m", "x")
+	git(t, c.repo, "rm", "-q", "-r", "--cached", ".")
+	if err := os.RemoveAll(filepath.Join(c.repo, "old")); err != nil {
+		t.Fatal(err)
+	}
+	git(t, c.repo, "commit", "-q", "-m", "y")
+	// Entire's own branch has a copy of an untracked file.
+	git(t, c.repo, "checkout", "-q", "-b", "entire/copy")
+	writeFile(t, filepath.Join(c.repo, "copied", "b"), "x")
+	git(t, c.repo, "add", "copied")
+	git(t, c.repo, "commit", "-q", "-m", "z")
+	git(t, c.repo, "checkout", "-q", "-")
 	worktree := filepath.Join(t.TempDir(), "worktree")
 	git(t, c.repo, "worktree", "add", "-q", worktree)
 	other := newRepo(t).repo
@@ -99,10 +115,22 @@ func TestFetchTranscript_EditsElsewhere(t *testing.T) {
 	}
 	git(t, nested, "init", "-q")
 	c.enter()
+	writeFile(t, filepath.Join(other, "sub", "real"), "x")
+	for link, target := range map[string]string{"to-other": filepath.Join(other, "sub", "real"), "to-folder": filepath.Join(other, "sub")} {
+		if err := os.Symlink(target, filepath.Join(c.repo, link)); err != nil {
+			t.Skip(err)
+		}
+	}
 	mustExec(t, db, `ALTER TABLE sessions ADD COLUMN working_directory TEXT`)
 	for path, ok := range map[string]bool{
 		filepath.Join(c.repo, "a.txt"):                 true,
-		filepath.Join(c.repo, "gone", "sub", "a"):      true,
+		filepath.Join(c.repo, "old", "sub", "a"):       true, // in the history
+		filepath.Join(c.repo, "old", "su", "a"):        false,
+		filepath.Join(c.repo, "gone", "a"):             false, // could have been another repository
+		filepath.Join(c.repo, "module", "a"):           false, // was one
+		filepath.Join(c.repo, "copied", "a"):           false,
+		filepath.Join(c.repo, "to-other"):              false,
+		c.repo + "/to-folder/../a.txt":                 false,
 		filepath.Join(worktree, "a.txt"):               true,
 		"a.txt":                                        true,
 		filepath.Join(other, "a.txt"):                  false,
@@ -129,6 +157,157 @@ func TestFetchTranscript_EditsElsewhere(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// saveState leaves what Entire keeps for a session it has saved.
+func saveState(t *testing.T, c *capture, id string) {
+	t.Helper()
+	writeFile(t, filepath.Join(c.repo, ".git", "entire-sessions", id+".json"), "{}")
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Entire asks only after the transcript is written, so a file from an earlier
+// attempt says nothing about what the session did since.
+func TestFetchTranscript_Again(t *testing.T) {
+	again := map[string]func(ref string) error{
+		"fetched":  func(string) error { _, err := New().FetchTranscript("s1"); return err },
+		"prepared": func(ref string) error { return New().PrepareTranscript(ref) },
+	}
+	for name, read := range again {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			other := newRepo(t).repo
+			c.enter()
+			mustExec(t, db, `ALTER TABLE sessions ADD COLUMN working_directory TEXT`)
+			first := []string{userMsg("u1", "FIRST"), assistantMsg("a1", "reply")}
+			put := func(messages []string) {
+				putChain(t, db, "s1", messages...)
+				mustExec(t, db, `UPDATE sessions SET working_directory = ?`, c.repo)
+			}
+			put(first)
+			ref, err := New().FetchTranscript("s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := readString(t, ref)
+
+			later := append(slices.Clone(first), userMsg("u2", "SECOND"), assistantMsg("a2", "more"))
+			put(later)
+			for range 2 {
+				if err := read(ref); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := readString(t, ref)
+			if !strings.HasPrefix(got, before) || strings.Count(got, "SECOND") != 1 || strings.Count(got, "added afterwards") != 1 {
+				t.Errorf("transcript:\n%s", got)
+			}
+
+			put(slices.Concat(later, []string{userMsg("u3", "AWAY")}, editMsgs("e", filepath.Join(other, "a.txt"))))
+			for range 2 {
+				if err := read(ref); err == nil || !strings.Contains(err.Error(), "another folder") {
+					t.Errorf("err = %v, want the reason", err)
+				}
+			}
+			after := readString(t, ref)
+			wantText(t, after, []string{"SECOND"}, []string{"AWAY", other})
+			if want := name == "prepared"; strings.Count(after, "later messages of this session are not here") == 1 != want {
+				t.Errorf("says that messages are missing: want %t:\n%s", want, after)
+			}
+		})
+	}
+}
+
+// What the user did not agree to save is not saved by the hooks either.
+func TestFetchTranscript_Declined(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	mustExec(t, db, `ALTER TABLE sessions ADD COLUMN working_directory TEXT`)
+	msgs := append([]string{userMsg("u1", "DECLINED")}, editMsgs("e1", "a.txt")...)
+	put := func() {
+		putChain(t, db, "s1", msgs...)
+		mustExec(t, db, `UPDATE sessions SET working_directory = ?`, c.repo)
+	}
+	put()
+	ref, err := New().FetchTranscript("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Count(readString(t, ref), "\n")
+	if resp := importAll(t); len(resp.Sessions) != 1 {
+		t.Errorf("import after a declined attach left it out: %v", reasons(resp))
+	}
+	saveState(t, c, "s1")
+	if resp := importAll(t); reasons(resp)["s1"] != alreadyThere {
+		t.Errorf("import after attach: %+v", resp)
+	}
+	if err := os.Remove(filepath.Join(c.repo, ".git", "entire-sessions", "s1.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	c.hook(HookNameUserPromptSubmit, "s1", "more")
+	msgs = append(msgs, userMsg("u2", "more"), assistantMsg("a2", "again"))
+	put()
+	got, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"more", "again", "2 earlier messages of this session not captured"}, []string{"DECLINED", "added afterwards"})
+	if strings.Count(got, "\n") < lines {
+		t.Errorf("lines are gone:\n%s", got)
+	}
+}
+
+func TestFetchTranscript_NothingShowsWhere(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	for name, call := range map[string][]string{"talk": nil, "relative": editMsgs("e", "a.txt")} {
+		putChain(t, db, name, append([]string{userMsg("u", "x")}, call...)...)
+		if _, err := New().FetchTranscript(name); err == nil {
+			t.Errorf("%s: fetched a session that nothing ties to this repository", name)
+		}
+	}
+	putChain(t, db, "edit", append([]string{userMsg("u", "x")}, editMsgs("e", filepath.Join(c.repo, "a.txt"))...)...)
+	if _, err := New().FetchTranscript("edit"); err != nil {
+		t.Error(err)
+	}
+}
+
+// answeredEdit is a call that wrote a file, with a result that lists no files.
+func answeredEdit(id, path string, success bool) []string {
+	return append(editMsgs(id, path), fmt.Sprintf(
+		`{"message_id":"%s-r","role":"tool","content":"x","tool_call_id":"%s-c","metadata":{"extensions":{"chisel/tool_result_meta":{"success":%t}}}}`, id, id, success))
+}
+
+func TestNamedEditsElsewhere(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	other := newRepo(t).repo
+	c.enter()
+	mustExec(t, db, `ALTER TABLE sessions ADD COLUMN working_directory TEXT`)
+	for id, ok := range map[string]bool{"done": true, "failed": false} {
+		putChain(t, db, id, slices.Concat([]string{userMsg("u", "x")}, editMsgs("e1", filepath.Join(c.repo, "a.txt")), answeredEdit("e2", filepath.Join(other, "a.txt"), ok))...)
+	}
+	mustExec(t, db, `UPDATE sessions SET working_directory = ?`, c.repo)
+	if resp := importAll(t); len(resp.Sessions) != 0 {
+		t.Errorf("imported turns that edited elsewhere, or tried to: %+v", resp.Sessions)
+	}
+	if _, err := New().FetchTranscript("done"); err == nil {
+		t.Error("fetched a session that edited elsewhere")
+	}
+	if _, err := New().FetchTranscript("failed"); err != nil {
+		t.Errorf("a failed edit elsewhere changed nothing there: %v", err)
 	}
 }
 

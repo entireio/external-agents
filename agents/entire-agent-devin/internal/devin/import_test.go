@@ -59,6 +59,11 @@ func TestImportSessions_OnlyTurnsThatEditedHere(t *testing.T) {
 	in("chat", c.repo)
 	putChain(t, db, "elsewhere", append([]string{userMsg("u1", "ELSEWHERE")}, editMsgs("e1", filepath.Join(c.repo, "a.txt"))...)...)
 	in("elsewhere", other)
+	putChain(t, db, "gone", append([]string{userMsg("u1", "GONE")}, editMsgs("e1", filepath.Join(c.repo, "clone", "a.txt"))...)...)
+	in("gone", filepath.Join(c.repo, "clone"))
+	if err := os.Mkdir(filepath.Join(c.repo, "sub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
 	putChain(t, db, "nowhere", userMsg("u1", "NOWHERE"))
 	putChain(t, db, "old", append([]string{userMsg("u1", "OLD")}, editMsgs("e1", filepath.Join(c.repo, "a.txt"))...)...)
 	in("old", c.repo)
@@ -72,7 +77,7 @@ func TestImportSessions_OnlyTurnsThatEditedHere(t *testing.T) {
 	}
 
 	resp := importAll(t)
-	if want := map[string]string{"chat": noEditsHere, "elsewhere": otherFolder, "nowhere": unknownFolder, "hooked": alreadyKnown}; !reflect.DeepEqual(reasons(resp), want) {
+	if want := map[string]string{"chat": noEditsHere, "elsewhere": otherFolder, "gone": goneFolder, "nowhere": unknownFolder, "hooked": alreadyKnown}; !reflect.DeepEqual(reasons(resp), want) {
 		t.Errorf("left out %v, want %v", reasons(resp), want)
 	}
 	if len(resp.Sessions) != 1 || resp.Sessions[0].SessionID != "mixed" || resp.Sessions[0].TurnsLeftOut != 3 {
