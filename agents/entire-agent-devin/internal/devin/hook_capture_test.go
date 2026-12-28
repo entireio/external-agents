@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
 
 // Sessions without a local store, as in Devin's cloud. The payload fields are
@@ -122,6 +125,36 @@ func TestHookCapture_RepeatedAndRepeatingEvents(t *testing.T) {
 	}
 }
 
+// backdate moves everything recorded of a session into the past.
+func backdate(t *testing.T, ref string, by time.Duration) {
+	t.Helper()
+	records, err := readRecords(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range records {
+		if at, err := time.Parse(time.RFC3339Nano, records[i].Timestamp); err == nil {
+			records[i].Timestamp = at.Add(-by).Format(time.RFC3339Nano)
+		}
+	}
+	if len(records) > 0 {
+		if err := writeRecords(ref, records); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if hasEvents(ref) {
+		age(t, ref, -by)
+	}
+	for _, ext := range []string{transcriptExt, eventsExt} {
+		if info, err := os.Stat(sibling(ref, ext)); err == nil {
+			at := info.ModTime().Add(-by)
+			if err := os.Chtimes(sibling(ref, ext), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 // age moves the events noted so far into the past.
 func age(t *testing.T, ref string, by time.Duration) {
 	t.Helper()
@@ -192,17 +225,17 @@ func TestHookCapture_TwoCopiesOfEveryHookAtOnce(t *testing.T) {
 	}
 }
 
-// A cloud machine may never see another session, so nothing else would remove
-// the notes.
-func TestHookCapture_NotesGoWhenTheTurnEnds(t *testing.T) {
+// The end of a turn can be reported again, by a second copy of the hook or
+// because another hook sent Devin back to work.
+func TestHookCapture_TurnEndsTwice(t *testing.T) {
 	dataDir(t)
 	c := newRepo(t)
 	ref := c.prompt("s1", "p1", "ask")
 	status := toolPayload("s1", "p1", "exec", `{"command":"git status"}`, `{"success":true,"output":"CLEAN"}`)
 	c.send(HookNamePostToolUse, status)
 	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
-	if _, err := os.Stat(sibling(ref, eventsExt)); !os.IsNotExist(err) {
-		t.Errorf("hook events are still on disk: %v", err)
+	if hasEvents(ref) {
+		t.Error("there are two raw copies of the turn")
 	}
 	first := readString(t, ref)
 	c.send(HookNameStop, stopPayload("s1", "p1", "done")) // a late second copy
@@ -210,16 +243,8 @@ func TestHookCapture_NotesGoWhenTheTurnEnds(t *testing.T) {
 		t.Errorf("a repeated stop changed the transcript:\n%s", got)
 	}
 
-	// Another hook may send Devin back to work in the same turn.
-	records := decodeRecords([]byte(first))
-	for i := range records {
-		if at, err := time.Parse(time.RFC3339Nano, records[i].Timestamp); err == nil {
-			records[i].Timestamp = at.Add(-time.Minute).Format(time.RFC3339Nano)
-		}
-	}
-	if err := writeRecords(ref, records); err != nil {
-		t.Fatal(err)
-	}
+	// Later, Devin runs the same command again.
+	backdate(t, ref, time.Minute)
 	c.send(HookNamePostToolUse, status)
 	c.send(HookNameStop, stopPayload("s1", "p1", "really done"))
 	got := visible(t, readString(t, ref))
@@ -257,7 +282,8 @@ func TestLockSession_StaleLockIsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	lockSession(ref)()
+	unlock, _ := lockSession(ref, lockWait)
+	unlock()
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("waited %s for a dead process", took)
 	}
@@ -431,28 +457,18 @@ func TestHookCapture_AbandonedTurnIsRemovedAfterADay(t *testing.T) {
 			c := newRepo(t)
 			ref := c.prompt("s1", "p1", "LOST")
 			c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{"command":"one"}`, `{"output":"STEP1"}`))
-			old := time.Now().Add(-25 * time.Hour)
 			if withTranscript {
 				if err := New().PrepareTranscript(ref); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Chtimes(ref, old, old); err != nil {
-					t.Fatal(err)
-				}
-			} else if err := removeIfPresent(ref); err != nil {
-				t.Fatal(err)
 			}
+			backdate(t, ref, 23*time.Hour)
 			c.hook(HookNameSessionStart, "s2", "")
-			if !hasEvents(ref) {
-				t.Fatal("recent events were removed")
+			if left := c.copies("STEP1"); len(left) == 0 {
+				t.Fatal("removed within a day")
 			}
-			if err := os.Chtimes(sibling(ref, eventsExt), old, old); err != nil {
-				t.Fatal(err)
-			}
-			c.hook(HookNameSessionStart, "s3", "")
-			if hasEvents(ref) {
-				t.Fatal("day-old events are still there")
-			}
+			backdate(t, ref, 2*time.Hour)
+			c.prompt("s2", "q1", "other")
 			if left := c.copies("STEP1"); len(left) != 0 {
 				t.Errorf("raw content is left in %v", left)
 			}
@@ -463,17 +479,13 @@ func TestHookCapture_AbandonedTurnIsRemovedAfterADay(t *testing.T) {
 	}
 }
 
-// An interrupted turn fires no Stop. When the session ends, its notes move to the
-// transcript instead of lying about for a day.
+// An interrupted turn fires no Stop.
 func TestHookCapture_SessionEndDuringATurn(t *testing.T) {
 	dataDir(t)
 	c := newRepo(t)
 	ref := c.prompt("s1", "p1", "ask")
 	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{"command":"one"}`, `{"output":"STEP1"}`))
 	c.hook(HookNameSessionEnd, "s1", "")
-	if hasEvents(ref) {
-		t.Error("the notes are still there")
-	}
 	wantText(t, visible(t, readString(t, ref)), []string{"ask", "STEP1"}, nil)
 }
 
@@ -513,5 +525,369 @@ func TestReadEvents_RefusesALink(t *testing.T) {
 	}
 	if events, err := readEvents(ref); err == nil {
 		t.Errorf("read %v through a link", events)
+	}
+}
+
+// checkpoint does what Entire does at a commit: its checkpoint has the transcript
+// as it is, and it drops its copy.
+func (c *capture) checkpoint(ref string) {
+	c.t.Helper()
+	path := filepath.Join(c.repo, ".git", "entire-sessions", sessionIDFromRef(ref)+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		c.t.Fatal(err)
+	}
+	transcript := readString(c.t, ref)
+	state := fmt.Appendf(nil, `{"checkpoint_transcript_size":%d,"checkpoint_transcript_start":%d}`, len(transcript), strings.Count(transcript, "\n"))
+	if err := os.WriteFile(path, state, 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(c.repo, ".entire", "metadata", sessionIDFromRef(ref))); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// Entire's copy of a finished turn is replaced at the end of the next one, so only
+// a checkpoint makes it safe to remove the turn here.
+func TestHookCapture_FinishedTurnStaysUntilItIsInACheckpoint(t *testing.T) {
+	for name, clean := range map[string]func(*capture){
+		"another session starts": func(c *capture) { c.hook(HookNameSessionStart, "s2", "") },
+		"the session ends":       func(c *capture) { c.hook(HookNameSessionEnd, "s1", "") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "ONE")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+			c.saveStoredCopy("s1", readString(t, ref))
+			clean(c)
+			c.prompt("s1", "p2", "TWO")
+			c.send(HookNameStop, stopPayload("s1", "p2", "done"))
+			got := readString(t, ref)
+			wantText(t, visible(t, got), []string{"ONE", "TWO"}, []string{"earlier checkpoints", "missing here"})
+
+			c.checkpoint(ref)
+			clean(c)
+			if left := slices.Concat(c.copies("ONE"), c.copies("TWO")); len(left) != 0 {
+				t.Errorf("raw content is left in %v", left)
+			}
+			c.prompt("s1", "p3", "THREE")
+			c.send(HookNameStop, stopPayload("s1", "p3", "done"))
+			after := readString(t, ref)
+			wantText(t, visible(t, after), []string{"earlier checkpoints", "THREE"}, []string{"ONE", "TWO", "missing here"})
+			before, now := decodeRecords([]byte(got)), decodeRecords([]byte(after))
+			for i, r := range before {
+				if now[i].ID != r.ID {
+					t.Fatalf("line %d moved", i)
+				}
+			}
+		})
+	}
+}
+
+// Raw text of a turn is kept for a day at most, also in a session that goes on.
+func TestHookCapture_OldTurnsOfARunningSessionExpire(t *testing.T) {
+	for name, committed := range map[string]bool{"committed": true, "not committed": false} {
+		t.Run(name, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "OLD")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+			if committed {
+				c.checkpoint(ref)
+			}
+			backdate(t, ref, 13*time.Hour)
+			c.prompt("s1", "p2", "YOUNGER")
+			c.send(HookNameStop, stopPayload("s1", "p2", "done"))
+			if len(c.copies("OLD")) == 0 {
+				t.Fatal("removed within a day")
+			}
+			backdate(t, ref, 12*time.Hour)
+			before := decodeRecords([]byte(readString(t, ref)))
+			c.prompt("s1", "p3", "NEW")
+			if left := c.copies("OLD"); len(left) != 0 {
+				t.Errorf("raw content is left in %v", left)
+			}
+			c.send(HookNameStop, stopPayload("s1", "p3", "done"))
+			got := readString(t, ref)
+			said, not := "missing here", "earlier checkpoints"
+			if committed {
+				said, not = not, said
+			}
+			wantText(t, visible(t, got), []string{"YOUNGER", "NEW", said}, []string{"OLD", not})
+			for i, r := range decodeRecords([]byte(got))[:len(before)] {
+				if before[i].ID != r.ID {
+					t.Fatalf("line %d moved", i)
+				}
+			}
+		})
+	}
+}
+
+// Entire adds the end of a turn to the checkpoints made during it by writing the
+// whole transcript to them again, so nothing may be cleared just before.
+func TestHookCapture_NothingExpiresBeforeCheckpointsAreFinished(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "OLD")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	backdate(t, ref, 23*time.Hour)
+	c.prompt("s1", "p2", "NEW")
+	path := filepath.Join(c.repo, ".git", "entire-sessions", "s1.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"turn_checkpoint_ids":["a"],"checkpoint_transcript_start":4}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backdate(t, ref, 2*time.Hour)
+	c.send(HookNameStop, stopPayload("s1", "p2", "done"))
+	c.hook(HookNameSessionStart, "s2", "")
+	wantText(t, visible(t, readString(t, ref)), []string{"OLD", "NEW"}, []string{"missing here"})
+	c.prompt("s1", "p3", "NEXT")
+	if left := c.copies("OLD"); len(left) != 0 {
+		t.Errorf("raw content is left in %v", left)
+	}
+}
+
+// A session whose hooks are running is not cleaned up by another one.
+func TestSweepSession_LeavesALockedSession(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ONE")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	c.checkpoint(ref)
+	unlock, ok := lockSession(ref, 0)
+	if !ok {
+		t.Fatal("not locked")
+	}
+	c.hook(HookNameSessionStart, "s2", "")
+	if len(c.copies("ONE")) == 0 {
+		t.Error("removed under a lock")
+	}
+	unlock()
+	c.hook(HookNameSessionStart, "s2", "")
+	if left := c.copies("ONE"); len(left) != 0 {
+		t.Errorf("raw content is left in %v", left)
+	}
+}
+
+// Every hook, and Entire's own reading of the transcript, waits for a hook that is
+// still changing the session.
+func TestHooksWaitForTheLock(t *testing.T) {
+	for name, run := range map[string]func(c *capture, ref string) error{
+		"hook": func(c *capture, _ string) error {
+			_, err := New().ParseHook(HookNamePostToolUse, []byte(toolPayload("s1", "p1", "exec", `{}`, `"OUT"`)))
+			return err
+		},
+		"prepare": func(_ *capture, ref string) error { return New().PrepareTranscript(ref) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "ONE")
+			unlock, ok := lockSession(ref, 0)
+			if !ok {
+				t.Fatal("not locked")
+			}
+			done := make(chan error, 1)
+			go func() { done <- run(c, ref) }()
+			select {
+			case err := <-done:
+				t.Errorf("did not wait: %v", err)
+			case <-time.After(500 * time.Millisecond):
+			}
+			unlock()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// With a store there is nothing to note: it would only be another raw copy.
+func TestHookCapture_NothingIsNotedWithAStore(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	putChain(t, db, "s1", userMsg("u1", "ask"))
+	ref := c.prompt("s1", "p1", "ask")
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{}`, `"OUT"`))
+	if hasEvents(ref) {
+		t.Error("hook events were noted")
+	}
+}
+
+// A store that cannot be read may have the session, so hooks do not replace it.
+func TestHookCapture_UnreadableStoreIsNotReplaced(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	if _, err := db.Exec("ALTER TABLE sessions RENAME TO other"); err != nil {
+		t.Fatal(err)
+	}
+	ref := c.prompt("s1", "p1", "ask")
+	if _, err := New().ParseHook(HookNamePostToolUse, []byte(toolPayload("s1", "p1", "exec", `{}`, `"OUT"`))); err == nil {
+		t.Error("the unreadable store was not reported")
+	}
+	if hasEvents(ref) {
+		t.Error("hook events were noted")
+	}
+}
+
+// Once a transcript is made from hooks it stays so. A store that turns up later
+// names its messages differently, and everything would be there twice.
+func TestHookCapture_LateStoreIsNotMixedIn(t *testing.T) {
+	dir := dataDir(t)
+	c := newRepo(t)
+	c.prompt("s1", "p1", "ONE")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	db := newStore(t, dir, "cli")
+	putChain(t, db, "s1", userMsg("u1", "ONE"), assistantMsg("a1", "done"), userMsg("u2", "TWO"), assistantMsg("a2", "STORED"))
+	ref := c.prompt("s1", "p2", "TWO")
+	c.send(HookNameStop, stopPayload("s1", "p2", "STORED"))
+	got := visible(t, readString(t, ref))
+	for _, s := range []string{`"ONE"`, `"TWO"`, `"STORED"`} {
+		if n := strings.Count(got, s); n != 1 {
+			t.Errorf("%s is there %d times", s, n)
+		}
+	}
+}
+
+func TestNoteEvent_RefusesALink(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.hook(HookNameSessionStart, "s1", "")
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, sibling(ref, eventsExt)); err != nil {
+		t.Skip(err)
+	}
+	_, err := New().ParseHook(HookNamePostToolUse, []byte(toolPayload("s1", "p1", "exec", `{}`, `"OUT"`)))
+	if data := readString(t, other); err == nil || data != "" {
+		t.Errorf("wrote %q through a link: %v", data, err)
+	}
+}
+
+// A crash can cut a line short. The event after it must not be lost with it.
+func TestHookCapture_EventAfterACutLine(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ask")
+	f, err := os.OpenFile(sibling(ref, eventsExt), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"kind":"tool","te`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{}`, `"NEXT"`))
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	wantText(t, visible(t, readString(t, ref)), []string{"NEXT", "could not be read"}, nil)
+}
+
+// Restoring a checkpoint must not cost what was reported since.
+func TestWriteSession_KeepsWhatHooksReported(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ONE")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	saved := readString(t, ref)
+	c.prompt("s1", "p2", "TWO")
+	c.send(HookNameStop, stopPayload("s1", "p2", "done"))
+	if err := New().WriteSession(protocol.AgentSessionJSON{SessionID: "s1", SessionRef: ref, NativeData: []byte(saved)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	got := visible(t, readString(t, ref))
+	for _, s := range []string{`"ONE"`, `"TWO"`} {
+		if n := strings.Count(got, s); n != 1 {
+			t.Errorf("%s is there %d times", s, n)
+		}
+	}
+}
+
+func TestNoteEvent_ShortensInput(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ask")
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "write", `{"file_path":"/r/a.txt","content":"`+strings.Repeat("a line\\n", 200_000)+`"}`, `"ok"`))
+	if info, err := os.Stat(sibling(ref, eventsExt)); err != nil || info.Size() > 2*maxEventText {
+		t.Errorf("events file: %+v, %v", info, err)
+	}
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	if files, _, err := New().ExtractModifiedFiles(ref, 0); err != nil || !slices.Equal(files, []string{"/r/a.txt"}) {
+		t.Errorf("files = %v, %v", files, err)
+	}
+}
+
+// Events can turn up after their transcript was removed. Giving them up must not
+// cost the session its line numbers.
+func TestHookCapture_LateEventExpiresNextToAnIndex(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ONE")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	c.checkpoint(ref)
+	c.hook(HookNameSessionStart, "s2", "")
+	before, _, err := knownRecords(ref)
+	if err != nil || len(before) == 0 || hasContent(before) {
+		t.Fatalf("index = %v, %v", before, err)
+	}
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{}`, `"LATE"`))
+	backdate(t, ref, 25*time.Hour)
+	c.hook(HookNameSessionStart, "s3", "")
+	if left := c.copies("LATE"); len(left) != 0 {
+		t.Errorf("raw content is left in %v", left)
+	}
+	after, _, err := knownRecords(ref)
+	if err != nil || len(after) <= len(before) {
+		t.Fatalf("index = %v, %v", after, err)
+	}
+	for i, r := range before {
+		if after[i].ID != r.ID {
+			t.Fatalf("line %d moved", i)
+		}
+	}
+}
+
+// While a turn is open, a second copy of a hook may still report what a commit
+// has already taken in.
+func TestHookCapture_OpenTurnIsNotRemoved(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ask")
+	step := toolPayload("s1", "p1", "exec", `{}`, `"STEP"`)
+	c.send(HookNamePostToolUse, step)
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	c.checkpoint(ref)
+	c.hook(HookNameSessionStart, "s2", "")
+	c.send(HookNamePostToolUse, step)
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	got := visible(t, readString(t, ref))
+	if n := strings.Count(got, "STEP"); n != 1 {
+		t.Errorf("the tool call is there %d times:\n%s", n, got)
+	}
+	wantText(t, got, []string{"ask"}, []string{"earlier checkpoints"})
+}
+
+// Without prompt IDs a second copy of the prompt's hook looks like another turn.
+func TestHookCapture_PromptWithoutIDReportedTwice(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	c.prompt("s1", "", "first")
+	c.send(HookNameStop, stopPayload("s1", "", "one"))
+	c.prompt("s1", "", "again")
+	ref := c.prompt("s1", "", "again")
+	c.send(HookNameStop, stopPayload("s1", "", "two"))
+	got := visible(t, readString(t, ref))
+	if n := strings.Count(got, `"again"`); n != 1 {
+		t.Errorf("the prompt is there %d times:\n%s", n, got)
 	}
 }

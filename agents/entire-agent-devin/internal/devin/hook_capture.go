@@ -22,11 +22,14 @@ import (
 // have the session, it is used and the notes are dropped, because it has more.
 // Otherwise the transcript is made from the notes, and every turn says so.
 //
+// The transcript is then the only record of the session. It is only added to, and
+// loses a turn only once checkpoints have it or it is a day old (see cleanup.go).
+//
 // The payload fields are from Devin's documentation. No cloud session has been
 // recorded.
 
 // eventsExt holds the noted events, one JSON object per line. Like the
-// transcript it is unredacted. It is removed when the turn ends.
+// transcript it is unredacted. It is removed once the transcript has them.
 const eventsExt = ".events"
 
 // maxEventText is how much of one text of an event is kept.
@@ -57,14 +60,15 @@ type hookEvent struct {
 
 // noteEvent notes a hook event, unless Devin's store has the session. Once one
 // event is noted the next ones are too: the store may only have been late, and
-// what is right is decided when the transcript is written.
+// what is right is decided when the transcript is written. A transcript that was
+// made from hooks goes on that way.
 func noteEvent(sessionRef, kind string, raw hookPayload, payload []byte) error {
 	path := sibling(sessionRef, eventsExt)
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("refusing to write to %s: not a regular file", path)
 		}
-	} else if stored, err := sessionIsStored(sessionIDFromRef(sessionRef)); stored || err != nil {
+	} else if stored, err := sessionIsStored(sessionIDFromRef(sessionRef)); (stored || err != nil) && !madeFromHooks(sessionRef) {
 		return err
 	}
 	sum := sha256.Sum256(payload)
@@ -89,12 +93,13 @@ func noteEvent(sessionRef, kind string, raw hookPayload, payload []byte) error {
 	if err != nil {
 		return err
 	}
-	// One write, so that tools running side by side do not mix their lines.
+	// One write, so that tools running side by side do not mix their lines. It
+	// starts a line, in case the last one was cut short by a crash.
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(line, '\n'))
+	_, err = f.Write(slices.Concat([]byte{'\n'}, line, []byte{'\n'}))
 	return errors.Join(err, f.Close())
 }
 
@@ -199,7 +204,9 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 		return nil, err
 	}
 	var events []hookEvent
-	last := map[string]time.Time{}
+	last := map[string]time.Time{} // when a tool call was last reported
+	reported := map[string]bool{}  // prompts and replies, by turn
+	var before hookEvent           // the last prompt or reply
 	for line := range bytes.Lines(data) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
@@ -210,16 +217,34 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 			events = append(events, hookEvent{Kind: eventBroken, Hash: hashText(string(line))})
 			continue
 		}
-		key := e.Kind + e.Hash
-		seen, repeated := last[key]
-		last[key] = e.Time
-		// A prompt ID names one turn, which has a prompt and a last reply once.
-		if repeated && (e.Kind != eventTool && e.PromptID != "" || e.Time.Sub(seen).Abs() < repeatWindow) {
+		if e.Kind == eventTool {
+			seen, repeated := last[e.Hash]
+			last[e.Hash] = e.Time
+			if repeated && e.Time.Sub(seen).Abs() < repeatWindow {
+				continue
+			}
+			events = append(events, e)
 			continue
 		}
-		events = append(events, e)
+		// A turn has a prompt and a last reply once. If Devin did not name the
+		// turn, both copies of the hook gave it a name of their own.
+		key := e.Kind + e.Hash + e.PromptID
+		copied := e.Kind == before.Kind && e.Hash == before.Hash && e.Time.Sub(before.Time).Abs() < repeatWindow
+		before = e
+		if !copied && !reported[key] {
+			events = append(events, e)
+		}
+		reported[key] = true
 	}
 	return events, nil
+}
+
+// madeFromHooks is called for every tool call, so it decodes no other transcripts.
+func madeFromHooks(sessionRef string) bool {
+	return slices.ContainsFunc([]string{transcriptExt, indexExt}, func(ext string) bool {
+		data, err := os.ReadFile(sibling(sessionRef, ext))
+		return err == nil && bytes.Contains(data, []byte(`"`+hookRecordPrefix)) && slices.ContainsFunc(decodeRecords(data), isHookRecord)
+	})
 }
 
 const hookRecordPrefix = "hook-"
@@ -301,26 +326,37 @@ func changedFile(e hookEvent) string {
 	return input.FilePath
 }
 
-// writeFromEvents brings the transcript up to date from the noted events.
-func writeFromEvents(sessionRef string, existing []record, events []hookEvent) error {
-	records := slices.Clone(existing)
-	if slices.ContainsFunc(records, func(r record) bool { return r.Role == roleCleared }) {
-		// Devin's store could fill these lines again. The hooks cannot.
-		if n := notice("hooks-earlier", "The earlier part of this session is not here. What was saved of it is in its earlier checkpoints."); !idSet(records)[n.ID] {
-			records = append(records, n)
-		}
-	}
-	onFile := make(map[string]record, len(records))
-	for _, r := range records {
+// newRecords returns the records of events that are not in existing yet.
+func newRecords(existing []record, events []hookEvent) []record {
+	onFile := make(map[string]record, len(existing))
+	for _, r := range existing {
 		onFile[r.ID] = r
 	}
-	for _, r := range recordsFromEvents(events, onFile) {
-		if _, ok := onFile[r.ID]; !ok {
-			records = append(records, r)
-		}
-	}
+	return slices.DeleteFunc(recordsFromEvents(events, onFile), func(r record) bool {
+		_, ok := onFile[r.ID]
+		return ok
+	})
+}
+
+// writeFromEvents brings the transcript up to date from the noted events, and
+// removes them.
+func writeFromEvents(sessionRef string, existing []record, events []hookEvent) error {
+	records := slices.Concat(existing, newRecords(existing, events))
 	if err := writeRecords(sessionRef, records); err != nil {
 		return err
+	}
+	// A hook that gave up waiting for the lock may have added one since.
+	events, err := readEvents(sessionRef)
+	if err != nil {
+		return err
+	}
+	if n := len(events); n > 0 && len(newRecords(records, events)) == 0 &&
+		// Without a prompt ID, only this shows that a second copy of the prompt's
+		// hook is one.
+		(events[n-1].Kind != eventPrompt || time.Since(events[n-1].Time) > repeatWindow) {
+		if err := removeIfPresent(sibling(sessionRef, eventsExt)); err != nil {
+			return err
+		}
 	}
 	clearProblem(sessionRef)
 	return nil

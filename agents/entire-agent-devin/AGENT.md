@@ -90,7 +90,7 @@ repository it falls back to `.entire/tmp/entire-devin`. Next to it:
 | `<id>.lines` | The lines of a removed transcript without their content, so that a resumed session keeps its line offsets |
 | `<id>.turn` | The latest turn: when it started, a hash of its prompt, and whether it is still open |
 | `<id>.<hash>.claim` | A prompt that was already reported, for when two copies of a hook run at once |
-| `<id>.events` | Hook events of a session that Devin's store does not have. Unredacted, removed when the turn ends |
+| `<id>.events` | Hook events of a session that Devin's store does not have. Unredacted, removed once they are in the transcript |
 | `<id>.lock` | Held while a hook changes these files: tools run side by side, and hooks can be installed twice |
 | `last-problem.json` | Why the last capture failed |
 
@@ -120,13 +120,23 @@ with no new message in the user's name.
 **Sessions without a store** (`hook_capture.go`). Hook events are noted in
 `<id>.events` until the store turns out to have the session. If it never does, the
 transcript is made from them. Two equal events within two seconds count as one, since
-a tool call has no ID in the payload. The notes are removed when the turn ends. Until
-then nothing else has them, so another session's start leaves them alone for a day. *(Payload fields as documented. No cloud session
-has been recorded.)*
+a tool call has no ID in the payload. Once events are in the transcript, their notes
+are removed. *(Payload fields as documented. No cloud session has been recorded.)*
 
 **Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
 removed once Entire's own copy or a checkpoint has all of it (`cleanup.go`), or after
 a day. Resuming fills the lines again from Devin's store.
+
+A session made from hook events cannot be filled again, and Entire's own copy is
+replaced at the end of every turn. So its transcript is removed only when it has all
+of the events, no turn is open, and Entire's session state says that checkpoints have
+every line (`checkpoint_transcript_start`, with no `turn_checkpoint_ids` left to
+finish). A turn that ended more than a day ago is cleared at the next hook of any
+session, also while its own session goes on. It waits only for a turn whose
+checkpoints Entire has yet to finish, because they get the whole transcript once
+more. A notice says whether earlier checkpoints have what was cleared.
+
+`uninstall-hooks` removes the whole directory.
 
 Lines are [Entire Transcript Format](https://github.com/entireio/cli/blob/main/transcript/README.md)
 with Devin-only data (role, usage, model, changed files) under a `devin` key.

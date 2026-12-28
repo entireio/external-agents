@@ -76,7 +76,8 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	if err := prepareSessionDir(ref); err != nil {
 		return nil, err
 	}
-	defer lockSession(ref)()
+	unlock, locked := lockSession(ref, lockWait)
+	defer unlock()
 	if hookName == HookNamePostToolUse {
 		return nil, noteEvent(ref, eventTool, raw, input) // not a lifecycle event
 	}
@@ -88,15 +89,18 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	}
 	switch hookName {
 	case HookNameSessionStart:
-		sweepSessions(ref)
+		sweepSessions(ref, true)
 		_ = syncBeforeTurn(ref, "")
+		_ = expireTurns(ref, false)
 	case HookNameUserPromptSubmit:
 		if !claimPrompt(ref, raw.PromptID) {
 			return nil, nil // another copy of this hook reported it
 		}
 		event.Prompt = raw.Prompt
 		_ = startTurn(ref, raw.Prompt, raw.PromptID)
+		_ = expireTurns(ref, true)
 		_ = noteEvent(ref, eventPrompt, raw, input)
+		sweepSessions(ref, false)
 	case HookNameStop:
 		// Devin's payloads do not name the model. A missing model must not cost
 		// the turn its checkpoint.
@@ -105,12 +109,13 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		if !endTurn(ref, raw.PromptID) {
 			return nil, nil // another copy of this hook reported it
 		}
+		_ = expireTurns(ref, false)
+		sweepSessions(ref, false)
 	case HookNameSessionEnd:
 		// A turn still open was interrupted: it fires no Stop.
-		if syncBeforeTurn(ref, "") == nil {
-			_ = removeIfPresent(sibling(ref, eventsExt)) // now in the transcript
-		}
-		endSession(ref)
+		_ = syncBeforeTurn(ref, "")
+		_ = expireTurns(ref, false)
+		endSession(ref, locked)
 	}
 	return event, nil
 }
@@ -129,7 +134,6 @@ func endTurn(sessionRef, promptID string) (ended bool) {
 		_ = writeTurn(sessionRef, *t)
 	}
 	if syncEndedTurn(sessionRef, promptID) == nil {
-		_ = removeIfPresent(sibling(sessionRef, eventsExt)) // now in the transcript
 		t.Open = false
 	} else {
 		t.Open, t.Ended, t.EndID = true, time.Now().UTC().Format(time.RFC3339Nano), promptID
@@ -313,8 +317,13 @@ func (a *Agent) InstallHooks(_ bool, force bool) (int, error) {
 }
 
 // UninstallHooks removes Entire hooks from .devin/hooks.v1.json, and the file
-// if nothing else is in it.
+// if nothing else is in it. It also removes what was captured and not redacted:
+// without hooks, nothing else would.
 func (a *Agent) UninstallHooks() error {
+	return errors.Join(uninstallHooks(), removeSessionFiles())
+}
+
+func uninstallHooks() error {
 	path, err := hooksFilePath()
 	if err != nil {
 		return err
