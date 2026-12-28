@@ -146,3 +146,114 @@ func TestUninstallHooks_ClearedTurnThatNeverStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Entire saves a review in one checkpoint and leaves its line count at 0 when
+// files stay uncommitted. Only that makes a finished session count as saved.
+func TestUninstallHooks_ReviewSession(t *testing.T) {
+	for state, saved := range map[string]bool{
+		`{"kind":"agent_review","fully_condensed":true,"checkpoint_ids":["a1"]}`:                              true,
+		`{"kind":"agent_review","fully_condensed":true}`:                                                      false,
+		`{"kind":"agent_review","checkpoint_ids":["a1"]}`:                                                     false,
+		`{"fully_condensed":true,"checkpoint_ids":["a1"],"checkpoint_transcript_start":1}`:                    false,
+		`{"kind":"agent_review","fully_condensed":true,"checkpoint_ids":["a1"],"turn_checkpoint_ids":["a1"]}`: false,
+	} {
+		t.Run(state, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "SECRET")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+			c.checkpoint(ref)
+			if err := os.WriteFile(filepath.Join(c.repo, ".git", "entire-sessions", "s1.json"), []byte(state), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := New().UninstallHooks(); (err == nil) != saved {
+				t.Errorf("error = %v, want saved %t", err, saved)
+			}
+		})
+	}
+}
+
+// Events that no hook has added to the transcript yet are work, too.
+func TestUninstallHooks_OnlyEvents(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "SECRET")
+	if err := removeIfPresent(ref); err != nil {
+		t.Fatal(err)
+	}
+	if !hasEvents(ref) {
+		t.Fatal("the prompt is not among the events")
+	}
+	if err := New().UninstallHooks(); err == nil {
+		t.Error("nothing stopped the removal")
+	}
+	if left := c.copies("SECRET"); len(left) != 1 {
+		t.Errorf("the only record is in %v", left)
+	}
+}
+
+// A hook that is running may be about to record more.
+func TestUninstallHooks_SessionInUse(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "SECRET")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	c.checkpoint(ref)
+	unlock, ok := lockSession(ref, 0)
+	if !ok {
+		t.Fatal("not locked")
+	}
+	if err := New().UninstallHooks(); err == nil {
+		t.Error("nothing stopped the removal")
+	}
+	unlock()
+	if err := New().UninstallHooks(); err != nil {
+		t.Error(err)
+	}
+}
+
+// Sessions that were read from Devin's store, which is gone since.
+func TestUninstallHooks_StoreIsGone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*capture, string)
+		saved  bool
+	}{
+		"not saved":   {func(*capture, string) {}, false},
+		"checkpoint":  {func(c *capture, ref string) { c.checkpoint(ref) }, true},
+		"a day later": {func(c *capture, ref string) { backdate(c.t, ref, 25*time.Hour) }, true},
+		"no content":  {func(c *capture, ref string) { c.empty(ref) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := dataDir(t)
+			db := newStore(t, dir, "cli")
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+			if _, err := c.stop("s1"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("DELETE FROM sessions"); err != nil {
+				t.Fatal(err)
+			}
+			tc.change(c, ref)
+			if err := New().UninstallHooks(); (err == nil) != tc.saved {
+				t.Errorf("error = %v, want saved %t", err, tc.saved)
+			}
+		})
+	}
+}
+
+func (c *capture) empty(ref string) {
+	c.t.Helper()
+	records, err := readRecords(ref)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for i := range records {
+		records[i] = records[i].clear()
+	}
+	if err := writeRecords(ref, records); err != nil {
+		c.t.Fatal(err)
+	}
+}
