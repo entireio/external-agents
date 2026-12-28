@@ -39,6 +39,9 @@ func (a *Agent) ImportSessions(req protocol.ImportSessionsRequest) (protocol.Imp
 	leaveOut := func(id, reason string) {
 		resp.LeftOut = append(resp.LeftOut, protocol.LeftOutSession{SessionID: id, Reason: reason})
 	}
+	if req.Cloud {
+		return importCloudSessions(req)
+	}
 	ids := req.SessionIDs
 	if len(ids) == 0 {
 		stored, err := storedSessions(req.Since)
@@ -105,32 +108,39 @@ func importSession(id string, named bool, here *repository, dir string) (session
 			return session, err.Error(), nil //nolint:nilerr // the reason is the answer
 		}
 	}
-	records, turns, leftOut := s.importTurns(here, named)
+	records, turns, leftOut := s.importTurns(here, named, notice("imported",
+		"This session was imported afterwards. It edited no files in other folders, as far as Devin recorded, but anything else it did or read there is included."))
 	if len(turns) == 0 {
 		return session, noEditsHere, nil
 	}
-	data, err := encodeRecords(records)
-	if errors.Is(err, errTooLong) {
-		return session, "is too long", nil
-	}
-	if err != nil {
-		return session, "", err
-	}
-	path := filepath.Join(dir, id+transcriptExt)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return session, "", err
-	}
-	_, err = file.Write(data)
-	if err := errors.Join(err, file.Close()); err != nil {
-		return session, "", err
+	path, reason, err := writeImport(dir, id, records)
+	if err != nil || reason != "" {
+		return session, reason, err
 	}
 	return protocol.ImportedSession{SessionID: id, SessionFile: path, Turns: turns, TurnsLeftOut: leftOut}, "", nil
 }
 
+// writeImport writes a session's transcript to a new file in dir.
+func writeImport(dir, id string, records []record) (path, reason string, err error) {
+	data, err := encodeRecords(records)
+	if errors.Is(err, errTooLong) {
+		return "", "is too long", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	path = filepath.Join(dir, id+transcriptExt)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", "", err
+	}
+	_, err = file.Write(data)
+	return path, "", errors.Join(err, file.Close())
+}
+
 // importTurns returns the lines to import and the turns in them. A turn goes from
-// one prompt the user typed to the next.
-func (s *storedSession) importTurns(here *repository, whole bool) (records []record, turns []protocol.ImportedTurn, leftOut int) {
+// one prompt the user typed to the next. A whole session ends with the notice last.
+func (s *storedSession) importTurns(here *repository, whole bool, last record) (records []record, turns []protocol.ImportedTurn, leftOut int) {
 	isPrompt := func(r record) bool { return r.Role == roleUser && !r.Synthetic }
 	for rest := s.records; len(rest) > 0; {
 		n := 1 + slices.IndexFunc(rest[1:], isPrompt)
@@ -152,8 +162,7 @@ func (s *storedSession) importTurns(here *repository, whole bool) (records []rec
 			continue // what came before the first prompt
 		}
 		if whole && len(rest) == 0 {
-			records = append(records, notice("imported",
-				"This session was imported afterwards. It edited no files in other folders, as far as Devin recorded, but anything else it did or read there is included."))
+			records = append(records, last)
 		}
 		turns = append(turns, protocol.ImportedTurn{
 			ID: part[0].ID, LineStart: start, LineEnd: len(records),
@@ -200,12 +209,17 @@ func lastModel(records []record) string {
 	return ""
 }
 
-// writtenAt is when Devin says it wrote the message, or else when it stored it.
+// writtenAt is when Devin says it wrote the message, or else when it stored it. It
+// is "" if that is no date that fits in JSON, which would cost the whole import.
 func (r record) writtenAt() string {
-	if !r.Created.IsZero() {
-		return r.Created.UTC().Format(time.RFC3339Nano)
+	at := r.Created
+	if at.IsZero() {
+		at, _ = time.Parse(time.RFC3339Nano, r.Timestamp)
 	}
-	return r.Timestamp
+	if _, err := at.UTC().MarshalText(); err != nil || at.IsZero() {
+		return ""
+	}
+	return at.UTC().Format(time.RFC3339Nano)
 }
 
 type sessionEntry struct {

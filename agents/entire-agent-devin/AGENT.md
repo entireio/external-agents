@@ -174,6 +174,14 @@ repeats the check and adds newer messages, and the first hook removes its conten
 turns keep their lines without content. By name the rules of attach apply. Sessions
 that hooks recorded or the user attached are left out.
 
+**Cloud import.** With `cloud` in the request, `import-sessions` reads sessions from
+Devin's API v3 (`cloud.go`). Unproven: it follows https://docs.devin.ai/v3-openapi.json
+and has only run against a stand-in server. Not documented there: the unit of times,
+rate limits, whether session IDs equal those that hooks report, and the address of the
+API for organizations with a domain of their own. An error at any point imports
+nothing. The host is a variable only so that tests can replace it, also when linking:
+`-ldflags "-X …/internal/devin.cloudAPI=http://127.0.0.1:1234"`.
+
 ## Capabilities
 
 | Capability | Declared | Why |
@@ -183,6 +191,7 @@ that hooks recorded or the user attached are left out.
 | transcript_preparer | yes | Builds the transcript from the store |
 | transcript_fetcher | yes | For `entire session attach`. Entire 0.14.1 ignores it |
 | session_importer | yes | For `entire import devin`. Entire 0.14.1 ignores it |
+| cloud_session_importer | yes | For `entire import devin --cloud`. Entire 0.14.1 ignores it |
 | token_calculator | yes | Per-call metrics |
 | compact_transcript | yes | Entire Transcript Format |
 | uses_terminal | yes | |
