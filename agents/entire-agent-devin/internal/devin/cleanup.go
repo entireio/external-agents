@@ -3,8 +3,10 @@ package devin
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,8 +30,8 @@ const (
 )
 
 const (
-	// unsavedTranscriptAge is how long a transcript that Entire has not copied
-	// is kept, so that a commit made after an interrupted turn still has it.
+	// unsavedTranscriptAge is how long a transcript that Entire has not saved is
+	// kept, so that a commit made after an interrupted turn still has it.
 	unsavedTranscriptAge = 24 * time.Hour
 	indexAge             = 30 * 24 * time.Hour
 )
@@ -41,28 +43,70 @@ func sibling(sessionRef, ext string) string {
 // savedByEntire reports whether Entire holds the transcript as it is now. It
 // copies it at the end of every turn, builds later checkpoints from that copy
 // when the transcript is gone, and drops the copy once a checkpoint has it all.
-//
-// Hook events noted during a turn (see hook_capture.go) are not in a copy that is
-// certain to have them all until the turn ends and they are removed.
 func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
-	if hasEvents(sessionRef) {
+	records, err := readRecords(sessionRef)
+	if err != nil {
 		return false
+	}
+	if onlyFromHooks(sessionRef, records) {
+		return hooksInCheckpoint(sessionRef, records)
 	}
 	if transcript.Size() == 0 {
 		return true
 	}
-	id := sessionIDFromRef(sessionRef)
-	stored, err := os.Stat(filepath.Join(protocol.RepoRoot(), ".entire", "metadata", id, "full.jsonl"))
+	stored, err := os.Stat(filepath.Join(protocol.RepoRoot(), ".entire", "metadata", sessionIDFromRef(sessionRef), "full.jsonl"))
 	if err == nil && stored.Size() > 0 {
 		return !stored.ModTime().Before(transcript.ModTime())
 	}
-	// Entire's session state is not part of the protocol. If it changes, this
-	// only means that the transcript is kept for unsavedTranscriptAge.
-	var state struct {
-		CheckpointTranscriptSize int64 `json:"checkpoint_transcript_size"`
+	return readEntireState(sessionRef).CheckpointTranscriptSize == transcript.Size()
+}
+
+// entireState is what is read of Entire's own state for a session. That is not
+// part of the protocol. If it changes, this only means that transcripts are kept
+// for unsavedTranscriptAge.
+type entireState struct {
+	// CheckpointTranscriptSize and CheckpointTranscriptStart are the bytes and
+	// lines of the transcript that checkpoints have.
+	CheckpointTranscriptSize  int64 `json:"checkpoint_transcript_size"`
+	CheckpointTranscriptStart int   `json:"checkpoint_transcript_start"`
+	// TurnCheckpointIDs are checkpoints made during a turn, until its end is
+	// added to them.
+	TurnCheckpointIDs []string `json:"turn_checkpoint_ids"`
+}
+
+func readEntireState(sessionRef string) (state entireState) {
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(sessionRef)), "entire-sessions", sessionIDFromRef(sessionRef)+".json"))
+	if err != nil || json.Unmarshal(data, &state) != nil {
+		return entireState{CheckpointTranscriptSize: -1}
 	}
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(sessionRef)), "entire-sessions", id+".json"))
-	return err == nil && json.Unmarshal(data, &state) == nil && state.CheckpointTranscriptSize == transcript.Size()
+	return state
+}
+
+// onlyFromHooks reports whether a session was recorded from hook events (see
+// hook_capture.go), so that nothing can bring its transcript back.
+func onlyFromHooks(sessionRef string, records []record) bool {
+	return hasEvents(sessionRef) || slices.ContainsFunc(records, isHookRecord)
+}
+
+// hooksInCheckpoint reports whether checkpoints have everything the hooks
+// reported. Entire's copy of the transcript is not enough: the next turn's
+// replaces it.
+func hooksInCheckpoint(sessionRef string, records []record) bool {
+	if t := readTurn(sessionRef); t != nil && t.Open {
+		return false // its checkpoints get the transcript once more when it ends
+	}
+	events, err := readEvents(sessionRef)
+	if err != nil || len(newRecords(records, events)) > 0 {
+		return false
+	}
+	state := readEntireState(sessionRef)
+	return !hasContent(records) || state.CheckpointTranscriptStart == len(records) && len(state.TurnCheckpointIDs) == 0
+}
+
+func hasContent(records []record) bool {
+	return slices.ContainsFunc(records, func(r record) bool {
+		return r.Role != roleNotice && r.Role != roleWithheld && r.Role != roleCleared
+	})
 }
 
 func hasEvents(sessionRef string) bool {
@@ -70,23 +114,18 @@ func hasEvents(sessionRef string) bool {
 	return err == nil
 }
 
-// removeTranscript replaces a transcript with its index. If hook events are
-// removed with it, the index says so, unless Devin's store has the session and
-// can bring them back.
+// removeTranscript replaces a transcript that Entire has saved, or that is too
+// old, with its index.
 func removeTranscript(sessionRef string) error {
-	records, err := readRecords(sessionRef)
+	records, _, err := knownRecords(sessionRef)
 	if err != nil {
 		return err
 	}
-	if stored, err := sessionIsStored(sessionIDFromRef(sessionRef)); hasEvents(sessionRef) && (!stored || err != nil) {
-		n := notice("hooks-expired-"+time.Now().UTC().Format("20060102T150405"),
-			"Incomplete: part of this session is missing here. A turn did not end, and what had been recorded of it was removed after a day.")
-		records = append(records, n)
+	if onlyFromHooks(sessionRef, records) && hasContent(records) {
+		records = append(records, savedNotice())
 	}
-	for i, r := range records {
-		if r.Role != roleNotice && r.Role != roleWithheld {
-			records[i] = record{ID: r.ID, Role: roleCleared}
-		}
+	for i := range records {
+		records[i] = records[i].clear()
 	}
 	data, err := encodeRecords(records)
 	if err != nil {
@@ -98,6 +137,90 @@ func removeTranscript(sessionRef string) error {
 	return errors.Join(removeIfPresent(sessionRef), removeIfPresent(sibling(sessionRef, eventsExt)))
 }
 
+// savedNotice and expiredNotice stand for content that nothing can bring back
+// here.
+func savedNotice() record {
+	return notice("hooks-earlier-"+noticeTime(), "The earlier part of this session is not here. It is in the session's earlier checkpoints.")
+}
+
+func expiredNotice() record {
+	return notice("hooks-expired-"+noticeTime(), "Incomplete: an earlier part of this session is missing here. No checkpoint was known to have all of it, and the record of it was removed after a day.")
+}
+
+func noticeTime() string {
+	return time.Now().UTC().Format("20060102T150405.000000")
+}
+
+// clear returns r without its content.
+func (r record) clear() record {
+	if r.Role == roleNotice || r.Role == roleWithheld {
+		return r
+	}
+	return record{ID: r.ID, Role: roleCleared}
+}
+
+// expireTurns clears the turns of a session recorded from hooks that ended more
+// than unsavedTranscriptAge ago, whatever happened in the session since. prompted
+// is true when the session's next turn starts.
+func expireTurns(sessionRef string, prompted bool) error {
+	records, _, err := knownRecords(sessionRef)
+	if err != nil || !onlyFromHooks(sessionRef, records) {
+		return err
+	}
+	cutoff := time.Now().Add(-unsavedTranscriptAge)
+	if events, err := readEvents(sessionRef); err != nil {
+		return err
+	} else if len(events) > 0 && events[len(events)-1].Time.Before(cutoff) {
+		// Left by a session that was killed, with no hook to add them.
+		if stored, err := sessionIsStored(sessionIDFromRef(sessionRef)); err == nil && stored && !slices.ContainsFunc(records, isHookRecord) {
+			return removeIfPresent(sibling(sessionRef, eventsExt))
+		}
+		if err := writeFromEvents(sessionRef, records, events); err != nil {
+			return err
+		}
+		if records, _, err = knownRecords(sessionRef); err != nil {
+			return err
+		}
+	}
+	state := readEntireState(sessionRef)
+	var expired []int
+	var turn []int // the content of one turn
+	var ended time.Time
+	end := func() {
+		if !ended.IsZero() && ended.Before(cutoff) {
+			expired = append(expired, turn...)
+		}
+		turn, ended = nil, time.Time{}
+	}
+	for i, r := range records {
+		if r.Role == roleUser {
+			end()
+		}
+		if hasContent(records[i : i+1]) {
+			turn = append(turn, i)
+			if at, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil && at.After(ended) {
+				ended = at
+			}
+		}
+	}
+	if len(state.TurnCheckpointIDs) > 0 && !prompted && !ended.Before(cutoff) {
+		return nil // these checkpoints get the transcript once more when the turn ends
+	}
+	end()
+	if len(expired) == 0 {
+		return nil
+	}
+	for _, i := range expired {
+		records[i] = records[i].clear()
+	}
+	if expired[len(expired)-1] < state.CheckpointTranscriptStart && len(state.TurnCheckpointIDs) == 0 {
+		records = append(records, savedNotice())
+	} else {
+		records = append(records, expiredNotice())
+	}
+	return writeRecords(sessionRef, records)
+}
+
 func removeIfPresent(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -106,23 +229,26 @@ func removeIfPresent(path string) error {
 }
 
 // endSession removes the transcript of a session that ended, unless Entire has
-// yet to copy it. sweepSessions gets what is left.
-func endSession(sessionRef string) {
+// yet to save it. sweepSessions gets what is left. locked is false if another
+// hook may be changing the session's files.
+func endSession(sessionRef string, locked bool) {
 	_ = os.Remove(sibling(sessionRef, turnExt))
 	if claims, err := filepath.Glob(sibling(sessionRef, ".*"+claimExt)); err == nil {
 		for _, claim := range claims {
 			_ = os.Remove(claim)
 		}
 	}
-	if info, err := os.Lstat(sessionRef); err == nil && info.Mode().IsRegular() && savedByEntire(sessionRef, info) {
+	if info, err := os.Lstat(sessionRef); locked && err == nil && info.Mode().IsRegular() && savedByEntire(sessionRef, info) {
 		_ = removeTranscript(sessionRef)
 	}
 }
 
 // sweepSessions removes transcripts left by sessions other than current that
 // ended without a hook, such as a killed process. Best-effort. A session that is
-// in fact still open gets its transcript back from Devin's store.
-func sweepSessions(current string) {
+// in fact still open gets its transcript back from Devin's store. One recorded
+// from hooks cannot, so its turns go only once checkpoints have them or they are
+// too old. If starting is false, only what is too old is removed.
+func sweepSessions(current string, starting bool) {
 	dir := filepath.Dir(current)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -136,29 +262,60 @@ func sweepSessions(current string) {
 		}
 		age := time.Since(info.ModTime())
 		switch filepath.Ext(path) {
-		case transcriptExt:
-			if events, err := os.Lstat(sibling(path, eventsExt)); err == nil {
-				age = min(age, time.Since(events.ModTime()))
-			}
-			if savedByEntire(path, info) || age > unsavedTranscriptAge {
-				_ = removeTranscript(path)
-			}
-		case eventsExt:
-			// Normally removed with the transcript, which says that they are gone.
-			ref := sibling(path, transcriptExt)
-			if _, err := os.Lstat(ref); errors.Is(err, os.ErrNotExist) && age > unsavedTranscriptAge {
-				_ = removeTranscript(ref)
-			}
+		case transcriptExt, eventsExt:
+			sweepSession(sibling(path, transcriptExt), starting)
 		case indexExt, turnExt:
 			if age > indexAge {
 				_ = os.Remove(path)
 			}
-		default: // a claim, or a temporary file left by a crash
+		default: // a claim, a lock, or a temporary file left by a crash
 			if age > unsavedTranscriptAge {
 				_ = os.Remove(path)
 			}
 		}
 	}
+}
+
+func sweepSession(sessionRef string, starting bool) {
+	unlock, ok := lockSession(sessionRef, 0)
+	if !ok {
+		return // its hooks are running
+	}
+	defer unlock()
+	records, _, err := knownRecords(sessionRef)
+	if err != nil {
+		return
+	}
+	fromHooks := onlyFromHooks(sessionRef, records)
+	if fromHooks {
+		if expireTurns(sessionRef, false) != nil {
+			return
+		}
+	}
+	info, err := os.Lstat(sessionRef)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	if starting && savedByEntire(sessionRef, info) || !fromHooks && time.Since(info.ModTime()) > unsavedTranscriptAge {
+		_ = removeTranscript(sessionRef)
+	}
+}
+
+// removeSessionFiles removes everything this agent keeps for the repository and
+// its worktrees.
+func removeSessionFiles() error {
+	ref, err := sessionRefForID("any")
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(ref)
+	if err := refuseLinks(ref); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove captured sessions: %w", err)
+	}
+	return nil
 }
 
 // problemFile records the last capture failure, for setup checks: Entire

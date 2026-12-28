@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
@@ -138,10 +139,32 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 	if err := prepareSessionDir(session.SessionRef); err != nil {
 		return err
 	}
-	if err := atomicWriteFile(session.SessionRef, session.NativeData, 0o600); err != nil {
+	unlock, _ := lockSession(session.SessionRef, lockWait)
+	defer unlock()
+	data, err := keepFromHooks(session.SessionRef, session.NativeData)
+	if err != nil {
+		return err
+	}
+	if err := atomicWriteFile(session.SessionRef, data, 0o600); err != nil {
 		return fmt.Errorf("failed to write transcript: %w", err)
 	}
 	return nil
+}
+
+// keepFromHooks adds to a restored transcript what it lacks of a session that was
+// recorded from hooks here. Nothing else has it.
+func keepFromHooks(sessionRef string, restored []byte) ([]byte, error) {
+	existing, _, err := knownRecords(sessionRef)
+	if err != nil || !onlyFromHooks(sessionRef, existing) {
+		return restored, err
+	}
+	records := decodeRecords(restored)
+	has := idSet(records)
+	missing := slices.DeleteFunc(existing, func(r record) bool { return has[r.ID] })
+	if !hasContent(missing) {
+		return restored, nil
+	}
+	return encodeRecords(slices.Concat(records, missing))
 }
 
 // ReadTranscript reads the raw transcript bytes for a session.

@@ -103,7 +103,8 @@ func (a *Agent) PrepareTranscript(sessionRef string) error {
 	if err := prepareSessionDir(sessionRef); err != nil {
 		return err
 	}
-	defer lockSession(sessionRef)()
+	unlock, _ := lockSession(sessionRef, lockWait)
+	defer unlock()
 	err := syncOpenTurn(sessionRef)
 	if err == nil {
 		return nil

@@ -41,8 +41,14 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   removed when the session ends and Entire has its content. After a killed session
   that happens at the next session start, or a day later if Entire had not copied
   the last turn. If no Devin session starts in the repository again, it stays.
-  Where hooks are the only source (see below), a turn that never ended is given up
-  after that day, and the transcript says so.
+  Where hooks are the only source (see below), nothing could bring this copy back.
+  So a turn stays until a commit's checkpoint has it and the session is over. If that
+  takes more than a day, the turn is removed by the next hook that runs in this
+  repository, and the transcript says that it is missing. If no Devin hook runs here
+  again, it stays.
+- Removing Entire's Devin hooks (`entire disable --uninstall`) deletes
+  `.git/entire-devin/`. It holds the sessions of all worktrees of the repository,
+  including turns that are not committed yet.
 - As with every agent, Entire's CLI keeps an unredacted copy of its own in
   `.entire/metadata/<session>/` until the work is committed.
 - Only what Devin did in this repository. A session that began elsewhere, or before
@@ -65,7 +71,8 @@ until that session is captured again.
   the transcript is made from what hooks report: prompts, tool calls with their
   output, and the last reply of each turn. What Devin wrote in between, its thinking,
   the model and token counts are missing, and each turn says so. The same command run
-  twice within two seconds is saved once. Images are left out. This follows Devin's
+  twice within two seconds is saved once. Images and other long base64 data are left
+  out. This follows Devin's
   documentation and has not been tried in a cloud session. Devin's
   documentation describes hooks from plugins in the cloud. Whether a repository's own
   hooks run there is not known, so a plugin should declare them.

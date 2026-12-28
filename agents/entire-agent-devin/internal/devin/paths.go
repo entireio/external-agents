@@ -89,6 +89,16 @@ func gitCommonDir(repoPath string) string {
 // refuses links, which nothing legitimate puts there and which would carry the
 // unredacted transcript somewhere else.
 func prepareSessionDir(sessionRef string) error {
+	if err := refuseLinks(sessionRef); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(sessionRef), 0o700); err != nil {
+		return fmt.Errorf("create transcript directory: %w", err)
+	}
+	return nil
+}
+
+func refuseLinks(sessionRef string) error {
 	dir := filepath.Dir(sessionRef)
 	paths := []string{sessionRef, dir}
 	if entireTmp := filepath.Dir(dir); filepath.Base(entireTmp) == "tmp" && filepath.Base(filepath.Dir(entireTmp)) == ".entire" {
@@ -96,11 +106,8 @@ func prepareSessionDir(sessionRef string) error {
 	}
 	for _, path := range paths {
 		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to write a transcript through the link %s", path)
+			return fmt.Errorf("refusing to change a transcript through the link %s", path)
 		}
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create transcript directory: %w", err)
 	}
 	return nil
 }
