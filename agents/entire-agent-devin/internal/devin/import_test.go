@@ -202,3 +202,20 @@ func TestImportSessions_NoStore(t *testing.T) {
 		t.Errorf("reason = %q", got)
 	}
 }
+
+func TestWrittenAt(t *testing.T) {
+	late := time.Date(9999, 12, 31, 23, 0, 0, 0, time.FixedZone("", -5*3600)) // the year 10000 in UTC
+	for want, r := range map[string]record{
+		"2026-12-27T01:11:56Z": {Timestamp: "2026-12-27T03:11:56+02:00"},
+		"2026-12-27T01:11:57Z": {Timestamp: "x", Created: time.Date(2026, 12, 27, 1, 11, 57, 0, time.UTC)},
+	} {
+		if got := r.writtenAt(); got != want {
+			t.Errorf("%+v: %q, want %q", r, got, want)
+		}
+	}
+	for _, r := range []record{{}, {Timestamp: "11970-01-01T00:00:00Z"}, {Created: late}} {
+		if got := r.writtenAt(); got != "" {
+			t.Errorf("%+v: %q", r, got)
+		}
+	}
+}

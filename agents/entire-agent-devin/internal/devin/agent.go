@@ -50,14 +50,15 @@ func (a *Agent) Info() protocol.InfoResponse {
 			HookNamePostToolUse,
 		},
 		Capabilities: protocol.DeclaredCapabilities{
-			Hooks:              true,
-			TranscriptAnalyzer: true,
-			TranscriptPreparer: true,
-			TranscriptFetcher:  true,
-			SessionImporter:    true,
-			TokenCalculator:    true,
-			CompactTranscript:  true,
-			UsesTerminal:       true,
+			Hooks:                true,
+			TranscriptAnalyzer:   true,
+			TranscriptPreparer:   true,
+			TranscriptFetcher:    true,
+			SessionImporter:      true,
+			CloudSessionImporter: true,
+			TokenCalculator:      true,
+			CompactTranscript:    true,
+			UsesTerminal:         true,
 		},
 	}
 }

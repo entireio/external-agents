@@ -13,6 +13,7 @@ type DeclaredCapabilities struct {
 	TranscriptPreparer     bool `json:"transcript_preparer"`
 	TranscriptFetcher      bool `json:"transcript_fetcher"`
 	SessionImporter        bool `json:"session_importer"`
+	CloudSessionImporter   bool `json:"cloud_session_importer"`
 	TokenCalculator        bool `json:"token_calculator"`
 	CompactTranscript      bool `json:"compact_transcript"`
 	TextGenerator          bool `json:"text_generator"`
@@ -150,11 +151,23 @@ type ImportSessionsRequest struct {
 	SessionIDs []string  `json:"session_ids,omitempty"`
 	// OutputDir is an existing directory for the transcripts.
 	OutputDir string `json:"output_dir"`
+	// Cloud asks for sessions in the agent's cloud instead of on this machine.
+	Cloud bool `json:"cloud,omitempty"`
 }
 
 type ImportSessionsResponse struct {
 	Sessions []ImportedSession `json:"sessions"`
 	LeftOut  []LeftOutSession  `json:"left_out"`
+	// Available lists cloud sessions that can be imported by name.
+	Available []AvailableSession `json:"available,omitempty"`
+	// People is how many different people wrote in the cloud sessions, at least.
+	People int `json:"people,omitempty"`
+}
+
+type AvailableSession struct {
+	SessionID string `json:"session_id"`
+	Title     string `json:"title,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 type ImportedSession struct {
