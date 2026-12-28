@@ -1486,3 +1486,21 @@ func TestCapture_OlderPromptWithReminderIsLeftOut(t *testing.T) {
 	}
 	wantText(t, got, []string{"HERE", "third", "DONE", "2 earlier messages"}, []string{"ELSEWHERE"})
 }
+
+func TestLeaveForLater(t *testing.T) {
+	user := func(id, text string) record { return record{ID: id, Role: roleUser, Text: text} }
+	summary := record{ID: "c", Role: roleUser, Text: compactedText, Synthetic: true}
+	for name, tc := range map[string]struct {
+		current []record
+		want    int
+	}{
+		"the prompt":              {[]record{user("u1", "ask")}, 0},
+		"a prompt on file":        {[]record{user("old", "other"), user("u1", "ask")}, 1},
+		"the same prompt on file": {[]record{user("old", "ask")}, 1},
+		"before a compaction":     {[]record{user("u1", "ask"), summary}, 2},
+	} {
+		if got := (*turn)(nil).leaveForLater(tc.current, map[string]bool{"old": true}, "ask"); got != tc.want {
+			t.Errorf("%s: got %d, want %d", name, got, tc.want)
+		}
+	}
+}

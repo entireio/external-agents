@@ -95,7 +95,7 @@ func importSession(id string, named bool, here *repository, dir string) (session
 	}
 	s, err := loadSession(id)
 	switch {
-	case errors.Is(err, errSessionNotFound) || errors.Is(err, errNoStore):
+	case errors.Is(err, errSessionNotFound):
 		return session, "is not on this machine", nil
 	case err != nil:
 		return session, couldNotBeRead, nil //nolint:nilerr // one bad session does not stop the others

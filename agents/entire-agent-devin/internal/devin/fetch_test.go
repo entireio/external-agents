@@ -269,6 +269,31 @@ func TestFetchTranscript_Declined(t *testing.T) {
 	}
 }
 
+// A hook is writing the same files.
+func TestFetchTranscript_SessionInUse(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	putChain(t, db, "s1", append([]string{userMsg("u1", "ask")}, editMsgs("e1", filepath.Join(c.repo, "a.txt"))...)...)
+	ref, err := sessionRefForID("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareSessionDir(ref); err != nil {
+		t.Fatal(err)
+	}
+	unlock, ok := lockSession(ref, 0)
+	if !ok {
+		t.Fatal("no lock")
+	}
+	defer unlock()
+	if _, err := New().FetchTranscript("s1"); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(ref); !os.IsNotExist(err) {
+		t.Errorf("the transcript was written without the lock: %v", err)
+	}
+}
+
 func TestFetchTranscript_NothingShowsWhere(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	c := newRepo(t)
