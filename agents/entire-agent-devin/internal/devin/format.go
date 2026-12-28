@@ -62,19 +62,10 @@ type nativeMetadata struct {
 // messages) get a type readers skip, except on the first line, which must be a
 // user or assistant line for the format to be recognized.
 func toLines(records []record) []transcriptLine {
-	calls := map[string]bool{}
-	results := map[string]*toolResult{}
-	for _, r := range records {
-		for _, call := range r.ToolCalls {
-			calls[call.ID] = true
-		}
-		if r.Role == roleTool {
-			status := "success"
-			if r.Failed {
-				status = "error"
-			}
-			results[r.ToolCallID] = &toolResult{Output: r.Text, Status: status}
-		}
+	answers := toolAnswers(records)
+	nested := map[int]bool{}
+	for _, i := range answers {
+		nested[i] = true
 	}
 
 	lines := make([]transcriptLine, 0, len(records))
@@ -97,16 +88,19 @@ func toLines(records []record) []transcriptLine {
 			if r.Text != "" {
 				line.Content = append(line.Content, contentBlock{Type: "text", Text: r.Text})
 			}
-			for _, call := range r.ToolCalls {
-				result := results[call.ID]
-				if result == nil {
-					result = call.Result
+			for j, call := range r.ToolCalls {
+				result := call.Result
+				if answer, ok := answers[callPosition{i, j}]; ok {
+					result = &toolResult{Output: records[answer].Text, Status: "success"}
+					if records[answer].Failed {
+						result.Status = "error"
+					}
 				}
 				line.Content = append(line.Content, contentBlock{
 					Type: "tool_use", ID: call.ID, Name: call.Name, Input: call.Input, Result: result,
 				})
 			}
-		case r.Role != roleTool || !calls[r.ToolCallID]:
+		case !nested[i]:
 			line.Devin.Text = r.Text
 		}
 		if len(line.Content) == 0 && i > 0 {
@@ -137,8 +131,6 @@ func encodeRecords(records []record) ([]byte, error) {
 // offset; a line that does not parse yields a zero record so offsets hold.
 func decodeRecords(data []byte) []record {
 	var records []record
-	results := map[string]*toolResult{}
-	answered := map[string]bool{}
 	for raw := range bytes.SplitSeq(data, []byte("\n")) {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
@@ -159,24 +151,16 @@ func decodeRecords(data []byte) []record {
 				r.Text = block.Text
 				continue
 			}
-			r.ToolCalls = append(r.ToolCalls, recordToolCall{ID: block.ID, Name: block.Name, Input: block.Input})
-			if block.Result != nil {
-				results[block.ID] = block.Result
-			}
+			r.ToolCalls = append(r.ToolCalls, recordToolCall{ID: block.ID, Name: block.Name, Input: block.Input, Result: block.Result})
 		}
 		records = append(records, r)
 	}
-	for i, r := range records {
-		if result := results[r.ToolCallID]; result != nil && r.Role == roleTool {
-			records[i].Text = result.Output
-			answered[r.ToolCallID] = true
-		}
-	}
-	for _, r := range records {
-		for i, call := range r.ToolCalls {
-			if !answered[call.ID] {
-				r.ToolCalls[i].Result = results[call.ID]
-			}
+	// A result nested in its call moves back to its own record.
+	for pos, answer := range toolAnswers(records) {
+		call := &records[pos.record].ToolCalls[pos.call]
+		if call.Result != nil {
+			records[answer].Text = call.Result.Output
+			call.Result = nil
 		}
 	}
 	return records

@@ -136,12 +136,16 @@ func syncTranscript(sessionRef string) error {
 	return syncRecords(sessionRef, func(current []record) []record { return current })
 }
 
-// syncBeforeTurn records everything before the turn that prompt starts. Devin
-// may already have stored that prompt; it belongs to the turn, not before it.
-func syncBeforeTurn(sessionRef, prompt string) error {
+// syncBeforeTurn records everything before the turn that is starting. Devin may
+// already have stored that turn's prompt, possibly expanded (an @-file or slash
+// command) and followed by synthetic messages, so it is recognized as the last
+// typed message without a reply rather than by its text.
+func syncBeforeTurn(sessionRef string) error {
 	return syncRecords(sessionRef, func(current []record) []record {
-		if n := len(current); n > 0 && current[n-1].Role == roleUser && current[n-1].Text == prompt {
-			return current[:n-1]
+		for i := len(current) - 1; i >= 0 && current[i].Role == roleUser; i-- {
+			if !current[i].Synthetic {
+				return current[:i]
+			}
 		}
 		return current
 	})
@@ -183,6 +187,30 @@ func (a *Agent) ExtractModifiedFiles(path string, offset int) ([]string, int, er
 	return modifiedFiles(recordsFrom(records, offset)), len(records), nil
 }
 
+// callPosition locates a tool call: a record and an index in its ToolCalls.
+type callPosition struct{ record, call int }
+
+// toolAnswers maps each call to the record holding its result. Some model
+// providers reuse call IDs within a session, so a result belongs to the latest
+// call before it with its ID, and a call takes only one.
+func toolAnswers(records []record) map[callPosition]int {
+	latest := map[string]callPosition{}
+	answers := map[callPosition]int{}
+	for i, r := range records {
+		for j, call := range r.ToolCalls {
+			latest[call.ID] = callPosition{i, j}
+		}
+		if r.Role != roleTool {
+			continue
+		}
+		if pos, ok := latest[r.ToolCallID]; ok {
+			answers[pos] = i
+			delete(latest, r.ToolCallID)
+		}
+	}
+	return answers
+}
+
 // modifiedFiles collects changed paths in first-seen order. Devin lists the
 // files a tool touched on its result; a write whose result is missing (an
 // interrupted turn) falls back to the path it was called with.
@@ -195,18 +223,13 @@ func modifiedFiles(records []record) []string {
 			files = append(files, path)
 		}
 	}
-	answered := map[string]bool{}
-	for _, r := range records {
-		if r.Role == roleTool {
-			answered[r.ToolCallID] = true
-		}
-	}
-	for _, r := range records {
+	answers := toolAnswers(records)
+	for i, r := range records {
 		for _, path := range r.Files {
 			add(path)
 		}
-		for _, call := range r.ToolCalls {
-			if answered[call.ID] || !isFileModificationTool(call.Name) {
+		for j, call := range r.ToolCalls {
+			if _, answered := answers[callPosition{i, j}]; answered || !isFileModificationTool(call.Name) {
 				continue
 			}
 			var input struct {

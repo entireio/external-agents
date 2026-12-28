@@ -56,7 +56,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		if err == nil && event != nil {
 			// An interrupted turn never reaches Stop. Record what it left
 			// behind so it does not count as part of this one. Best-effort.
-			_ = syncBeforeTurn(event.SessionRef, event.Prompt)
+			_ = syncBeforeTurn(event.SessionRef)
 		}
 		return event, err
 	case HookNameStop:
@@ -130,9 +130,15 @@ func hookCommand(verb string) string {
 	return fmt.Sprintf("sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi'", verb)
 }
 
-// entireHookPattern matches commands this agent installed, including earlier
-// versions that named entire by its full, possibly quoted, path.
-var entireHookPattern = regexp.MustCompile(`\bentire(\.exe)?['"]* hooks devin (session-start|session-end|stop|user-prompt-submit)\b`)
+// entireHookPattern matches a whole command this agent installed (see
+// hookCommand), including earlier versions that named entire by its full,
+// possibly quoted, path, or the bare command. A user's own command that merely
+// contains one is theirs, and must survive install and uninstall.
+var entireHookPattern = regexp.MustCompile(
+	`^(sh -c 'if command -v ` + entirePath + ` >/dev/null 2>&1; then )?` + entirePath +
+		` hooks devin (session-start|session-end|stop|user-prompt-submit)( >/dev/null 2>&1 \|\| true; fi')?$`)
+
+const entirePath = `'?([^;&|<>'"]*[/\\])?entire(\.exe)?'?`
 
 func isEntireHook(command string) bool {
 	return entireHookPattern.MatchString(command)

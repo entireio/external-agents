@@ -274,6 +274,9 @@ func TestParseHook_InterruptedTurnStaysOutOfTheNextOne(t *testing.T) {
 	for name, stored := range map[string][]string{
 		"prompt not stored yet": interrupted,
 		"prompt already stored": append(slices.Clone(interrupted), next),
+		"prompt stored expanded": append(slices.Clone(interrupted),
+			`{"message_id":"u2","role":"user","content":"<file>x</file> second","metadata":{"is_user_input":true}}`,
+			`{"message_id":"s1","role":"user","content":"reminder"}`),
 	} {
 		id := strings.ReplaceAll(name, " ", "-")
 		putChain(t, db, id, stored...)
@@ -479,5 +482,46 @@ func TestChunkTranscript_RoundTrip(t *testing.T) {
 	}
 	if got, err := New().ReassembleTranscript(chunks); err != nil || !bytes.Equal(got, content) {
 		t.Errorf("reassembled = %q, %v", got, err)
+	}
+}
+
+// The hooks only pass on a file name, which for an unusual ID is not the ID.
+func TestPrepareTranscript_FindsSessionWithUnsafeID(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	putChain(t, db, "team/one two", `{"message_id":"u1","role":"user","content":"hi","metadata":{"is_user_input":true}}`)
+	ref := New().ResolveSessionFile(t.TempDir(), "team/one two")
+	if data := prepare(t, ref); !strings.Contains(string(data), `"hi"`) {
+		t.Errorf("transcript = %q", data)
+	}
+}
+
+func TestTranscript_ReusedToolCallIDs(t *testing.T) {
+	write := func(path string) []recordToolCall {
+		return []recordToolCall{{ID: "edit:0", Name: "write", Input: json.RawMessage(`{"file_path":"` + path + `"}`)}}
+	}
+	records := []record{
+		{ID: "u", Role: roleUser, Text: "go"},
+		{ID: "a1", Role: roleAssistant, ToolCalls: write("one")},
+		{ID: "t1", Role: roleTool, ToolCallID: "edit:0", Text: "first", Files: []string{"one"}},
+		{ID: "t1b", Role: roleTool, ToolCallID: "edit:0", Text: "first again", Failed: true},
+		{ID: "a2", Role: roleAssistant, ToolCalls: write("two")},
+		{ID: "t2", Role: roleTool, ToolCallID: "edit:0", Text: "second", Files: []string{"two"}},
+		{ID: "a3", Role: roleAssistant, ToolCalls: write("three")},
+	}
+	data, err := encodeRecords(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeRecords(data); !reflect.DeepEqual(got, records) {
+		t.Errorf("round trip:\n%+v\nwant\n%+v", got, records)
+	}
+	for i, want := range map[int]string{1: `"output":"first"`, 4: `"output":"second"`} {
+		if line := lines(data)[i]; !strings.Contains(line, want) {
+			t.Errorf("line %d lacks %s: %s", i, want, line)
+		}
+	}
+	// The last call has no result of its own, so its path comes from the call.
+	if got := modifiedFiles(records); !slices.Equal(got, []string{"one", "two", "three"}) {
+		t.Errorf("modifiedFiles = %v", got)
 	}
 }

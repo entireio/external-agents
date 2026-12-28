@@ -318,6 +318,7 @@ func readString(t *testing.T, path string) string {
 func TestInstallHooks_ReplacesOutdatedEntireHooks(t *testing.T) {
 	for _, old := range []string{
 		`sh -c 'if command -v /Users/a/bin/entire >/dev/null 2>&1; then /Users/a/bin/entire hooks devin stop >/dev/null 2>&1 || true; fi'`,
+		`entire hooks devin stop`,
 		`sh -c 'if command -v '/Users/a b/entire' >/dev/null 2>&1; then '/Users/a b/entire' hooks devin stop >/dev/null 2>&1 || true; fi'`,
 	} {
 		quoted, _ := json.Marshal(old)
@@ -335,7 +336,8 @@ func TestInstallHooks_ReplacesOutdatedEntireHooks(t *testing.T) {
 func TestHooks_PreserveUserConfiguration(t *testing.T) {
 	const user = `{"PreToolUse":{"any":"shape"},"Stop":[` +
 		`{"matcher":"","note":"mine","hooks":[{"type":"command","command":"entire status && echo a > b","timeout":5},{"type":"prompt","prompt":"check"}]},` +
-		`{"matcher":"x","hooks":[{"type":"command","command":"entire hooks claude-code stop"}]}]}`
+		`{"matcher":"x","hooks":[{"type":"command","command":"entire hooks claude-code stop"}]},` +
+		`{"hooks":[{"type":"command","command":"./notify.sh; entire hooks devin stop"},{"type":"command","command":"echo 'entire hooks devin stop' >> log"},{"type":"command","command":"my-entire hooks devin stop"},{"type":"command","command":"entire hooks devin stop && ./after.sh"}]}]}`
 	path := writeHooks(t, user)
 	a := New()
 	if a.AreHooksInstalled() {

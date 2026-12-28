@@ -42,6 +42,8 @@ func TestFormatResumeCommand(t *testing.T) {
 		"snowy-efraasia": "devin -r snowy-efraasia",
 		"a; rm -rf x":    "devin -r 'a; rm -rf x'",
 		"it's":           "devin -r 'it'" + "\\" + "''s'",
+		"-p":             "devin --resume=-p",
+		"--x; y":         "devin --resume='--x; y'",
 		"a\x1b[0m":       "devin -r 'a\x1b[0m'",
 	} {
 		if got := New().FormatResumeCommand(id); got != want {
