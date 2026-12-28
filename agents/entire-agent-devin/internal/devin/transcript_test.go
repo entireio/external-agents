@@ -496,3 +496,35 @@ func TestChunkTranscript_RoundTrip(t *testing.T) {
 		t.Errorf("reassembled = %q, %v", got, err)
 	}
 }
+
+func TestTranscript_ReusedToolCallIDs(t *testing.T) {
+	write := func(path string) []recordToolCall {
+		return []recordToolCall{{ID: "edit:0", Name: "write", Input: json.RawMessage(`{"file_path":"` + path + `"}`)}}
+	}
+	records := []record{
+		{ID: "u", Role: roleUser, Text: "go"},
+		{ID: "a1", Role: roleAssistant, ToolCalls: write("one")},
+		{ID: "t1", Role: roleTool, ToolCallID: "edit:0", Text: "first", Files: []string{"one"}},
+		{ID: "t1b", Role: roleTool, ToolCallID: "edit:0", Text: "first again", Failed: true},
+		{ID: "a2", Role: roleAssistant, ToolCalls: write("two")},
+		{ID: "t2", Role: roleTool, ToolCallID: "edit:0", Text: "second", Files: []string{"two"}},
+		{ID: "a3", Role: roleAssistant, ToolCalls: write("three")},
+	}
+	data, err := encodeRecords(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeRecords(data); !reflect.DeepEqual(got, records) {
+		t.Errorf("round trip:\n%+v\nwant\n%+v", got, records)
+	}
+	lines := strings.Split(string(data), "\n")
+	for i, want := range map[int]string{1: `"output":"first"`, 4: `"output":"second"`} {
+		if !strings.Contains(lines[i], want) {
+			t.Errorf("line %d lacks %s: %s", i, want, lines[i])
+		}
+	}
+	// The last call has no result of its own, so its path comes from the call.
+	if got := modifiedFiles(records); !slices.Equal(got, []string{"one", "two", "three"}) {
+		t.Errorf("modifiedFiles = %v", got)
+	}
+}

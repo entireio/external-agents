@@ -132,11 +132,13 @@ replaced at the end of every turn. So its transcript is removed only when it has
 of the events, no turn is open, and Entire's session state says that checkpoints have
 every line (`checkpoint_transcript_start`, with no `turn_checkpoint_ids` left to
 finish). A turn that ended more than a day ago is cleared at the next hook of any
-session, also while its own session goes on. It waits only for a turn whose
-checkpoints Entire has yet to finish, because they get the whole transcript once
-more. A notice says whether earlier checkpoints have what was cleared.
+session, also while its own session goes on. A session with checkpoints that Entire
+has yet to finish is left alone for seven days, because they get the whole transcript
+once more. A notice says whether earlier checkpoints have what was cleared.
 
-`uninstall-hooks` removes the whole directory.
+`uninstall-hooks` removes the whole directory. While the directory has the only record
+of a session's work, it removes only what is saved elsewhere or too old, leaves the
+hooks, and fails.
 
 Lines are [Entire Transcript Format](https://github.com/entireio/cli/blob/main/transcript/README.md)
 with Devin-only data (role, usage, model, changed files) under a `devin` key.

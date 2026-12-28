@@ -623,3 +623,31 @@ func TestInstallHooks_RefusesLinksIntoEntiresDirectory(t *testing.T) {
 		t.Errorf("settings changed: %s", got)
 	}
 }
+
+// A user's command may call ours, or only mention it.
+func TestIsEntireHook_WholeCommandsOnly(t *testing.T) {
+	for _, h := range lifecycleHooks {
+		for _, windows := range []bool{true, false} {
+			if command := hookCommand(h.verb, windows); !isEntireHook(command) {
+				t.Errorf("not recognized: %s", command)
+			}
+		}
+	}
+	for _, command := range []string{"entire hooks devin stop", `"C:\\Program Files\\entire.exe" hooks devin stop`} {
+		if !isEntireHook(command) {
+			t.Errorf("not recognized: %s", command)
+		}
+	}
+	for _, command := range []string{
+		"./notify.sh; entire hooks devin stop",
+		"echo 'entire hooks devin stop' >> log",
+		"my-entire hooks devin stop",
+		"entire hooks devin stop && ./after.sh",
+		"true # entire hooks devin stop",
+		"entire hooks claude-code stop",
+	} {
+		if isEntireHook(command) {
+			t.Errorf("taken for Entire's: %s", command)
+		}
+	}
+}

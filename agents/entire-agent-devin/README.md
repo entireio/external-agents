@@ -44,11 +44,21 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   Where hooks are the only source (see below), nothing could bring this copy back.
   So a turn stays until a commit's checkpoint has it and the session is over. If that
   takes more than a day, the turn is removed by the next hook that runs in this
-  repository, and the transcript says that it is missing. If no Devin hook runs here
-  again, it stays.
-- Removing Entire's Devin hooks (`entire disable --uninstall`) deletes
-  `.git/entire-devin/`. It holds the sessions of all worktrees of the repository,
-  including turns that are not committed yet.
+  repository, and the transcript says that it is missing. After a commit in the middle
+  of a turn it can take seven days, because the turn's end is added to that
+  checkpoint. If no Devin hook runs here again, it stays.
+- Removing Entire's Devin hooks deletes `.git/entire-devin/`, with the sessions of all
+  worktrees of the repository. That is `entire disable --uninstall`, `entire agent
+  remove devin`, or leaving Devin out when you choose agents again. If the folder has
+  the only record of work that may not be in a checkpoint yet, that work and the hooks
+  stay, and an error says so. Delete the folder to give the work up.
+  `entire disable --uninstall` removes the rest of Entire all the same, and then a
+  commit alone saves nothing. So to keep the work, commit it, run `entire agent remove
+  devin`, and only then `entire disable --uninstall`. If you ran that first, do this
+  within a day: `entire enable --agent devin`, commit, and `entire session attach
+  <session-id> -a devin`. The error names the session. If Devin was killed in the
+  middle of a turn, removal is refused for up to a day even after the commit, or
+  seven days if the turn made a commit itself. Delete the folder then.
 - As with every agent, Entire's CLI keeps an unredacted copy of its own in
   `.entire/metadata/<session>/` until the work is committed.
 - Only what Devin did in this repository. A session that began elsewhere, or before
@@ -70,12 +80,15 @@ until that session is captured again.
 - Without a local session store, which cloud sessions are not documented to have,
   the transcript is made from what hooks report: prompts, tool calls with their
   output, and the last reply of each turn. What Devin wrote in between, its thinking,
-  the model and token counts are missing, and each turn says so. The same command run
-  twice within two seconds is saved once. Images and other long base64 data are left
-  out. This follows Devin's
-  documentation and has not been tried in a cloud session. Devin's
-  documentation describes hooks from plugins in the cloud. Whether a repository's own
-  hooks run there is not known, so a plugin should declare them.
+  the model and token counts are missing, and each turn says so. This follows Devin's
+  documentation and has not been tried in a cloud session. The documentation describes
+  hooks from plugins in the cloud. Whether a repository's own hooks run there is not
+  known, so a plugin should declare them.
+- Tool calls have no ID in what hooks report. So the same command run twice within two
+  seconds is saved once, and if hooks are installed twice and the second copy runs
+  more than two seconds late, the call is saved twice.
+- From hooks, images and other long base64 data are left out, sometimes with a word
+  directly next to them.
 - In a session over about 9 MB, long tool output loses its middle, and if that is
   not enough the oldest messages lose their text. Each cut is marked. Entire
   accepts at most 10 MB from an agent.

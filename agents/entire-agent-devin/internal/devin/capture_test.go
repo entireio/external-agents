@@ -1439,3 +1439,50 @@ func TestCapture_CommitWithOlderMessagesBeforeThePrompt(t *testing.T) {
 	}
 	wantText(t, readString(t, ref), []string{"[Entire]"}, []string{"ASK-B", "REPLY-B"})
 }
+
+// Devin stores a prompt that names a file or a command expanded, and may add
+// messages of its own to it, all before the hook runs.
+func TestCapture_PromptStoredExpanded(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "first")
+	putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "PARTIAL")) // interrupted
+	reminder := `{"message_id":"r1","role":"user","content":"reminder"}`
+	putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "PARTIAL"), userMsg("u2", "<file>x</file> second"), reminder)
+	c.hook(HookNameUserPromptSubmit, "s1", "@x second")
+	offset, err := New().GetTranscriptPosition(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "PARTIAL"), userMsg("u2", "<file>x</file> second"), reminder, assistantMsg("a2", "DONE"))
+	got, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _ := compactRecords(recordsFrom(decodeRecords([]byte(got)), offset))
+	wantText(t, string(after), []string{"second", "DONE"}, []string{"first", "PARTIAL"})
+	wantText(t, got, []string{"first", "PARTIAL"}, []string{"not captured"})
+}
+
+// The same, but the stored prompt is an older one that was never answered, from
+// another repository. Neither it nor what Devin added to it is saved.
+func TestCapture_OlderPromptWithReminderIsLeftOut(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	c.hook(HookNameUserPromptSubmit, "s1", "first")
+	putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "HERE"))
+	if _, err := c.stop("s1"); err != nil {
+		t.Fatal(err)
+	}
+	reminder := `{"message_id":"r1","role":"user","content":"ELSEWHERE reminder"}`
+	putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "HERE"), userMsg("u2", "ELSEWHERE prompt"), reminder)
+	c.hook(HookNameUserPromptSubmit, "s1", "third")
+	putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "HERE"), userMsg("u2", "ELSEWHERE prompt"), reminder, userMsg("u3", "third"), assistantMsg("a3", "DONE"))
+	got, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"HERE", "third", "DONE", "2 earlier messages"}, []string{"ELSEWHERE"})
+}
