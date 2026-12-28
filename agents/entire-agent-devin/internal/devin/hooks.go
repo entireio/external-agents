@@ -204,14 +204,20 @@ func (a *Agent) UninstallHooks() error {
 	return writeHooksFile(path, hooks)
 }
 
-// AreHooksInstalled checks if Entire hooks are installed.
+// AreHooksInstalled reports whether every lifecycle hook is installed. Entire
+// skips Claude Code's hooks in a Devin session on this answer, so a partial
+// install must not count: the missing events would then not be recorded at all.
 func (a *Agent) AreHooksInstalled() bool {
 	hooks, err := readHooksFile(hooksFilePath())
 	if err != nil {
 		return false
 	}
-	_, installed, err := splitEntireHooks(hooks["Stop"])
-	return err == nil && len(installed) > 0
+	for _, h := range lifecycleHooks {
+		if _, installed, err := splitEntireHooks(hooks[h.event]); err != nil || len(installed) == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // readHooksFile returns the hooks file as raw JSON per event, or an empty map

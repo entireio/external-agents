@@ -434,3 +434,26 @@ func TestWriteHooksFile_CreatesTargetOfDanglingSymlink(t *testing.T) {
 		t.Errorf("target = %q, %v", data, err)
 	}
 }
+
+func TestAreHooksInstalled_NeedsEveryHook(t *testing.T) {
+	path := writeHooks(t, `{}`)
+	for _, h := range lifecycleHooks {
+		if _, err := New().InstallHooks(false, false); err != nil {
+			t.Fatal(err)
+		}
+		if !New().AreHooksInstalled() {
+			t.Fatal("AreHooksInstalled = false after install")
+		}
+		hooks, err := readHooksFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(hooks, h.event)
+		if err := writeHooksFile(path, hooks); err != nil {
+			t.Fatal(err)
+		}
+		if New().AreHooksInstalled() {
+			t.Errorf("AreHooksInstalled = true without the %s hook", h.event)
+		}
+	}
+}
