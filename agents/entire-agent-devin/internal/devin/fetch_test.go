@@ -313,6 +313,39 @@ func TestFetchTranscript_Declined(t *testing.T) {
 	}
 }
 
+func TestIsFetched(t *testing.T) {
+	c := newRepo(t)
+	ref := filepath.Join(c.repo, "s1.jsonl")
+	restored := fetchedNotice
+	restored.ID = restoredNoticeID
+	for _, r := range []record{fetchedNotice, restored} {
+		if !isFetched(ref, []record{r}) {
+			t.Errorf("%s: not seen as fetched", r.ID)
+		}
+	}
+	writeFile(t, sibling(ref, eventsExt), "")
+	if isFetched(ref, []record{restored}) {
+		t.Error("seen as fetched, although hooks reported the session")
+	}
+}
+
+func TestHadFiles(t *testing.T) {
+	c := newRepo(t)
+	for _, file := range []string{"[ab]/[f]/x", "a/f"} { // the first folder is also a pattern for the second file
+		writeFile(t, filepath.Join(c.repo, file), "x")
+		git(t, c.repo, "add", ".")
+		git(t, c.repo, "commit", "-qm", file)
+	}
+	other := t.TempDir()
+	git(t, other, "init", "-q")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git")) // as in a hook of another repository
+	for dir, want := range map[string]bool{"[ab]/[f]": true, "a": true, "b": false} {
+		if got := hadFiles(c.repo, dir); got != want {
+			t.Errorf("hadFiles(%q) = %t", dir, got)
+		}
+	}
+}
+
 // A hook is writing the same files.
 func TestFetchTranscript_SessionInUse(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
@@ -341,10 +374,13 @@ func TestFetchTranscript_SessionInUse(t *testing.T) {
 func TestFetchTranscript_NothingShowsWhere(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	c := newRepo(t)
-	for name, call := range map[string][]string{"talk": nil, "relative": editMsgs("e", "a.txt")} {
-		putChain(t, db, name, append([]string{userMsg("u", "x")}, call...)...)
-		if _, err := New().FetchTranscript(name); err == nil {
-			t.Errorf("%s: fetched a session that nothing ties to this repository", name)
+	for name, tc := range map[string]struct {
+		call []string
+		want string
+	}{"talk": {nil, ""}, "relative": {editMsgs("e", "a.txt"), "which Devin did not record"}} {
+		putChain(t, db, name, append([]string{userMsg("u", "x")}, tc.call...)...)
+		if _, err := New().FetchTranscript(name); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: nothing ties the session to this repository, err = %v", name, err)
 		}
 	}
 	putChain(t, db, "edit", append([]string{userMsg("u", "x")}, editMsgs("e", filepath.Join(c.repo, "a.txt"))...)...)

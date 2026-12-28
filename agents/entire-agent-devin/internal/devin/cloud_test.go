@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -99,6 +102,9 @@ func (s *cloudServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func importCloud(t *testing.T, ids ...string) (protocol.ImportSessionsResponse, string, error) {
 	t.Helper()
 	dir := t.TempDir()
+	if key, ok := os.LookupEnv("DEVIN_API_KEY"); ok {
+		defer os.Setenv("DEVIN_API_KEY", key) //nolint:usetesting // the import removes it, and a test may import again
+	}
 	resp, err := New().ImportSessions(protocol.ImportSessionsRequest{Since: time.Unix(1798000000, 0), SessionIDs: ids, OutputDir: dir, Cloud: true})
 	if err != nil && strings.Contains(err.Error(), testKey) {
 		t.Errorf("the key is in an error: %v", err)
@@ -116,9 +122,10 @@ func TestImportCloud_WithoutNamesOnlyLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := protocol.ImportSessionsResponse{
-		Sessions:  []protocol.ImportedSession{},
-		LeftOut:   []protocol.LeftOutSession{{SessionID: "devin-b", Reason: cloudOtherPR}, {SessionID: "devin-c", Reason: cloudStillActive}},
-		Available: []protocol.AvailableSession{{SessionID: "devin-a", Title: "T-devin-a", UpdatedAt: "2026-12-27T01:11:56Z"}},
+		Repository: "acme/app",
+		Sessions:   []protocol.ImportedSession{},
+		LeftOut:    []protocol.LeftOutSession{{SessionID: "devin-b", Reason: cloudOtherPR}, {SessionID: "devin-c", Reason: cloudStillActive}},
+		Available:  []protocol.AvailableSession{{SessionID: "devin-a", Title: "T-devin-a", UpdatedAt: "2026-12-27T01:11:56Z"}},
 	}
 	if !reflect.DeepEqual(resp, want) {
 		t.Errorf("resp = %+v", resp)
@@ -164,12 +171,100 @@ func TestImportCloud_ByName(t *testing.T) {
 	if strings.Count(data, "R1") != 1 {
 		t.Errorf("a message was saved twice:\n%s", data)
 	}
-	if len(got.Turns) != 2 || got.Turns[0].ID != "1" || got.Turns[0].LineStart != 1 || got.Turns[0].LineEnd != 3 || got.Turns[1].Prompt != "TWO" ||
+	if len(got.Turns) != 2 || got.Turns[0].ID != "1/2" || got.Turns[0].LineStart != 1 || got.Turns[0].LineEnd != 3 || got.Turns[1].Prompt != "TWO" ||
 		got.Turns[1].LineEnd != strings.Count(data, "\n") || got.Turns[0].CreatedAt != "2026-12-27T01:11:56Z" {
 		t.Errorf("turns = %+v", got.Turns)
 	}
 	if left := c.copies("R1"); len(left) != 0 {
 		t.Errorf("raw content in the repository: %v", left)
+	}
+}
+
+// A turn keeps its ID until it grows. Then it has to be imported again.
+func TestImportCloud_LastTurnGrew(t *testing.T) {
+	s, _ := newCloud(t)
+	turnIDs := func(messages ...map[string]any) (ids []string) {
+		s.add("devin-a", nil, messages...)
+		resp, _, err := importCloud(t, "devin-a")
+		if err != nil || len(resp.Sessions) != 1 {
+			t.Fatalf("resp = %+v, %v", resp, err)
+		}
+		for _, turn := range resp.Sessions[0].Turns {
+			ids = append(ids, turn.ID)
+		}
+		return ids
+	}
+	one, reply, more, two := cloudMsg("1", "user", "ONE", "p"), cloudMsg("2", "devin", "R", ""), cloudMsg("3", "devin", "MORE", ""), cloudMsg("4", "user", "TWO", "p")
+	for _, tc := range []struct {
+		messages []map[string]any
+		want     []string
+	}{
+		{[]map[string]any{one}, []string{"1/1"}},
+		{[]map[string]any{one, reply}, []string{"1/2"}},
+		{[]map[string]any{one, reply, two}, []string{"1/2", "4/4"}},
+		{[]map[string]any{one, reply, more, two}, []string{"1/3", "4/4"}},
+	} {
+		if got := turnIDs(tc.messages...); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("turns = %v, want %v", got, tc.want)
+		}
+	}
+}
+
+func TestImportCloud_KnownWithoutEvents(t *testing.T) {
+	s, _ := newCloud(t)
+	s.add("devin-a", nil, cloudMsg("1", "user", "ONE", "p"))
+	ref, err := sessionRefForID("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ref, `{"id":"1","role":"user","text":"ONE"}`+"\n")
+	if resp, _, err := importCloud(t, "devin-a"); err != nil || reasons(resp)["devin-a"] != alreadyKnown {
+		t.Errorf("resp = %+v, %v", resp, err)
+	}
+}
+
+// A Git hook sets GIT_DIR, perhaps to another repository.
+func TestImportCloud_IgnoresGitDir(t *testing.T) {
+	newCloud(t)
+	other := t.TempDir()
+	git(t, other, "init", "-q")
+	git(t, other, "remote", "add", "origin", "https://github.com/acme/other.git")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	if resp, _, err := importCloud(t); err != nil || resp.Repository != "acme/app" {
+		t.Errorf("resp = %+v, %v", resp, err)
+	}
+}
+
+// Messages without a user count as one person, not as one each.
+func TestImportCloud_UnnamedPeople(t *testing.T) {
+	s, _ := newCloud(t)
+	one, two := cloudMsg("1", "user", "ONE", ""), cloudMsg("2", "user", "TWO", "")
+	one["username"], two["username"] = "", nil
+	s.add("devin-a", nil, one, two)
+	if resp, _, err := importCloud(t, "devin-a"); err != nil || resp.People != 1 {
+		t.Errorf("resp = %+v, %v", resp, err)
+	}
+}
+
+// Git may run other programs, so it must not get the key.
+func TestImportCloud_GitHasNoKey(t *testing.T) {
+	s, _ := newCloud(t)
+	s.add("devin-a", nil, cloudMsg("1", "user", "ONE", "p"))
+	real, err := exec.LookPath("git")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs git and sh")
+	}
+	bin, seen := t.TempDir(), filepath.Join(t.TempDir(), "seen")
+	script := "#!/bin/sh\necho \"key=$DEVIN_API_KEY\" >>'" + seen + "'\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, _, err := importCloud(t, "devin-a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readString(t, seen); !strings.Contains(got, "key=\n") || strings.Contains(got, testKey) {
+		t.Errorf("git had %q", got)
 	}
 }
 
@@ -241,6 +336,15 @@ func TestImportCloud_FailsAsAWhole(t *testing.T) {
 			t.Errorf("wrote %v", entries)
 		}
 	})
+	t.Run("one ID for two messages", func(t *testing.T) {
+		s, _ := newCloud(t)
+		s.add("devin-a", nil, cloudMsg("1", "user", "ONE", "p"), cloudMsg("2", "devin", "R", ""), cloudMsg("2", "devin", "OTHER", ""))
+		if _, dir, err := importCloud(t, "devin-a"); err == nil || !strings.Contains(err.Error(), "same ID") {
+			t.Errorf("err = %v", err)
+		} else if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("wrote %v", entries)
+		}
+	})
 	t.Run("filter ignored", func(t *testing.T) {
 		s, _ := newCloud(t)
 		s.handle = body(`{"items":[{"session_id":"devin-b","url":"https://app.devin.ai/sessions/b","status":"exit"}]}`)
@@ -248,10 +352,28 @@ func TestImportCloud_FailsAsAWhole(t *testing.T) {
 			t.Errorf("resp = %+v, %v", resp, err)
 		}
 	})
+	t.Run("not reachable", func(t *testing.T) {
+		newCloud(t)
+		cloudAPI = "http://127.0.0.1:1"
+		if _, _, err := importCloud(t, "devin-a"); err == nil || !strings.Contains(err.Error(), "could not be reached") || strings.Contains(err.Error(), "org-1") {
+			t.Errorf("err = %v", err)
+		}
+	})
 	t.Run("busy once", func(t *testing.T) {
 		s, _ := newCloud(t)
 		s.add("devin-a", nil, cloudMsg("1", "user", "ONE", "p"))
-		s.handle = func(w http.ResponseWriter, r *http.Request) bool { return len(s.requests) == 1 && status(429)(w, r) }
+		var asked time.Time
+		s.handle = func(w http.ResponseWriter, r *http.Request) bool {
+			if len(s.requests) == 1 {
+				asked = time.Now()
+				w.Header().Set("Retry-After", "1")
+				return status(429)(w, r)
+			}
+			if time.Since(asked) < time.Second {
+				t.Error("asked again before the server said")
+			}
+			return false
+		}
 		if resp, _, err := importCloud(t, "devin-a"); err != nil || len(resp.Sessions) != 1 {
 			t.Errorf("resp = %+v, %v", resp, err)
 		}
