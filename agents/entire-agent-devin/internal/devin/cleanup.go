@@ -75,20 +75,6 @@ type entireState struct {
 	// TurnCheckpointIDs are checkpoints made during a turn, until its end is
 	// added to them.
 	TurnCheckpointIDs []string `json:"turn_checkpoint_ids"`
-
-	Kind           string   `json:"kind"`
-	FullyCondensed bool     `json:"fully_condensed"`
-	CheckpointIDs  []string `json:"checkpoint_ids"`
-}
-
-// linesSaved returns how many of a transcript's lines checkpoints have. Entire
-// saves a review session whole, in one checkpoint, and may then leave its line
-// count as it was. It starts over if the session goes on.
-func (s entireState) linesSaved(lines int) int {
-	if s.Kind == "agent_review" && s.FullyCondensed && len(s.CheckpointIDs) > 0 {
-		return lines
-	}
-	return s.CheckpointTranscriptStart
 }
 
 func readEntireState(sessionRef string) (state entireState) {
@@ -120,7 +106,7 @@ func hooksInCheckpoint(sessionRef string, records []record) bool {
 		return false // its checkpoints get the transcript once more when it ends
 	}
 	state := readEntireState(sessionRef)
-	return state.linesSaved(len(records)) == len(records) && len(state.TurnCheckpointIDs) == 0
+	return state.CheckpointTranscriptStart == len(records) && len(state.TurnCheckpointIDs) == 0
 }
 
 func hasContent(records []record) bool {
@@ -232,7 +218,7 @@ func expireTurns(sessionRef string, prompted bool) error {
 	for _, i := range expired {
 		records[i] = records[i].clear()
 	}
-	if expired[len(expired)-1] < state.linesSaved(len(records)) && len(state.TurnCheckpointIDs) == 0 {
+	if expired[len(expired)-1] < state.CheckpointTranscriptStart && len(state.TurnCheckpointIDs) == 0 {
 		records = append(records, savedNotice())
 	} else {
 		records = append(records, expiredNotice())

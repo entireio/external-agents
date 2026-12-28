@@ -56,9 +56,10 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   commit alone saves nothing. So to keep the work, commit it, run `entire agent remove
   devin`, and only then `entire disable --uninstall`. If you ran that first, do this
   within a day: `entire enable --agent devin`, commit, and `entire session attach
-  <session-id> -a devin`. The error names the session. If Devin was killed in the
-  middle of a turn, removal is refused for up to a day even after the commit, or
-  seven days if the turn made a commit itself. Delete the folder then.
+  <session-id> -a devin`. The error names the session. After an `entire
+  review` by Devin, or if Devin was killed in the middle of a turn, removal can be
+  refused for up to a day even after the commit, or seven days if the killed turn made
+  a commit itself. Delete the folder then.
 - As with every agent, Entire's CLI keeps an unredacted copy of its own in
   `.entire/metadata/<session>/` until the work is committed.
 - Only what Devin did in this repository. A session that began elsewhere, or before
