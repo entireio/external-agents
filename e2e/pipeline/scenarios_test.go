@@ -630,6 +630,74 @@ func TestPipeline_AttachRefusesWorkOfAnotherRepository(t *testing.T) {
 	}
 }
 
+func TestPipeline_ImportTakesOnlyWorkDoneHere(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	stored := func(id string) *simdevin.Session {
+		s := w.session(id)
+		s.Deliver = func(string) int { return 0 }
+		return s
+	}
+	secret := "ghp_" + "aB3dE6gH9jK2mN5pQ8sT1vW4xY7zA0cD3fG6"
+	mixed, chat, other := stored("mixed"), stored("chat"), stored("other")
+	other.Repo = filepath.Join(w.root, "other")
+	must(t,
+		mixed.Prompt("HERE-PROMPT "+secret), mixed.Write("a.txt", "a\n"), mixed.Reply("HERE-REPLY"), mixed.Stop(),
+		mixed.Prompt("TALK-PROMPT"), mixed.Reply("TALK-REPLY"), mixed.Stop(),
+		mixed.Prompt("AWAY-PROMPT"), mixed.Write("../other/b.txt", "b\n"), mixed.Reply("AWAY-REPLY"), mixed.Stop(),
+		mixed.Prompt("LAST-PROMPT"), mixed.Write("c.txt", "c\n"), mixed.Reply("LAST-REPLY"), mixed.Stop(),
+		chat.Prompt("CHAT-PROMPT"), chat.Reply("CHAT-REPLY"), chat.Stop(),
+		other.Prompt("OTHER-PROMPT"), other.Write("../"+filepath.Base(w.repo)+"/d.txt", "d\n"), other.Reply("OTHER-REPLY"), other.Stop())
+	hooked := w.session("hooked")
+	must(t, hooked.Start("startup"))
+	turn(t, hooked, "HOOKED-PROMPT", "h.txt", "HOOKED-REPLY")
+	w.commit("captured")
+
+	before := w.saved()
+	wantIn(t, "dry run", w.entire("import", "devin", "--dry-run"), "Would import 2 turn(s) from 1 session(s)")
+	if w.saved() != before {
+		t.Error("a dry run saved something")
+	}
+	wantIn(t, "import", w.entire("import", "devin"), "Imported 2 turn(s) from 1 session(s)", "Left out 2 turns")
+	after := w.saved()
+	wantIn(t, "saved", after, "HERE-PROMPT", "HERE-REPLY", "LAST-PROMPT", "LAST-REPLY")
+	wantNotIn(t, "saved", after, "TALK-", "AWAY-", "CHAT-", "OTHER-", secret)
+	wantIn(t, "second import", w.entire("import", "devin"), "Imported 0 turn(s)")
+
+	// By name a session comes whole, so it takes a yes.
+	if out, err := w.try(w.repo, filepath.Join(binDir, "entire"), "import", "devin", "--session", "chat"); err == nil || strings.Contains(w.saved(), "CHAT-") {
+		t.Errorf("imported without a yes:\n%s", out)
+	}
+	for _, id := range []string{"mixed", "other", "hooked"} {
+		if out, err := w.try(w.repo, filepath.Join(binDir, "entire"), "import", "devin", "--session", id, "--force"); err == nil {
+			t.Errorf("imported %s:\n%s", id, out)
+		}
+	}
+	w.entire("import", "devin", "--session", "chat", "--force")
+	wantIn(t, "saved by name", w.saved(), "CHAT-PROMPT", "CHAT-REPLY")
+	wantNotIn(t, "saved by name", w.saved(), "TALK-", "AWAY-", "OTHER-", secret)
+	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "entire-import-*", "mixed*")); len(left) != 0 {
+		t.Errorf("raw transcripts left behind: %v", left)
+	}
+}
+
+// saved is the content of everything Entire keeps on its own refs.
+func (w *world) saved() string {
+	w.t.Helper()
+	var b strings.Builder
+	for _, ref := range strings.Fields(w.git("for-each-ref", "--format=%(refname)")) {
+		if !strings.Contains(ref, "entire") {
+			continue
+		}
+		for _, line := range strings.Split(w.git("ls-tree", "-r", ref), "\n") {
+			if fields := strings.Fields(line); len(fields) > 3 && fields[1] == "blob" {
+				b.WriteString(w.git("cat-file", "blob", fields[2]))
+			}
+		}
+	}
+	return b.String()
+}
+
 func TestPipeline_ForgedSessionIDStaysInside(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

@@ -37,6 +37,7 @@ const (
 	cleanupGo    = "internal/devin/cleanup.go"
 	eventsGo     = "internal/devin/hook_capture.go"
 	fetchGo      = "internal/devin/fetch.go"
+	importGo     = "internal/devin/import.go"
 )
 
 var breakages = []breakage{
@@ -153,8 +154,23 @@ var breakages = []breakage{
 		old: "if err := withdrawFetched(ref); err != nil {", new: "if err := error(nil); err != nil {",
 		test: "AttachDeclinedLeavesNoContent"},
 	{name: "attaching again adds nothing", file: fetchGo,
-		old: "append(mergeRecords(existing, s.records, s.stored), fresh...)", new: "append(mergeRecords(existing, s.records, s.stored), fresh[:0]...)",
+		old: "s.stored), s.notIn(existing)...)", new: "s.stored), s.notIn(existing)[:0]...)",
 		test: "AttachAgainAddsWhatIsNew"},
+	{name: "turns left out of an import keep their text", file: importGo,
+		old: "withhold(part)...", new: "part...",
+		test: "ImportTakesOnlyWorkDoneHere"},
+	{name: "turns that edited files elsewhere are imported", file: importGo,
+		old: "return len(edited) > 0 && !slices.ContainsFunc(append(edited, namedFiles(turn, true)...), elsewhere)", new: `return len(edited) > 0 || elsewhere("")`,
+		test: "ImportTakesOnlyWorkDoneHere"},
+	{name: "sessions of another repository are imported", file: importGo,
+		old: "case !here.has(s.directory):", new: "case false:",
+		test: "ImportTakesOnlyWorkDoneHere"},
+	{name: "a session named for import is not checked", file: importGo,
+		old: "\tif named {\n", new: "\tif false {\n",
+		test: "ImportTakesOnlyWorkDoneHere"},
+	{name: "sessions that hooks recorded are imported again", file: importGo,
+		old: "case err != nil, !fetched && (len(existing) > 0 || hasEvents(ref)):", new: "case err != nil:",
+		test: "ImportTakesOnlyWorkDoneHere"},
 	{name: "redaction is off", inCLI: true, file: "redact/redact.go",
 		old: "func JSONLBytes(b []byte) (RedactedBytes, error) {", new: "func JSONLBytes(b []byte) (RedactedBytes, error) {\n\tif true {\n\t\treturn AlreadyRedacted(b), nil\n\t}",
 		test: "SecretsAreRedacted"},
