@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
 
 func TestFetchTranscript(t *testing.T) {
@@ -226,6 +228,48 @@ func TestFetchTranscript_Again(t *testing.T) {
 				t.Errorf("says that messages are missing: want %t:\n%s", want, after)
 			}
 		})
+	}
+}
+
+// A checkpoint has it, so the user agreed to save it. Another clone has no state of
+// Entire's for the session that would show it.
+func TestFetchTranscript_RestoredInAnotherClone(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	mustExec(t, db, `ALTER TABLE sessions ADD COLUMN working_directory TEXT`)
+	msgs := []string{userMsg("u1", "ATTACHED"), assistantMsg("a1", "reply")}
+	put := func() {
+		putChain(t, db, "s1", msgs...)
+		mustExec(t, db, `UPDATE sessions SET working_directory = ?`, c.repo)
+	}
+	put()
+	ref, err := New().FetchTranscript("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := readString(t, ref)
+
+	clone := newRepo(t)
+	dir, err := New().GetSessionDir(clone.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := filepath.Join(dir, "s1.jsonl")
+	if err := New().WriteSession(protocol.AgentSessionJSON{SessionRef: restored, NativeData: []byte(saved)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = New().PrepareTranscript(restored)
+	wantText(t, readString(t, restored), []string{"ATTACHED", "added afterwards"}, []string{"Incomplete"})
+	clone.hook(HookNameUserPromptSubmit, "s1", "more")
+	msgs = append(msgs, userMsg("u2", "more"), assistantMsg("a2", "again"))
+	put()
+	got, err := clone.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"ATTACHED", "reply", "more", "again"}, []string{"not captured"})
+	if strings.Count(got, "ATTACHED") != 1 {
+		t.Errorf("saved twice:\n%s", got)
 	}
 }
 
