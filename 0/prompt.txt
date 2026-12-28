@@ -1,0 +1,239 @@
+why are we dependent on the two and what are tehy?
+
+---
+
+why are we dependent on the two and what are tehy?
+
+---
+
+so we fix both 78 and 52?
+
+---
+
+so we fix both 78 and 52?
+
+---
+
+okay sounds good yes, but have we tested with real devin session?
+
+---
+
+okay sounds good yes, but have we tested with real devin session?
+
+---
+
+can you show me the checkpointed devin session you tested with on entire?
+
+---
+
+can you show me the checkpointed devin session you tested with on entire?
+
+---
+
+<task-notification>
+<task-id>ba1u73yno</task-id>
+<tool-use-id>toolu_01QmvdvwckyzguURiMw2TPRN</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/ba1u73yno.output</output-file>
+<status>completed</status>
+<summary>Background command "Check CI and issue linking on the new PR" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+yes
+
+---
+
+none of the prompts are available
+
+---
+
+yes
+
+---
+
+yes
+
+---
+
+yes, push to the same trail
+
+---
+
+yes, push to the same trail
+
+---
+
+are you sure? because i haven't seen this
+
+---
+
+are you sure? because i haven't seen this
+
+---
+
+okay then yes fix in the cli
+
+---
+
+okay keep me updated on cli fix, trail, number
+
+---
+
+okay keep me updated on cli fix, trail, number
+
+---
+
+yes
+
+---
+
+yes
+
+---
+
+<task-notification>
+<task-id>boynzdq1q</task-id>
+<tool-use-id>toolu_015XMZ98UtDCkaf9ZidE1VTa</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/boynzdq1q.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the CLI repo's required format, lint and test suite" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>boynzdq1q</task-id>
+<tool-use-id>toolu_015XMZ98UtDCkaf9ZidE1VTa</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/boynzdq1q.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the CLI repo's required format, lint and test suite" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+okay sounds good
+
+---
+
+okay keep update
+
+---
+
+<task-notification>
+<task-id>bacqvdf84</task-id>
+<tool-use-id>toolu_011v6XjuNcLvMBfWGbdG8b1j</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bacqvdf84.output</output-file>
+<status>failed</status>
+<summary>Background command "Rerun the full unit and integration suite with race detection" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bacqvdf84</task-id>
+<tool-use-id>toolu_011v6XjuNcLvMBfWGbdG8b1j</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bacqvdf84.output</output-file>
+<status>failed</status>
+<summary>Background command "Rerun the full unit and integration suite with race detection" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+yes please
+
+---
+
+no intent on the trail
+
+---
+
+yes please address
+
+---
+
+yes please address
+
+---
+
+<task-notification>
+<task-id>bk8o99c8m</task-id>
+<tool-use-id>toolu_01QVkSGvwhc1MLnU5uaWwFVd</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bk8o99c8m.output</output-file>
+<status>failed</status>
+<summary>Background command "Run the full unit and integration suite with race detection" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>brji6cz29</task-id>
+<tool-use-id>toolu_01Qyn5i1sswKwrX7kFC7vUiY</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/brji6cz29.output</output-file>
+<status>failed</status>
+<summary>Background command "Rerun the full suite on its own" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+okay keep me updayerd
+
+---
+
+<task-notification>
+<task-id>b5k7b8b9q</task-id>
+<tool-use-id>toolu_01CRokbCPAaB1ipW8CLkgtc5</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/b5k7b8b9q.output</output-file>
+<status>completed</status>
+<summary>Background command "Rerun the one package that timed out, with a longer limit" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+are there any more findings
+
+---
+
+yes please
+
+---
+
+yes please
+
+---
+
+<task-notification>
+<task-id>bpzkua0vg</task-id>
+<tool-use-id>toolu_014G8pMQGrjTuVWNfAsBZ2Bc</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bpzkua0vg.output</output-file>
+<status>failed</status>
+<summary>Background command "Run the full CLI suite with a longer time limit" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bpzkua0vg</task-id>
+<tool-use-id>toolu_014G8pMQGrjTuVWNfAsBZ2Bc</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bpzkua0vg.output</output-file>
+<status>failed</status>
+<summary>Background command "Run the full CLI suite with a longer time limit" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bsc83v6dr</task-id>
+<tool-use-id>toolu_015dVAdiyT91RZNXyRu5fV1N</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bsc83v6dr.output</output-file>
+<status>failed</status>
+<summary>Background command "Restart the full CLI suite" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+yes fix please
+
+---
+
+yes fix please

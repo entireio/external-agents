@@ -1,0 +1,47 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01MAX1X2BCQMJY6DDNQZC7JFDT",
+  "strategy": "manual-commit",
+  "branch": "devin-live-transcript",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "agents/entire-agent-devin/internal/devin/agent.go",
+    "agents/entire-agent-devin/internal/devin/format.go",
+    "agents/entire-agent-devin/internal/devin/hooks.go",
+    "agents/entire-agent-devin/internal/devin/hooks_test.go",
+    "agents/entire-agent-devin/internal/devin/paths_test.go",
+    "agents/entire-agent-devin/internal/devin/sqlite.go",
+    "agents/entire-agent-devin/internal/devin/transcript.go",
+    "agents/entire-agent-devin/internal/devin/transcript_test.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 54218,
+    "cache_read_tokens": 4172781,
+    "output_tokens": 18684,
+    "api_call_count": 15
+  },
+  "redaction": {
+    "replacements": 34,
+    "layers": {
+      "betterleaks": 4,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 38,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

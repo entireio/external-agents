@@ -1,0 +1,90 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01MAX1X2BCQMJY6DDNQZC7JFDT",
+  "session_id": "d87be235-adb7-4ab3-a2ac-ec3b269b2b85",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-28T00:48:15.846131Z",
+  "branch": "devin-live-transcript",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "agents/entire-agent-devin/internal/devin/agent.go",
+    "agents/entire-agent-devin/internal/devin/format.go",
+    "agents/entire-agent-devin/internal/devin/hooks.go",
+    "agents/entire-agent-devin/internal/devin/hooks_test.go",
+    "agents/entire-agent-devin/internal/devin/paths_test.go",
+    "agents/entire-agent-devin/internal/devin/sqlite.go",
+    "agents/entire-agent-devin/internal/devin/transcript.go",
+    "agents/entire-agent-devin/internal/devin/transcript_test.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-6",
+  "turn_id": "2325bc377d80",
+  "checkpoint_transcript_start": 2255,
+  "transcript_lines_at_start": 2255,
+  "compact_transcript_start": 219,
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 54218,
+    "cache_read_tokens": 4172781,
+    "output_tokens": 18684,
+    "api_call_count": 15
+  },
+  "session_token_usage": {
+    "input_tokens": 322,
+    "cache_creation_tokens": 1148875,
+    "cache_read_tokens": 37270061,
+    "output_tokens": 198234,
+    "api_call_count": 159
+  },
+  "redaction": {
+    "replacements": 34,
+    "layers": {
+      "betterleaks": 4,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 38,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_015Q6r6AsxQLTBA7L9DCKK8m",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "entire-external-agent"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "b946cfee083f",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 47,
+        "end": 48,
+        "entry_ids": [
+          "7c1d6422-6360-4ae0-a1e1-65d55a79d744"
+        ],
+        "tool_use_id": "toolu_015Q6r6AsxQLTBA7L9DCKK8m"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_015Q6r6AsxQLTBA7L9DCKK8m"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: entire-external-agent",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 40
+  }
+}
