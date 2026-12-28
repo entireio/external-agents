@@ -143,7 +143,7 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 	}
 	unlock, _ := lockSession(session.SessionRef, lockWait)
 	defer unlock()
-	data, err := keepFromHooks(session.SessionRef, session.NativeData)
+	data, err := keepFromHooks(session.SessionRef, markRestored(session.NativeData))
 	if err != nil {
 		return err
 	}

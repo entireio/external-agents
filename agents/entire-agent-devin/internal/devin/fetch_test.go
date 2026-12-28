@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
 
 func TestFetchTranscript(t *testing.T) {
@@ -229,6 +231,48 @@ func TestFetchTranscript_Again(t *testing.T) {
 	}
 }
 
+// A checkpoint has it, so the user agreed to save it. Another clone has no state of
+// Entire's for the session that would show it.
+func TestFetchTranscript_RestoredInAnotherClone(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	mustExec(t, db, `ALTER TABLE sessions ADD COLUMN working_directory TEXT`)
+	msgs := []string{userMsg("u1", "ATTACHED"), assistantMsg("a1", "reply")}
+	put := func() {
+		putChain(t, db, "s1", msgs...)
+		mustExec(t, db, `UPDATE sessions SET working_directory = ?`, c.repo)
+	}
+	put()
+	ref, err := New().FetchTranscript("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := readString(t, ref)
+
+	clone := newRepo(t)
+	dir, err := New().GetSessionDir(clone.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := filepath.Join(dir, "s1.jsonl")
+	if err := New().WriteSession(protocol.AgentSessionJSON{SessionRef: restored, NativeData: []byte(saved)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = New().PrepareTranscript(restored)
+	wantText(t, readString(t, restored), []string{"ATTACHED", "added afterwards"}, []string{"Incomplete"})
+	clone.hook(HookNameUserPromptSubmit, "s1", "more")
+	msgs = append(msgs, userMsg("u2", "more"), assistantMsg("a2", "again"))
+	put()
+	got, err := clone.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, got, []string{"ATTACHED", "reply", "more", "again"}, []string{"not captured"})
+	if strings.Count(got, "ATTACHED") != 1 {
+		t.Errorf("saved twice:\n%s", got)
+	}
+}
+
 // What the user did not agree to save is not saved by the hooks either.
 func TestFetchTranscript_Declined(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
@@ -266,6 +310,31 @@ func TestFetchTranscript_Declined(t *testing.T) {
 	wantText(t, got, []string{"more", "again", "2 earlier messages of this session not captured"}, []string{"DECLINED", "added afterwards"})
 	if strings.Count(got, "\n") < lines {
 		t.Errorf("lines are gone:\n%s", got)
+	}
+}
+
+// A hook is writing the same files.
+func TestFetchTranscript_SessionInUse(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	putChain(t, db, "s1", append([]string{userMsg("u1", "ask")}, editMsgs("e1", filepath.Join(c.repo, "a.txt"))...)...)
+	ref, err := sessionRefForID("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareSessionDir(ref); err != nil {
+		t.Fatal(err)
+	}
+	unlock, ok := lockSession(ref, 0)
+	if !ok {
+		t.Fatal("no lock")
+	}
+	defer unlock()
+	if _, err := New().FetchTranscript("s1"); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(ref); !os.IsNotExist(err) {
+		t.Errorf("the transcript was written without the lock: %v", err)
 	}
 }
 

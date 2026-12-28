@@ -1,6 +1,7 @@
 package devin
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,11 +20,21 @@ import (
 var fetchedNotice = notice("fetched",
 	"This session was added afterwards. It edited no files in other folders, as far as Devin recorded, but anything else it did or read there is included.")
 
+// restoredNoticeID is the notice's ID once a checkpoint brought the transcript
+// back, which shows that the user agreed to save it.
+const restoredNoticeID = "entire-notice-attached"
+
 // isFetched reports whether FetchTranscript wrote the records and no hook has run
 // for the session since, or its hooks are done.
 func isFetched(sessionRef string, records []record) bool {
-	return readTurn(sessionRef) == nil && !hasEvents(sessionRef) &&
-		slices.ContainsFunc(records, func(r record) bool { return r.ID == fetchedNotice.ID && r.Role == roleNotice })
+	return readTurn(sessionRef) == nil && !hasEvents(sessionRef) && slices.ContainsFunc(records, func(r record) bool {
+		return r.Role == roleNotice && (r.ID == fetchedNotice.ID || r.ID == restoredNoticeID)
+	})
+}
+
+// markRestored returns a transcript from a checkpoint with restoredNoticeID.
+func markRestored(transcript []byte) []byte {
+	return bytes.Replace(transcript, []byte(`"id":"`+fetchedNotice.ID+`"`), []byte(`"id":"`+restoredNoticeID+`"`), 1)
 }
 
 // FetchTranscript writes the transcript of a session the user asked for by name,
@@ -93,9 +104,12 @@ func (s *storedSession) addTo(sessionRef string, existing []record) error {
 	if err := s.belongsHere(); err != nil {
 		return err
 	}
+	return writeRecords(sessionRef, append(mergeRecords(existing, s.records, s.stored), s.notIn(existing)...))
+}
+
+func (s *storedSession) notIn(existing []record) []record {
 	onFile := idSet(existing)
-	fresh := slices.DeleteFunc(slices.Clone(s.records), func(r record) bool { return onFile[r.ID] })
-	return writeRecords(sessionRef, append(mergeRecords(existing, s.records, s.stored), fresh...))
+	return slices.DeleteFunc(slices.Clone(s.records), func(r record) bool { return onFile[r.ID] })
 }
 
 // refreshFetched is addTo for a transcript that Entire is about to read again.
@@ -114,7 +128,7 @@ func refreshFetched(sessionRef string) (fetched bool, err error) {
 		return true, err
 	}
 	err = s.addTo(sessionRef, existing)
-	if errors.Is(err, errNotHere) {
+	if errors.Is(err, errNotHere) && len(s.notIn(existing)) > 0 {
 		n := notice("fetched-stale", "Incomplete: later messages of this session are not here, because it may have been used in another folder since.")
 		if !idSet(existing)[n.ID] {
 			return true, errors.Join(err, writeRecords(sessionRef, append(existing, n)))
@@ -132,7 +146,7 @@ func withdrawFetched(sessionRef string) error {
 		return nil
 	}
 	records, _, err := knownRecords(sessionRef)
-	if err != nil || !isFetched(sessionRef, records) || knownToEntire(sessionRef) {
+	if err != nil || !isFetched(sessionRef, records) || !idSet(records)[fetchedNotice.ID] || knownToEntire(sessionRef) {
 		return nil //nolint:nilerr // a transcript that cannot be read is dealt with later
 	}
 	records = withhold(records)

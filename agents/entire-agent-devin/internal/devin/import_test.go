@@ -1,6 +1,7 @@
 package devin
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -85,7 +86,7 @@ func TestImportSessions_OnlyTurnsThatEditedHere(t *testing.T) {
 	}
 	s := resp.Sessions[0]
 	data := readString(t, s.SessionFile)
-	wantText(t, data, []string{"ONE", "DONE1", "SIX", "DONE6", "not captured"}, []string{"TALK", "AWAY", "BOTH", "b.txt", filepath.Base(other)})
+	wantText(t, data, []string{"ONE", "DONE1", "SIX", "DONE6", "not captured"}, []string{"TALK", "AWAY", "BOTH", "b.txt", other})
 	if info, err := os.Stat(s.SessionFile); err != nil || info.Mode().Perm()&0o077 != 0 {
 		t.Errorf("the transcript is open to others: %v, %v", info.Mode(), err)
 	}
@@ -141,11 +142,63 @@ func TestImportSessions_ByName(t *testing.T) {
 	wantText(t, visible(t, readString(t, resp.Sessions[0].SessionFile)), []string{"ONE", "R1", "TWO", "R2", "imported afterwards"}, []string{"not captured"})
 }
 
+func TestImportSessions_WhatCannotBeTaken(t *testing.T) {
+	dir := dataDir(t)
+	db, desktop := newStore(t, dir, "cli"), newStore(t, dir, "cli-next")
+	c := newRepo(t)
+	// Known only from its hooks, until its store turns up.
+	c.hook(HookNameUserPromptSubmit, "events", "ask")
+	turn := append([]string{userMsg("u1", "ask")}, editMsgs("e1", filepath.Join(c.repo, "a.txt"))...)
+	putChain(t, db, "events", turn...)
+	putChain(t, db, "twice", turn...)
+	putChain(t, desktop, "twice", turn...)
+	putChain(t, db, "talk", userMsg("u1", "ask"))
+	putChain(t, desktop, "talk", userMsg("u1", "ask"))
+	mustExec(t, db, `INSERT INTO sessions VALUES ('long', 69999)`)
+	mustExec(t, db, `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i < 69999)
+		INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at)
+		SELECT 'long', i, CASE WHEN i > 0 THEN i-1 END,
+			json_object('message_id', 'm' || i, 'role', CASE WHEN i = 0 THEN 'user' ELSE 'assistant' END,
+				'content', 'ask', 'metadata', json_object('is_user_input', json('true'))), unixepoch() FROM n`)
+	for _, db := range []*sql.DB{db, desktop} {
+		mustExec(t, db, `ALTER TABLE sessions ADD COLUMN working_directory TEXT`)
+		mustExec(t, db, `UPDATE sessions SET working_directory = ? WHERE id != 'talk'`, c.repo)
+	}
+
+	resp := importAll(t)
+	if want := map[string]string{"events": alreadyKnown, "long": noEditsHere, "talk": unknownFolder}; !reflect.DeepEqual(reasons(resp), want) || len(resp.LeftOut) != len(want) {
+		t.Errorf("left out %+v, want %v", resp.LeftOut, want)
+	}
+	if len(resp.Sessions) != 1 || resp.Sessions[0].SessionID != "twice" {
+		t.Errorf("sessions = %+v, want the one in both stores once", resp.Sessions)
+	}
+	if got := reasons(importAll(t, "events", "long")); got["events"] != alreadyKnown || got["long"] != "is too long" {
+		t.Errorf("left out by name: %v", got)
+	}
+}
+
+// Messages the user did not type belong to the turn they arrive in.
+func TestImportSessions_SyntheticMessagesStartNoTurn(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	mustExec(t, db, `ALTER TABLE sessions ADD COLUMN working_directory TEXT`)
+	putChain(t, db, "s1", slices.Concat([]string{userMsg("u1", "ONE")}, editMsgs("e1", filepath.Join(c.repo, "a.txt")),
+		[]string{untypedMsg("x", "REMINDER"), assistantMsg("a1", "DONE"), userMsg("u2", "TWO")}, editMsgs("e2", filepath.Join(c.repo, "a.txt")))...)
+	mustExec(t, db, `UPDATE sessions SET working_directory = ?`, c.repo)
+	resp := importAll(t)
+	if len(resp.Sessions) != 1 || len(resp.Sessions[0].Turns) != 2 || resp.Sessions[0].Turns[1].Prompt != "TWO" || resp.Sessions[0].Turns[0].LineEnd != 4 {
+		t.Errorf("sessions = %+v", resp.Sessions)
+	}
+}
+
 func TestImportSessions_NoStore(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("APPDATA", t.TempDir())
 	newRepo(t)
 	if resp := importAll(t); len(resp.Sessions)+len(resp.LeftOut) != 0 {
 		t.Errorf("resp = %+v", resp)
+	}
+	if got := reasons(importAll(t, "s1"))["s1"]; got != "is not on this machine" {
+		t.Errorf("reason = %q", got)
 	}
 }

@@ -1084,3 +1084,25 @@ func TestHookCapture_EventsFromTheFutureExpire(t *testing.T) {
 		}
 	}
 }
+
+// A prompt noted just now is kept, to recognize a second copy of its hook. One
+// from the future was noted before the clock was set back.
+func TestDropEvents_KeepsAPromptFromJustNow(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	for by, want := range map[time.Duration]bool{0: true, time.Minute: false, -time.Minute: false} {
+		id := fmt.Sprintf("s%d", by)
+		ref := c.prompt(id, "", "ask")
+		age(t, ref, by)
+		events, err := readEvents(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dropEvents(ref, recordsFromEvents(events, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if hasEvents(ref) != want {
+			t.Errorf("events of a prompt %v ago are kept: %t", by, !want)
+		}
+	}
+}

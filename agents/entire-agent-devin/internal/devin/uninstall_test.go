@@ -262,3 +262,17 @@ func (c *capture) empty(ref string) {
 		c.t.Fatal(err)
 	}
 }
+
+func TestUninstallHooks_NamesFiveSessionsInOrder(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	for _, id := range []string{"s6", "s3", "s1", "s5", "s2", "s4"} {
+		c.prompt(id, "p1", "ask")
+		c.send(HookNameStop, stopPayload(id, "p1", "done"))
+	}
+	for range 20 {
+		if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "6 Devin session(s) (s1, s2, s3, s4, s5, ...)") {
+			t.Fatalf("error = %v", err)
+		}
+	}
+}
