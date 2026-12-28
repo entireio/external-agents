@@ -1,0 +1,677 @@
+{
+ "id": "snapdragon-layer",
+ "main_chain_id": 34,
+ "nodes": [
+  {
+   "node_id": 0,
+   "parent_node_id": null,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "a9ae4c64-3c51-4e74-b9bc-2be103f490c0",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 1,
+   "parent_node_id": 0,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "a6d64200-c807-4659-a028-e1f3062789c9",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 2,
+   "parent_node_id": 1,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "87506e91-2360-4d61-8cc8-cbec0415a8cf",
+    "role": "user",
+    "content": "Create hello.txt containing PROBE-ONE, then run 'cat hello.txt' in the shell. Reply PROBE-DONE-ONE.",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-27T01:11:56.678952Z"
+    }
+   }
+  },
+  {
+   "node_id": 3,
+   "parent_node_id": null,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "fadb52bd-1538-4056-8435-4d3b051a355d",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 4,
+   "parent_node_id": 3,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "93b42913-a2d9-411c-9282-963c0ae26079",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 5,
+   "parent_node_id": 4,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "71cde5b9-d6ed-4fa1-a89b-02507c3628ff",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 6,
+   "parent_node_id": 5,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "64c2446b-b456-4625-a681-91a8207f6139",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 7,
+   "parent_node_id": 6,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "a9ae4c64-3c51-4e74-b9bc-2be103f490c0",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 8,
+   "parent_node_id": 7,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "a6d64200-c807-4659-a028-e1f3062789c9",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 9,
+   "parent_node_id": 8,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "87506e91-2360-4d61-8cc8-cbec0415a8cf",
+    "role": "user",
+    "content": "Create hello.txt containing PROBE-ONE, then run 'cat hello.txt' in the shell. Reply PROBE-DONE-ONE.",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-27T01:11:56.678952Z"
+    }
+   }
+  },
+  {
+   "node_id": 10,
+   "parent_node_id": null,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "fadb52bd-1538-4056-8435-4d3b051a355d",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 11,
+   "parent_node_id": 10,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "93b42913-a2d9-411c-9282-963c0ae26079",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 12,
+   "parent_node_id": 11,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "71cde5b9-d6ed-4fa1-a89b-02507c3628ff",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 13,
+   "parent_node_id": 12,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "64c2446b-b456-4625-a681-91a8207f6139",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 14,
+   "parent_node_id": 13,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "a9ae4c64-3c51-4e74-b9bc-2be103f490c0",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 15,
+   "parent_node_id": 14,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "a6d64200-c807-4659-a028-e1f3062789c9",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 16,
+   "parent_node_id": 15,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "87506e91-2360-4d61-8cc8-cbec0415a8cf",
+    "role": "user",
+    "content": "Create hello.txt containing PROBE-ONE, then run 'cat hello.txt' in the shell. Reply PROBE-DONE-ONE.",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-27T01:11:56.678952Z"
+    }
+   }
+  },
+  {
+   "node_id": 17,
+   "parent_node_id": 2,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "c989bf52-e7c1-4e93-a3d8-5b27daffde58",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 18,
+   "parent_node_id": null,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "fadb52bd-1538-4056-8435-4d3b051a355d",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 19,
+   "parent_node_id": 18,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "93b42913-a2d9-411c-9282-963c0ae26079",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 20,
+   "parent_node_id": 19,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "71cde5b9-d6ed-4fa1-a89b-02507c3628ff",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 21,
+   "parent_node_id": 20,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "64c2446b-b456-4625-a681-91a8207f6139",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 22,
+   "parent_node_id": 21,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "a9ae4c64-3c51-4e74-b9bc-2be103f490c0",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 23,
+   "parent_node_id": 22,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "a6d64200-c807-4659-a028-e1f3062789c9",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 24,
+   "parent_node_id": 23,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "87506e91-2360-4d61-8cc8-cbec0415a8cf",
+    "role": "user",
+    "content": "Create hello.txt containing PROBE-ONE, then run 'cat hello.txt' in the shell. Reply PROBE-DONE-ONE.",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": true,
+     "metrics": null,
+     "finish_reason": null,
+     "created_at": "2026-12-27T01:11:56.678952Z"
+    }
+   }
+  },
+  {
+   "node_id": 25,
+   "parent_node_id": 24,
+   "created_at": 1798333916,
+   "chat_message": {
+    "message_id": "c989bf52-e7c1-4e93-a3d8-5b27daffde58",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 26,
+   "parent_node_id": 25,
+   "created_at": 1798333917,
+   "chat_message": {
+    "message_id": "98b2077d-410e-4e21-a8a7-86dba56efb77",
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "call-1ce3ea65-a96f-4832-b84f-4ba8126f831c",
+      "name": "write",
+      "arguments": {
+       "content": "PROBE-ONE",
+       "file_path": "/repo/hello.txt"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "Simple task. Create file, cat it, reply.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 62,
+     "is_user_input": null,
+     "metrics": {
+      "ttft_ms": 409,
+      "total_time_ms": 798,
+      "input_tokens": 2853,
+      "output_tokens": 62,
+      "cache_read_tokens": 13440,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 16293,
+      "tpot_ms": 6.274193548387097,
+      "tokens_per_sec": 159.38303341902312
+     },
+     "finish_reason": "tool_calls",
+     "started_generation_at": "2026-12-27T01:11:56.686568083Z",
+     "created_at": "2026-12-27T01:11:57.484661Z",
+     "generation_model": "swe-2-flash-medium"
+    }
+   }
+  },
+  {
+   "node_id": 27,
+   "parent_node_id": 25,
+   "created_at": 1798333917,
+   "chat_message": {
+    "message_id": "98b2077d-410e-4e21-a8a7-86dba56efb77",
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "call-1ce3ea65-a96f-4832-b84f-4ba8126f831c",
+      "name": "write",
+      "arguments": {
+       "content": "PROBE-ONE",
+       "file_path": "/repo/hello.txt"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "Simple task. Create file, cat it, reply.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 62,
+     "is_user_input": null,
+     "metrics": {
+      "ttft_ms": 409,
+      "total_time_ms": 798,
+      "input_tokens": 2853,
+      "output_tokens": 62,
+      "cache_read_tokens": 13440,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 16293,
+      "tpot_ms": 6.274193548387097,
+      "tokens_per_sec": 159.38303341902312
+     },
+     "finish_reason": "tool_calls",
+     "extensions": {},
+     "started_generation_at": "2026-12-27T01:11:56.686568083Z",
+     "created_at": "2026-12-27T01:11:57.484661Z",
+     "generation_model": "swe-2-flash-medium"
+    }
+   }
+  },
+  {
+   "node_id": 28,
+   "parent_node_id": 27,
+   "created_at": 1798333917,
+   "chat_message": {
+    "message_id": "86c4767f-38b4-42f5-9473-17a1469497fa",
+    "role": "tool",
+    "content": "File created successfully at: /repo/hello.txt",
+    "tool_call_id": "call-1ce3ea65-a96f-4832-b84f-4ba8126f831c",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/file_operations": [
+       {
+        "operation": "create",
+        "file_path": "/repo/hello.txt",
+        "lines_added": 1,
+        "contents": "PROBE-ONE"
+       }
+      ],
+      "chisel/tool_result_meta": {
+       "success": true,
+       "kind": "edit"
+      }
+     },
+     "created_at": "2026-12-27T01:11:57.789995Z"
+    }
+   }
+  },
+  {
+   "node_id": 29,
+   "parent_node_id": 28,
+   "created_at": 1798333917,
+   "chat_message": {
+    "message_id": "6ff5d054-5fdb-4ebb-98c3-08d18ede8755",
+    "role": "system",
+    "content": "SYSTEM-PROMPT",
+    "metadata": {
+     "is_user_input": null
+    }
+   }
+  },
+  {
+   "node_id": 30,
+   "parent_node_id": 29,
+   "created_at": 1798333918,
+   "chat_message": {
+    "message_id": "a2e0979f-c516-488e-b16f-41275028cc38",
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "call-e6cb3123-daf8-4ab0-97b7-22bf035cf33b",
+      "name": "exec",
+      "arguments": {
+       "command": "cat hello.txt"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "Continue the task \u2014 run cat hello.txt.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 29,
+     "is_user_input": null,
+     "metrics": {
+      "ttft_ms": 579,
+      "total_time_ms": 726,
+      "input_tokens": 15712,
+      "output_tokens": 29,
+      "cache_read_tokens": 896,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 16608,
+      "tpot_ms": 5.068965517241379,
+      "tokens_per_sec": 197.27891156462584
+     },
+     "finish_reason": "tool_calls",
+     "started_generation_at": "2026-12-27T01:11:57.791653250Z",
+     "created_at": "2026-12-27T01:11:58.518582Z",
+     "generation_model": "swe-2-flash-medium"
+    }
+   }
+  },
+  {
+   "node_id": 31,
+   "parent_node_id": 29,
+   "created_at": 1798333918,
+   "chat_message": {
+    "message_id": "a2e0979f-c516-488e-b16f-41275028cc38",
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+     {
+      "id": "call-e6cb3123-daf8-4ab0-97b7-22bf035cf33b",
+      "name": "exec",
+      "arguments": {
+       "command": "cat hello.txt"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "Continue the task \u2014 run cat hello.txt.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 29,
+     "is_user_input": null,
+     "metrics": {
+      "ttft_ms": 579,
+      "total_time_ms": 726,
+      "input_tokens": 15712,
+      "output_tokens": 29,
+      "cache_read_tokens": 896,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 16608,
+      "tpot_ms": 5.068965517241379,
+      "tokens_per_sec": 197.27891156462584
+     },
+     "finish_reason": "tool_calls",
+     "extensions": {},
+     "started_generation_at": "2026-12-27T01:11:57.791653250Z",
+     "created_at": "2026-12-27T01:11:58.518582Z",
+     "generation_model": "swe-2-flash-medium"
+    }
+   }
+  },
+  {
+   "node_id": 32,
+   "parent_node_id": 31,
+   "created_at": 1798333918,
+   "chat_message": {
+    "message_id": "4332d47c-9e60-466a-b0b7-d256a7b01b99",
+    "role": "tool",
+    "content": "Output from command in shell 774b9f:\nPROBE-ONE\n\nExit code: 0",
+    "tool_call_id": "call-e6cb3123-daf8-4ab0-97b7-22bf035cf33b",
+    "metadata": {
+     "num_tokens": null,
+     "is_user_input": null,
+     "metrics": null,
+     "finish_reason": null,
+     "extensions": {
+      "chisel/tool_result_meta": {
+       "success": true,
+       "kind": "execute"
+      }
+     },
+     "created_at": "2026-12-27T01:11:58.828638Z"
+    }
+   }
+  },
+  {
+   "node_id": 33,
+   "parent_node_id": 32,
+   "created_at": 1798333919,
+   "chat_message": {
+    "message_id": "7b3bef4f-e95e-4804-81ed-c63b14b9837a",
+    "role": "assistant",
+    "content": "PROBE-DONE-ONE",
+    "tool_calls": [],
+    "thinking": {
+     "thinking": "Done.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 14,
+     "is_user_input": null,
+     "metrics": {
+      "ttft_ms": 624,
+      "total_time_ms": 724,
+      "input_tokens": 16663,
+      "output_tokens": 14,
+      "cache_read_tokens": null,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 16663,
+      "tpot_ms": 7.142857142857143,
+      "tokens_per_sec": 140.0
+     },
+     "finish_reason": "stop",
+     "started_generation_at": "2026-12-27T01:11:58.829827959Z",
+     "created_at": "2026-12-27T01:11:59.554389Z",
+     "generation_model": "swe-2-flash-medium"
+    }
+   }
+  },
+  {
+   "node_id": 34,
+   "parent_node_id": 32,
+   "created_at": 1798333919,
+   "chat_message": {
+    "message_id": "7b3bef4f-e95e-4804-81ed-c63b14b9837a",
+    "role": "assistant",
+    "content": "PROBE-DONE-ONE",
+    "tool_calls": [],
+    "thinking": {
+     "thinking": "Done.",
+     "signature": ""
+    },
+    "metadata": {
+     "num_tokens": 14,
+     "is_user_input": null,
+     "metrics": {
+      "ttft_ms": 624,
+      "total_time_ms": 724,
+      "input_tokens": 16663,
+      "output_tokens": 14,
+      "cache_read_tokens": null,
+      "cache_creation_tokens": null,
+      "context_input_tokens": 16663,
+      "tpot_ms": 7.142857142857143,
+      "tokens_per_sec": 140.0
+     },
+     "finish_reason": "stop",
+     "started_generation_at": "2026-12-27T01:11:58.829827959Z",
+     "created_at": "2026-12-27T01:11:59.554389Z",
+     "generation_model": "swe-2-flash-medium"
+    }
+   }
+  }
+ ]
+}
