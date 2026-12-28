@@ -1,7 +1,6 @@
 package devin
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -75,13 +74,8 @@ func (s *storedSession) belongsHere() error {
 		return fmt.Errorf("belongs to another folder: %s", s.directory)
 	}
 	for _, path := range modifiedFiles(s.records) {
-		if !filepath.IsAbs(path) {
-			// Relative to a folder that may have changed. The one that is known
-			// is all there is to go by.
-			path = filepath.Join(cmp.Or(s.directory, protocol.RepoRoot()), path)
-		}
-		if !here.has(filepath.Dir(path)) {
-			return fmt.Errorf("also edited files in another folder: %s", filepath.Dir(path))
+		if dir := s.folderOf(path); !here.has(dir) {
+			return fmt.Errorf("also edited files in another folder: %s", dir)
 		}
 	}
 	return nil

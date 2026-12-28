@@ -42,6 +42,8 @@ func main() {
 		err = protocol.HandleCompactTranscript(os.Args[2:], os.Stdout, agent)
 	case "fetch-transcript":
 		err = protocol.HandleFetchTranscript(os.Args[2:], os.Stdout, agent)
+	case "import-sessions":
+		err = protocol.HandleImportSessions(os.Stdin, os.Stdout, agent)
 	case "prepare-transcript":
 		err = protocol.HandlePrepareTranscript(os.Args[2:], agent)
 	case "format-resume-command":

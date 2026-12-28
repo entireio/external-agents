@@ -166,6 +166,11 @@ transcript is kept under 9 MB (`size.go`). Later versions state their limit in
 or a worktree of it. Shell commands and files that were only read are not looked at,
 which the notice in the transcript says.
 
+**Import.** `import-sessions` writes past sessions to a folder Entire gives it
+(`import.go`). Without names it takes turns that edited files here only; the other
+turns keep their lines without content. By name the rules of attach apply. Sessions
+that hooks recorded are left out.
+
 ## Capabilities
 
 | Capability | Declared | Why |
@@ -174,6 +179,7 @@ which the notice in the transcript says.
 | transcript_analyzer | yes | Position, files, prompts |
 | transcript_preparer | yes | Builds the transcript from the store |
 | transcript_fetcher | yes | For `entire session attach`. Entire 0.14.1 ignores it |
+| session_importer | yes | For `entire import devin`. Entire 0.14.1 ignores it |
 | token_calculator | yes | Per-call metrics |
 | compact_transcript | yes | Entire Transcript Format |
 | uses_terminal | yes | |

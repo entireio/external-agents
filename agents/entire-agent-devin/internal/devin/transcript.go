@@ -222,18 +222,22 @@ func (a *Agent) ExtractSummary(_ string) (string, bool, error) {
 
 // CalculateTokens sums the usage of model calls recorded from offset on.
 func (a *Agent) CalculateTokens(data []byte, offset int) (protocol.TokenUsageResponse, error) {
-	var usage protocol.TokenUsageResponse
-	for _, r := range recordsFrom(decodeRecords(data), offset) {
+	return usage(recordsFrom(decodeRecords(data), offset)), nil
+}
+
+func usage(records []record) protocol.TokenUsageResponse {
+	var sum protocol.TokenUsageResponse
+	for _, r := range records {
 		if r.Usage == nil {
 			continue
 		}
-		usage.InputTokens += r.Usage.InputTokens
-		usage.OutputTokens += r.Usage.OutputTokens
-		usage.CacheReadTokens += r.Usage.CacheReadTokens
-		usage.CacheCreationTokens += r.Usage.CacheCreationTokens
-		usage.APICallCount++
+		sum.InputTokens += r.Usage.InputTokens
+		sum.OutputTokens += r.Usage.OutputTokens
+		sum.CacheReadTokens += r.Usage.CacheReadTokens
+		sum.CacheCreationTokens += r.Usage.CacheCreationTokens
+		sum.APICallCount++
 	}
-	return usage, nil
+	return sum
 }
 
 // ChunkTranscript splits content into chunks of at most maxSize bytes,

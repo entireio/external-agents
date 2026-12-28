@@ -54,6 +54,7 @@ func (a *Agent) Info() protocol.InfoResponse {
 			TranscriptAnalyzer: true,
 			TranscriptPreparer: true,
 			TranscriptFetcher:  true,
+			SessionImporter:    true,
 			TokenCalculator:    true,
 			CompactTranscript:  true,
 			UsesTerminal:       true,

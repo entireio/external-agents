@@ -102,6 +102,12 @@ until that session is captured again.
   This needs an Entire newer than 0.14.1. Devin says only which folder a session was in
   last, so the whole session is saved, and Entire asks first. It is refused if Devin
   has it in another repository, or if it edited files outside this one.
+- `entire import devin` imports sessions of the past month that no hook recorded, from
+  the same newer Entire. It takes only sessions Devin has in this repository, and of
+  those only turns that edited files here and nowhere else. Turns that only talked or
+  only ran commands are left out and counted. What a shell command did in another
+  folder during an imported turn is not noticed. `--session <id>` imports a session
+  whole, under the same conditions as attaching it.
 - Devin's experimental `DEVIN_SESSION_STORE=files` mode is not supported.
 - Devin also runs Claude Code hooks from `.claude/` and `~/.claude/`. Sessions
   are still credited to Devin when this agent is enabled, but if Entire's Claude
