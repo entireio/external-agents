@@ -170,10 +170,9 @@ func expireTurns(sessionRef string, prompted bool) error {
 	if err != nil || !onlyFromHooks(sessionRef, records) {
 		return err
 	}
-	cutoff := time.Now().Add(-unsavedTranscriptAge)
 	if events, err := readEvents(sessionRef); err != nil {
 		return err
-	} else if len(events) > 0 && events[len(events)-1].Time.Before(cutoff) {
+	} else if len(events) > 0 && olderThan(events[len(events)-1].Time, unsavedTranscriptAge) {
 		// Left by a session that was killed, with no hook to add them.
 		if stored, err := sessionIsStored(sessionIDFromRef(sessionRef)); err == nil && stored && !slices.ContainsFunc(records, isHookRecord) {
 			return removeIfPresent(sibling(sessionRef, eventsExt))
@@ -190,7 +189,7 @@ func expireTurns(sessionRef string, prompted bool) error {
 	var turn []int // the content of one turn
 	var ended time.Time
 	end := func() {
-		if !ended.IsZero() && ended.Before(cutoff) {
+		if !ended.IsZero() && olderThan(ended, unsavedTranscriptAge) {
 			expired = append(expired, turn...)
 		}
 		turn, ended = nil, time.Time{}
@@ -206,7 +205,7 @@ func expireTurns(sessionRef string, prompted bool) error {
 			}
 		}
 	}
-	if len(state.TurnCheckpointIDs) > 0 && !prompted && time.Since(ended) <= unfinishedTurnAge {
+	if len(state.TurnCheckpointIDs) > 0 && !prompted && !olderThan(ended, unfinishedTurnAge) {
 		return nil
 	}
 	end()
@@ -222,6 +221,12 @@ func expireTurns(sessionRef string, prompted bool) error {
 		records = append(records, expiredNotice())
 	}
 	return writeRecords(sessionRef, records)
+}
+
+// olderThan also counts a time that is still far off as old: the clock was wrong,
+// and what has it would never go.
+func olderThan(at time.Time, age time.Duration) bool {
+	return time.Since(at).Abs() > age
 }
 
 func removeIfPresent(path string) error {
@@ -333,7 +338,8 @@ func removeSavedSessions(dir string) error {
 	}
 	if n := len(unsaved); n > 0 {
 		return fmt.Errorf("%s holds work of %d Devin session(s), in this repository or a worktree of it, that no checkpoint has yet. It is not redacted. "+
-			"To keep it, commit it while Entire is enabled here. To give it up, delete the folder. Then try again. Until then Entire's Devin hooks stay", dir, n)
+			"To give it up, delete the folder and try again. To keep it, commit it and try again. If the rest of Entire was just removed, first enable Entire again "+
+			"and continue each session for one turn. Until then Entire's Devin hooks stay", dir, n)
 	}
 	return nil
 }

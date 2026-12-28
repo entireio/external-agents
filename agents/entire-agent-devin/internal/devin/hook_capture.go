@@ -361,7 +361,7 @@ func dropEvents(sessionRef string, records []record) error {
 	}
 	// Without a prompt ID, only this shows that a second copy of the prompt's hook
 	// is one.
-	if last := events[len(events)-1]; last.Kind == eventPrompt && time.Since(last.Time) <= repeatWindow {
+	if last := events[len(events)-1]; last.Kind == eventPrompt && time.Since(last.Time).Abs() <= repeatWindow {
 		return nil
 	}
 	return removeIfPresent(sibling(sessionRef, eventsExt))

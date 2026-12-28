@@ -136,8 +136,9 @@ session, also while its own session goes on. A session with checkpoints that Ent
 has yet to finish is left alone for seven days, because they get the whole transcript
 once more. A notice says whether earlier checkpoints have what was cleared.
 
-`uninstall-hooks` removes the whole directory. It refuses, and leaves the hooks, while
-the directory has the only record of a session's work.
+`uninstall-hooks` removes the whole directory. While the directory has the only record
+of a session's work, it removes only what is saved elsewhere or too old, leaves the
+hooks, and fails.
 
 Lines are [Entire Transcript Format](https://github.com/entireio/cli/blob/main/transcript/README.md)
 with Devin-only data (role, usage, model, changed files) under a `devin` key.

@@ -1067,3 +1067,20 @@ func TestWriteSession_RestoresACheckpointAsItWas(t *testing.T) {
 		t.Errorf("restored:\n%s\nwant:\n%s", got, saved)
 	}
 }
+
+// A clock that was wrong must not keep raw text for years.
+func TestHookCapture_EventsFromTheFutureExpire(t *testing.T) {
+	for _, stopped := range []bool{true, false} {
+		dataDir(t)
+		c := newRepo(t)
+		ref := c.prompt("s1", "p1", "LATER")
+		if stopped {
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+		}
+		backdate(t, ref, -1000*time.Hour)
+		c.hook(HookNameSessionStart, "s2", "")
+		if left := c.copies("LATER"); len(left) != 0 {
+			t.Errorf("stopped=%t: raw content is left in %v", stopped, left)
+		}
+	}
+}

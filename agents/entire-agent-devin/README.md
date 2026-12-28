@@ -50,8 +50,10 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
 - Removing Entire's Devin hooks deletes `.git/entire-devin/`, with the sessions of all
   worktrees of the repository. That is `entire disable --uninstall`, `entire agent
   remove devin`, or leaving Devin out when you choose agents again. If the folder has
-  the only record of work that is not committed yet, nothing is removed, and an error
-  says what to do.
+  the only record of work that is not committed yet, that work and the hooks stay, and
+  an error says so. Commit the work and try again, or delete the folder.
+  `entire disable --uninstall` removes the rest of Entire all the same, so to keep the
+  work then, enable Entire again, continue the session for one turn, and commit.
 - As with every agent, Entire's CLI keeps an unredacted copy of its own in
   `.entire/metadata/<session>/` until the work is committed.
 - Only what Devin did in this repository. A session that began elsewhere, or before

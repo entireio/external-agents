@@ -246,12 +246,20 @@ func useWindowsHooks() bool {
 	return probe.Run() != nil
 }
 
-// entireHookPattern matches commands this agent installed, including earlier
-// versions that named entire by its full, possibly quoted, path.
-var entireHookPattern = regexp.MustCompile(`\bentire(\.exe)?['"]* hooks devin (session-start|session-end|stop|user-prompt-submit|post-tool-use)\b`)
+// entireHookPattern matches a whole command this agent installed (see
+// hookCommand), including earlier versions that named entire by its full,
+// possibly quoted, path, or the bare command. A user's own command that merely
+// contains one is theirs, and must survive install and uninstall.
+var entireHookPattern = regexp.MustCompile(
+	`^(sh -c 'if command -v ` + entirePath + ` >/dev/null 2>&1; then )?` + entirePath +
+		` hooks devin (session-start|session-end|stop|user-prompt-submit|post-tool-use)( >/dev/null 2>&1 \|\| true; fi')?$`)
+
+const entirePath = `['"]?([^;&|<>'"]*[/\\])?entire(\.exe)?['"]?`
 
 func isEntireHook(command string) bool {
-	return entireHookPattern.MatchString(command)
+	return entireHookPattern.MatchString(command) || slices.ContainsFunc(lifecycleHooks, func(h struct{ event, verb string }) bool {
+		return command == hookCommand(h.verb, true)
+	})
 }
 
 // minCLIVersion is the first Entire release that stores this agent's
