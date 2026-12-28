@@ -34,13 +34,13 @@ const (
 // content. A session asked for by name is written whole, unless belongsHere shows
 // that it was used elsewhere too.
 func (a *Agent) ImportSessions(req protocol.ImportSessionsRequest) (protocol.ImportSessionsResponse, error) {
+	if req.Cloud {
+		return importCloudSessions(req)
+	}
 	resp := protocol.ImportSessionsResponse{Sessions: []protocol.ImportedSession{}, LeftOut: []protocol.LeftOutSession{}}
 	here := newRepository(protocol.RepoRoot())
 	leaveOut := func(id, reason string) {
 		resp.LeftOut = append(resp.LeftOut, protocol.LeftOutSession{SessionID: id, Reason: reason})
-	}
-	if req.Cloud {
-		return importCloudSessions(req)
 	}
 	ids := req.SessionIDs
 	if len(ids) == 0 {

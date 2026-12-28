@@ -87,16 +87,17 @@ type cloudMessage struct {
 // writes nothing and lists the sessions that could be imported.
 func importCloudSessions(req protocol.ImportSessionsRequest) (protocol.ImportSessionsResponse, error) {
 	resp := protocol.ImportSessionsResponse{Sessions: []protocol.ImportedSession{}, LeftOut: []protocol.LeftOutSession{}}
+	ctx, cancel := context.WithTimeout(context.Background(), cloudTimeout)
+	defer cancel()
+	api, err := newCloudClient(ctx) // before git runs, which must not get the key
+	if err != nil {
+		return resp, err
+	}
 	repo, err := originRepo()
 	if err != nil {
 		return resp, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cloudTimeout)
-	defer cancel()
-	api, err := newCloudClient(ctx)
-	if err != nil {
-		return resp, err
-	}
+	resp.Repository = repo.name // without the host, which Devin's API does not take
 	leaveOut := func(id, reason string) {
 		resp.LeftOut = append(resp.LeftOut, protocol.LeftOutSession{SessionID: id, Reason: reason})
 	}
@@ -168,13 +169,16 @@ func (c *cloudClient) importSession(id string, repo gitRepo, dir string, people 
 	}
 	wrote := map[string]bool{}
 	s := storedSession{}
-	onFile := map[string]bool{}
+	seen := map[string]cloudMessage{}
 	for _, m := range messages {
 		r := m.toRecord()
-		if onFile[r.ID] {
+		if before, ok := seen[r.ID]; ok {
+			if m != before {
+				return session, "", errors.New("devin's API gave two different messages with the same ID")
+			}
 			continue
 		}
-		onFile[r.ID] = true
+		seen[r.ID] = m
 		s.records = append(s.records, r)
 		if r.Role == roleUser {
 			wrote[cmp.Or(m.UserID, m.Username, "unknown")] = true
@@ -183,6 +187,15 @@ func (c *cloudClient) importSession(id string, repo gitRepo, dir string, people 
 	records, turns, _ := s.importTurns(nil, true, notice("imported-cloud", cloudNotice))
 	if len(turns) == 0 {
 		return session, cloudNoPrompt, nil
+	}
+	// The last turn may have grown when the session is imported again. With its
+	// last message in its ID, Entire does not take it for the one it has.
+	for i := range turns {
+		end := turns[i].LineEnd
+		if i == len(turns)-1 {
+			end-- // the notice
+		}
+		turns[i].ID += "/" + records[end-1].ID
 	}
 	path, reason, err := writeImport(dir, id, records)
 	if err != nil || reason != "" {
@@ -291,13 +304,17 @@ type cloudClient struct {
 	key, base string
 }
 
+// newCloudClient takes the key out of the environment.
 func newCloudClient(ctx context.Context) (*cloudClient, error) {
 	key, org := os.Getenv("DEVIN_API_KEY"), os.Getenv("DEVIN_ORG_ID")
+	if err := os.Unsetenv("DEVIN_API_KEY"); err != nil {
+		return nil, fmt.Errorf("remove DEVIN_API_KEY from the environment: %w", err)
+	}
 	switch {
 	case key == "" || org == "":
 		return nil, errors.New("set DEVIN_API_KEY to the key of a Devin service user that may only view sessions (ViewOrgSessions), and DEVIN_ORG_ID to its organization")
 	case !cloudKeyPattern.MatchString(key):
-		return nil, errors.New("DEVIN_API_KEY is not the key of a Devin service user, which starts with cog_")
+		return nil, errors.New("DEVIN_API_KEY is not a key for Devin's API v3, which starts with cog_")
 	case !cloudOrgPattern.MatchString(org):
 		return nil, errors.New("DEVIN_ORG_ID is not a Devin organization ID, which starts with org-")
 	}
@@ -371,7 +388,7 @@ func (c *cloudClient) get(path string, limit int64) ([]byte, error) {
 	for try := 1; ; try++ {
 		data, status, after, err := c.try(path, limit)
 		again := err != nil && !errors.Is(err, errCloudTooMuch) || status == http.StatusTooManyRequests || status >= 500
-		if !again || try == cloudTries || c.ctx.Err() != nil {
+		if !again || try == cloudTries {
 			switch {
 			case err != nil:
 				return nil, err
