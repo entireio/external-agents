@@ -15,8 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CLI_COMMIT: f2a7fde4be48b3f0646c23936d993bafd670616e
-  SKILLS_COMMIT: f74c4468c289b679073c60977d6531a90bdd4aea
+  CLI_COMMIT: 36ff047a654e96f726d2e091b67f750392709cb2
+  SKILLS_COMMIT: e9dad2e6778d9a7bf4506a58af4fa91e3c710a1d
 
 jobs:
   capture:

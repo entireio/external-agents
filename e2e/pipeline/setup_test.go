@@ -78,7 +78,7 @@ func TestPipeline_CrashingCLIStaysSilent(t *testing.T) {
 	w := newWorld(t)
 	bin := filepath.Join(w.root, "crashing")
 	must(t, os.Mkdir(bin, 0o755),
-		os.WriteFile(filepath.Join(bin, "sh"), []byte("#!"+bash+"\nexec "+bash+" \"$@\"\n"), 0o755),
+		os.WriteFile(filepath.Join(bin, "sh"), []byte("#!/usr/bin/env bash\nexec bash \"$@\"\n"), 0o755),
 		os.WriteFile(filepath.Join(bin, "entire"), []byte("#!/bin/sh\nkill -SEGV $$\n"), 0o755))
 	s := w.session(id)
 	s.Env = append(append([]string{}, w.env...), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -153,7 +153,14 @@ func TestPipeline_RemovalNamesAnEndedSessionThatIsNotSaved(t *testing.T) {
 		name    string
 		command []string
 		noStore bool
-	}{{"disable", disable, false}, {"disable without a store", disable, true}, {"agent remove", remove, false}} {
+		stopped bool // with Esc, so that Devin reports no end of the turn
+	}{
+		{"disable", disable, false, false},
+		{"disable without a store", disable, true, false},
+		{"agent remove", remove, false, false},
+		{"disable after Esc", disable, false, true},
+		{"agent remove after Esc", remove, false, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
@@ -165,7 +172,11 @@ func TestPipeline_RemovalNamesAnEndedSessionThatIsNotSaved(t *testing.T) {
 				s.DataHome = ""
 			}
 			must(t, s.Start("startup"))
-			turn(t, s, "NOT-COMMITTED", "a.txt", "LAST-REPLY")
+			if tc.stopped {
+				must(t, s.Prompt("NOT-COMMITTED"), s.Write("a.txt", "a\n"), s.Reply("LAST-REPLY"))
+			} else {
+				turn(t, s, "NOT-COMMITTED", "a.txt", "LAST-REPLY")
+			}
 			must(t, s.End())
 			out, err := w.try(w.repo, filepath.Join(binDir, "entire"), tc.command...)
 			if err == nil || !strings.Contains(out, id) {
@@ -226,7 +237,7 @@ func TestPipeline_CLIThatRejectsDevinDoesNotBlockIt(t *testing.T) {
 	old, called := filepath.Join(w.root, "old"), filepath.Join(w.root, "called")
 	script := "#!/bin/sh\necho x >>'" + called + "'\necho 'Unknown agent \"devin\"' >&2\nexit 2\n"
 	must(t, os.Mkdir(old, 0o755), os.WriteFile(filepath.Join(old, "entire"), []byte(script), 0o755))
-	s.Env = append(append([]string{}, w.env...), "PATH="+old+":/usr/bin:/bin")
+	s.Env = append(append([]string{}, w.env...), "PATH="+old+string(os.PathListSeparator)+systemPath())
 	must(t, s.Start("startup"))
 	turn(t, s, "OLD-CLI-PROMPT", "a.txt", "ok")
 	if _, err := os.Stat(called); err != nil {
@@ -286,7 +297,7 @@ func TestPipeline_UnwritableHomeStillCaptures(t *testing.T) {
 func TestPipeline_WithoutBrainOrGraph(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	w.env = append(w.env, "PATH="+binDir+":/usr/bin:/bin")
+	w.env = append(w.env, "PATH="+binDir+string(os.PathListSeparator)+systemPath())
 	wantIn(t, "plugin list", w.entire("plugin", "list"), "No plugins installed")
 	s := w.session(id)
 	must(t, s.Start("startup"))

@@ -41,6 +41,14 @@ func link(from, to string) error {
 	return os.WriteFile(to, data, 0o755)
 }
 
+// systemPath is a PATH with git and sh, and without plugins of the Entire CLI.
+func systemPath() string {
+	if runtime.GOOS == "windows" {
+		return os.Getenv("PATH")
+	}
+	return "/usr/bin:/bin"
+}
+
 func TestMain(m *testing.M) { os.Exit(run(m)) }
 
 func run(m *testing.M) int {
@@ -132,7 +140,7 @@ func newBareWorld(t *testing.T) *world {
 		"GIT_TERMINAL_PROMPT=0",
 	}
 	if runtime.GOOS == "windows" {
-		w.env = append(w.env, "USERPROFILE="+home, "APPDATA="+filepath.Join(home, "roaming"),
+		w.env = append(w.env, "USERPROFILE="+home, "APPDATA="+w.dataHome(),
 			"LOCALAPPDATA="+filepath.Join(home, "local"), "TEMP="+os.TempDir(), "TMP="+os.TempDir())
 		for _, name := range []string{"SYSTEMROOT", "COMSPEC", "PATHEXT"} { // Programs don't start without these.
 			w.env = append(w.env, name+"="+os.Getenv(name))

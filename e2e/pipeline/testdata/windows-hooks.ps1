@@ -33,9 +33,17 @@ foreach ($shell in 'cmd', 'powershell') {
     if ($step[0] -eq 'PostToolUse') { Set-Content a.txt 'a' }
     $payload = ($base + $step[1] + @{ hook_event_name = $step[0] }) | ConvertTo-Json -Compress -Depth 5
     $command = $hooks.($step[0])[0].hooks[0].command
-    if ($shell -eq 'cmd') { $out = $payload | cmd.exe /d /s /c "`"$command`"" 2>&1 } else { $out = $payload | powershell.exe -NoProfile -Command $command 2>&1 }
-    Write-Host "$shell $($step[0]): exit $LASTEXITCODE, output [$out]"
-    if ($LASTEXITCODE -ne 0 -or $out) { $failed++ }
+    # Started without PowerShell's own quoting, which cmd.exe doesn't understand.
+    $info = [System.Diagnostics.ProcessStartInfo]::new("$shell.exe")
+    if ($shell -eq 'cmd') { $info.Arguments = "/d /s /c `"$command`"" } else { '-NoProfile', '-Command', $command | ForEach-Object { $info.ArgumentList.Add($_) } }
+    $info.RedirectStandardInput = $info.RedirectStandardOutput = $info.RedirectStandardError = $true
+    $info.WorkingDirectory = $repo
+    $process = [System.Diagnostics.Process]::Start($info)
+    $process.StandardInput.Write($payload); $process.StandardInput.Close()
+    $out = $process.StandardOutput.ReadToEnd() + $process.StandardError.ReadToEnd()
+    $process.WaitForExit()
+    Write-Host "$shell $($step[0]): exit $($process.ExitCode), output [$out]"
+    if ($process.ExitCode -ne 0 -or $out) { $failed++ }
   }
   git add -A; git commit -q -m work
   $id = git log -1 --format='%(trailers:key=Entire-Checkpoint,valueonly)' | Select-Object -First 1
@@ -44,4 +52,5 @@ foreach ($shell in 'cmd', 'powershell') {
   if ($id) { $text = (git cat-file -p "refs/entire/checkpoints/$($id.Substring($id.Length - 2))/${id}:0/transcript.jsonl") -join "`n" }
   foreach ($want in 'WINDOWS-PROMPT', 'WINDOWS-REPLY') { if (-not $text.Contains($want)) { Write-Host "$shell MISSING $want"; $failed++ } }
 }
+if ($failed) { Get-Content .devin/hooks.v1.json }
 exit $failed
