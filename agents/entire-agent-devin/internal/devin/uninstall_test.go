@@ -292,6 +292,38 @@ func TestUninstallHooks_InterruptedTurnOfAnEndedSession(t *testing.T) {
 	}
 }
 
+// Devin commits during its turn: the reply is added to the checkpoint afterwards,
+// so the transcript has outgrown the size that Entire noted.
+func TestUninstallHooks_CommitDuringTheTurnOfAnOpenSession(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pending string
+		refused bool
+	}{"checkpoint is complete": {`[]`, false}, "checkpoint waits for the end": {`["c1"]`, true}} {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+			if _, err := c.stop("s1"); err != nil {
+				t.Fatal(err)
+			}
+			state := fmt.Appendf(nil, `{"checkpoint_transcript_size":10,"checkpoint_transcript_start":%d,"turn_checkpoint_ids":%s}`,
+				strings.Count(readString(t, ref), "\n"), tc.pending)
+			path := filepath.Join(c.repo, ".git", "entire-sessions", "s1.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, state, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := New().UninstallHooks(); (err != nil) != tc.refused {
+				t.Errorf("error = %v, want one: %t", err, tc.refused)
+			}
+		})
+	}
+}
+
 func TestUninstallHooks_LeavesTheTargetOfALink(t *testing.T) {
 	c := newRepo(t)
 	target := t.TempDir()

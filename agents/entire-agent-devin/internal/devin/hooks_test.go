@@ -67,6 +67,34 @@ func TestParseHook_UserPromptSubmit(t *testing.T) {
 	}
 }
 
+// Esc fires no Stop. Entire learns which files a turn changed only from its end, so
+// a session that is closed after it has to report that end.
+func TestParseHook_SessionEndAfterAnInterruptedTurn(t *testing.T) {
+	c := newRepo(t)
+	dataDir(t)
+	end := func(want int) {
+		t.Helper()
+		event, err := New().ParseHook(HookNameSessionEnd, []byte(`{"session_id":"s1"}`))
+		got := 0
+		if event != nil {
+			got = event.Type
+		}
+		if err != nil || got != want {
+			t.Errorf("event = %d, %v, want %d", got, err, want)
+		}
+	}
+	c.prompt("s1", "p1", "ask")
+	end(eventTurnEnd)
+	end(0) // a second copy of the hook, while Entire may still look for files
+	c.hook(HookNameSessionStart, "s1", "")
+	end(eventSessionEnd)
+	c.prompt("s1", "p2", "interrupted again")
+	end(eventTurnEnd)
+	c.prompt("s1", "p3", "resumed")
+	c.send(HookNameStop, stopPayload("s1", "p3", "done"))
+	end(eventSessionEnd)
+}
+
 func TestParseHook_StopAndSessionEnd(t *testing.T) {
 	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
 	a := New()

@@ -28,6 +28,9 @@ const (
 	// restoredExt marks a transcript that a checkpoint brought back, until hooks
 	// run for the session.
 	restoredExt = ".restored"
+	// closedExt marks a session that was closed after an interrupted turn, until
+	// it goes on.
+	closedExt = ".closed"
 	// claimExt marks a prompt as reported (see claimPrompt).
 	claimExt = ".claim"
 )
@@ -69,8 +72,7 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 		return true
 	}
 	// Since the checkpoint, only lines about work elsewhere may have been added.
-	start := state.CheckpointTranscriptStart
-	return start <= len(records) && len(state.TurnCheckpointIDs) == 0 && !hasContent(records[start:])
+	return noneSince(state, records)
 }
 
 // entireCopy is where Entire keeps its copy of a transcript until a checkpoint has
@@ -448,7 +450,7 @@ func removeSavedSessions(dir string) error {
 			ids = append(ids[:5], "...")
 		}
 		return fmt.Errorf("%s belongs to %d Devin session(s) (%s) with work, in this repository or a worktree of it, that may not be in a checkpoint yet. Transcripts in it are not redacted. "+
-			"To give it up, delete the folder and try again. To keep it, commit it, then run `entire agent remove devin`, and only then `entire disable --uninstall`. "+
+			"To give it up, delete the folder and try again. To keep it, exit Devin, commit the work, then run `entire agent remove devin`, and only then `entire disable --uninstall`. "+
 			"If you just ran `entire disable --uninstall`, a commit alone may save nothing: within a day, run `entire enable --agent devin`, commit, "+
 			"and run `entire session attach <session-id> -a devin`. Entire's Devin hooks stay until then", dir, n, strings.Join(ids, ", "))
 	}
@@ -537,7 +539,9 @@ func removeIfSaved(sessionRef string) bool {
 		restored := markErr == nil && readTurn(sessionRef) == nil || isFetched(sessionRef, records)
 		// Devin's store may have it too, but the user has to know that the session
 		// must be attached. Entire's own copy is no help: uninstalling removes it.
-		saved = restored || inCheckpoint(sessionRef, records, info) || time.Since(info.ModTime()) > unsavedTranscriptAge
+		saved = restored || inCheckpoint(sessionRef, records, info) ||
+			noneSince(readEntireState(sessionRef), records) || // the size is from the time of the commit
+			time.Since(info.ModTime()) > unsavedTranscriptAge
 	}
 	return saved && removeTranscript(sessionRef) == nil
 }
@@ -548,6 +552,13 @@ func inCheckpoint(sessionRef string, records []record, transcript os.FileInfo) b
 	state := readEntireState(sessionRef)
 	return state.CheckpointTranscriptSize == transcript.Size() ||
 		state.CheckpointTranscriptSize == 0 && state.CheckpointTranscriptStart == len(records)
+}
+
+// noneSince reports whether checkpoints have every line with content, and none of
+// them waits for the end of its turn.
+func noneSince(state entireState, records []record) bool {
+	start := state.CheckpointTranscriptStart
+	return start >= 0 && start <= len(records) && len(state.TurnCheckpointIDs) == 0 && !hasContent(records[start:])
 }
 
 // entireFetches reports whether this version of Entire can attach a session

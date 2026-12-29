@@ -93,6 +93,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	}
 	switch hookName {
 	case HookNameSessionStart:
+		_ = os.Remove(sibling(ref, closedExt))
 		sweepSessions(ref, true)
 		_ = syncBeforeTurn(ref, "")
 		_ = expireTurns(ref, false)
@@ -100,6 +101,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		if !claimPrompt(ref, raw.PromptID) {
 			return nil, nil // another copy of this hook reported it
 		}
+		_ = os.Remove(sibling(ref, closedExt))
 		event.Prompt = raw.Prompt
 		event.Model = latestModel(raw.SessionID)
 		_ = startTurn(ref, raw.Prompt, raw.PromptID)
@@ -117,7 +119,18 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		_ = expireTurns(ref, false)
 		sweepSessions(ref, false)
 	case HookNameSessionEnd:
-		// A turn still open was interrupted: it fires no Stop.
+		// A turn still open was interrupted: it fires no Stop. Entire looks for
+		// changed files only at the end of a turn, and a commit after the session
+		// is linked by those files. So report that instead: the session then stays
+		// idle in Entire, like one whose agent was closed. Another copy of this hook
+		// must not end the session while Entire still looks.
+		closed := sibling(ref, closedExt)
+		if info, err := os.Lstat(closed); err == nil && !olderThan(info.ModTime(), time.Minute) {
+			return nil, nil
+		}
+		if t := readTurn(ref); t != nil && t.Open && t.Ended == "" && atomicWriteFile(closed, nil, 0o600) == nil {
+			event.Type, event.Model = eventTurnEnd, latestModel(raw.SessionID)
+		}
 		_ = syncBeforeTurn(ref, "")
 		_ = expireTurns(ref, false)
 		endSession(ref, locked)

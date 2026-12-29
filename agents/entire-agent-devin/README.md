@@ -44,9 +44,10 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   Entire redacts secrets it recognizes before it stores a checkpoint; that is
   best effort.
 - An unredacted working copy, readable only by you, in `.git/entire-devin/`. It is
-  removed when the session ends and Entire has its content. After a killed session
-  that happens at the next session start, or a day later if Entire had not copied
-  the last turn. If no Devin session starts in the repository again, it stays.
+  removed when the session ends and Entire has its content. After a killed
+  session, or one that you close after interrupting its last turn, that happens at the
+  next session start, or a day later if Entire had not copied the last turn. If no
+  Devin session starts in the repository again, it stays.
   Where hooks are the only source (see below), nothing could bring this copy back.
   So a turn stays until a commit's checkpoint has it and the session is over. If that
   takes more than a day, the turn is removed by the next hook that runs in this
@@ -65,15 +66,15 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   removed too, in the worktree you run it in, unless they may hold unsaved work of the
   last day.
   `entire disable --uninstall` removes the rest of Entire all the same, and then a
-  commit alone saves nothing. So to keep the work, commit it, run `entire agent remove
-  devin`, and only then `entire disable --uninstall`. If you ran that first, do this
-  within a day: `entire enable --agent devin`, commit, and `entire session attach
-  <session-id> -a devin`. The error names the session. After an `entire
+  commit alone saves nothing. So to keep the work, exit Devin, commit it, run `entire
+  agent remove devin`, and only then `entire disable --uninstall`. If you ran that
+  first, do this within a day: `entire enable --agent devin`, commit, and `entire
+  session attach <session-id> -a devin`. The error names the session. After an `entire
   review` by Devin, or if Devin was killed in the middle of a turn, removal can be
   refused for up to a day even after the commit, or seven days if the killed turn made
   a commit itself. Delete the folder then.
 - As with every agent, Entire's CLI keeps an unredacted copy of its own in
-  `.entire/metadata/<session>/` until the work is committed.
+  `.entire/metadata/<session>/`. It can stay there after the commit.
 - Only what Devin did in this repository. A session that began elsewhere, or before
   Entire was enabled, shows how many earlier messages were left out.
   When it is not certain that a message belongs to this repository, it is left out
