@@ -156,7 +156,7 @@ func modelUpdate(sessionRef, sessionID string, locked bool) *protocol.EventJSON 
 func endTurn(sessionRef, promptID string) (ended bool) {
 	t := readTurn(sessionRef)
 	endedBefore := t != nil && t.PromptID == promptID && (!t.Open || t.Ended != "" && t.EndID == promptID)
-	before, _ := os.Stat(sessionRef)
+	before, beforeErr := os.ReadFile(sessionRef)
 	if t == nil {
 		t = &turn{Started: time.Now().UTC().Format(time.RFC3339Nano)}
 		_ = writeTurn(sessionRef, *t)
@@ -167,8 +167,8 @@ func endTurn(sessionRef, promptID string) (ended bool) {
 		t.Open, t.Ended, t.EndID = true, time.Now().UTC().Format(time.RFC3339Nano), promptID
 	}
 	_ = writeTurn(sessionRef, *t)
-	after, err := os.Stat(sessionRef)
-	unchanged := err == nil && before != nil && os.SameFile(before, after) // a change replaces the file
+	after, err := os.ReadFile(sessionRef)
+	unchanged := err == nil && beforeErr == nil && bytes.Equal(before, after)
 	return !endedBefore || !unchanged
 }
 

@@ -45,7 +45,8 @@ func TestUninstallHooks_CapturedSessions(t *testing.T) {
 				}
 
 				err := New().UninstallHooks()
-				if err == nil || !strings.Contains(err.Error(), filepath.Dir(ref)) || !strings.Contains(err.Error(), "1 Devin session") {
+				// Only the end of the path: the temporary folder can have two names.
+				if err == nil || !strings.Contains(err.Error(), filepath.Join(".git", "entire-devin")+" ") || !strings.Contains(err.Error(), "1 Devin session") {
 					t.Fatalf("error = %v", err)
 				}
 				if left := c.copies("SAVED"); len(left) != 0 {
@@ -75,9 +76,8 @@ func TestUninstallHooks_CapturedSessions(t *testing.T) {
 	}
 }
 
-// Devin's store still has these, or a checkpoint had them.
-func TestUninstallHooks_RemovesWhatIsStoredElsewhere(t *testing.T) {
-	t.Setenv(maxTranscriptEnv, "52428800")
+// A checkpoint had this one.
+func TestUninstallHooks_RemovesWhatACheckpointBroughtBack(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	c := newRepo(t)
 	c.hook(HookNameSessionStart, "s1", "")
@@ -86,6 +86,7 @@ func TestUninstallHooks_RemovesWhatIsStoredElsewhere(t *testing.T) {
 	if _, err := c.stop("s1"); err != nil {
 		t.Fatal(err)
 	}
+	c.checkpoint(ref)
 	restored := sibling(filepath.Join(filepath.Dir(ref), "s2"), transcriptExt)
 	if err := New().WriteSession(protocol.AgentSessionJSON{SessionID: "s2", SessionRef: restored, NativeData: []byte(readString(t, ref))}); err != nil {
 		t.Fatal(err)
@@ -98,31 +99,37 @@ func TestUninstallHooks_RemovesWhatIsStoredElsewhere(t *testing.T) {
 	}
 }
 
-// Entire 0.14.1 cannot get a session from Devin's store when attaching it.
-func TestUninstallHooks_KeepsWhatOldEntireCannotFetch(t *testing.T) {
-	db := newStore(t, dataDir(t), "cli")
-	c := newRepo(t)
-	c.hook(HookNameSessionStart, "s1", "")
-	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
-	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
-	if _, err := c.stop("s1"); err != nil {
-		t.Fatal(err)
-	}
-	// Entire copies the transcript at the end of a turn, and removes the copy when
-	// it is uninstalled.
-	c.saveStoredCopy("s1", "x")
-	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
-		t.Fatalf("error = %v", err)
-	}
-	if got := readString(t, ref); !strings.Contains(got, "SECRET") {
-		t.Errorf("transcript = %q", got)
-	}
-	c.checkpoint(ref)
-	if err := New().UninstallHooks(); err != nil {
-		t.Errorf("after a commit: %v", err)
-	}
-	if left := c.copies("SECRET"); len(left) != 0 {
-		t.Errorf("raw content is left in %v", left)
+// Devin's store has the session too, but Entire 0.14.1 cannot attach it from there,
+// and the user has to know that it must be attached.
+func TestUninstallHooks_NamesASessionThatDevinStillHas(t *testing.T) {
+	for name, limit := range map[string]string{"attach fetches": "52428800", "attach needs the file": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(maxTranscriptEnv, limit)
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+			if _, err := c.stop("s1"); err != nil {
+				t.Fatal(err)
+			}
+			// Entire copies the transcript at the end of a turn, and removes the copy when
+			// it is uninstalled.
+			c.saveStoredCopy("s1", "x")
+			if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
+				t.Fatalf("error = %v", err)
+			}
+			if got := readString(t, ref); !strings.Contains(got, "SECRET") {
+				t.Errorf("transcript = %q", got)
+			}
+			c.checkpoint(ref)
+			if err := New().UninstallHooks(); err != nil {
+				t.Errorf("after a commit: %v", err)
+			}
+			if left := c.copies("SECRET"); len(left) != 0 {
+				t.Errorf("raw content is left in %v", left)
+			}
+		})
 	}
 }
 
@@ -264,20 +271,24 @@ func TestUninstallHooks_EndedSessionWithUncommittedWork(t *testing.T) {
 // Entire has no copy of a turn that was interrupted, so the raw one stays when the
 // session ends. It must not be taken for one that a checkpoint brought back.
 func TestUninstallHooks_InterruptedTurnOfAnEndedSession(t *testing.T) {
-	t.Setenv(maxTranscriptEnv, "")
-	db := newStore(t, dataDir(t), "cli")
-	c := newRepo(t)
-	c.hook(HookNameSessionStart, "s1", "")
-	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
-	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
-	c.hook(HookNameSessionEnd, "s1", "")
-	if got := readString(t, ref); !strings.Contains(got, "SECRET") {
-		t.Fatalf("transcript = %q", got)
-	}
-	for range 2 {
-		if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
-			t.Fatalf("error = %v", err)
-		}
+	for name, limit := range map[string]string{"attach fetches": "52428800", "attach needs the file": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(maxTranscriptEnv, limit)
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+			c.hook(HookNameSessionEnd, "s1", "")
+			if got := readString(t, ref); !strings.Contains(got, "SECRET") {
+				t.Fatalf("transcript = %q", got)
+			}
+			for range 2 {
+				if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
+					t.Fatalf("error = %v", err)
+				}
+			}
+		})
 	}
 }
 

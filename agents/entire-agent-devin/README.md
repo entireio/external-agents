@@ -55,13 +55,12 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   checkpoint. If no Devin hook runs here again, it stays.
 - Removing Entire's Devin hooks deletes `.git/entire-devin/`, with the sessions of all
   worktrees of the repository. That is `entire disable --uninstall`, `entire agent
-  remove devin`, or leaving Devin out when you choose agents again. If a
-  session of the last day changed files that are not committed yet, or the folder has
-  the only record of work that may not be in a checkpoint yet, the folder and the hooks
-  stay, and an error names the session, also after it ended. Delete the folder to give
-  the work up. An ended session that changed no files does not stop the removal if
-  Devin's own database has it. With Entire 0.14.1 an open one does, because `entire
-  session attach` cannot get it from there.
+  remove devin`, or leaving Devin out when you choose agents again. If a session of the
+  last day changed files that are not committed yet, or the folder has the only record
+  of work that may not be in a checkpoint yet, the folder and the hooks stay, and an
+  error names the session, also after it ended. Delete the folder to give the work up.
+  A session that changed no files stops it too while it is open, or if its last turn
+  was interrupted.
   Transcripts that an earlier version of this agent left in `.entire/tmp/devin/` are
   removed too, in the worktree you run it in, unless they may hold unsaved work of the
   last day.

@@ -385,7 +385,7 @@ func TestHookCapture_LongOutputAndBrokenEvents(t *testing.T) {
 	for range 3 {
 		c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{"command":"x"}`, `{"success":true,"output":"BIGHEAD\n`+big+`BIGTAIL"}`))
 	}
-	if info, err := os.Stat(sibling(ref, eventsExt)); err != nil || info.Size() > 4<<20 || info.Mode().Perm()&0o077 != 0 {
+	if info, err := os.Stat(sibling(ref, eventsExt)); err != nil || info.Size() > 4<<20 || os.PathSeparator == '/' && info.Mode().Perm()&0o077 != 0 {
 		t.Errorf("events file: %+v, %v", info, err)
 	}
 	f, err := os.OpenFile(sibling(ref, eventsExt), os.O_APPEND|os.O_WRONLY, 0o600)

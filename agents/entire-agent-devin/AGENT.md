@@ -141,10 +141,13 @@ session, also while its own session goes on. A session with checkpoints that Ent
 has yet to finish is left alone for seven days, because they get the whole transcript
 once more. A notice says whether earlier checkpoints have what was cleared.
 
-`uninstall-hooks` removes the whole directory. While the directory has the only record
-of a session's work, it removes only what is saved elsewhere or too old, leaves the
-hooks, and fails. Devin's store counts as elsewhere only for a version of Entire that can
-fetch a session from it when attaching.
+`uninstall-hooks` removes the whole directory. If a session of the last day has work
+that no checkpoint has, it removes only what is in a checkpoint or too old, leaves the
+hooks, and fails with the session's ID. That includes a session that ended with files
+still to be committed: only Entire's own copy in `.entire/metadata` has it then, and
+uninstalling Entire deletes that. Devin's store does not count, because the user has to
+know that the session must be attached. If a version of Entire cannot fetch it from
+there, the transcript is brought back from Entire's copy.
 
 Lines are [Entire Transcript Format](https://github.com/entireio/cli/blob/main/transcript/README.md)
 with Devin-only data (role, usage, model, changed files) under a `devin` key.

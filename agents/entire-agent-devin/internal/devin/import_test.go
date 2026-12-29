@@ -87,7 +87,7 @@ func TestImportSessions_OnlyTurnsThatEditedHere(t *testing.T) {
 	s := resp.Sessions[0]
 	data := readString(t, s.SessionFile)
 	wantText(t, data, []string{"ONE", "DONE1", "SIX", "DONE6", "not captured"}, []string{"TALK", "AWAY", "BOTH", "b.txt", other})
-	if info, err := os.Stat(s.SessionFile); err != nil || info.Mode().Perm()&0o077 != 0 {
+	if info, err := os.Stat(s.SessionFile); err != nil || os.PathSeparator == '/' && info.Mode().Perm()&0o077 != 0 {
 		t.Errorf("the transcript is open to others: %v, %v", info.Mode(), err)
 	}
 	lines := strings.SplitAfter(strings.TrimSuffix(data, "\n"), "\n")
