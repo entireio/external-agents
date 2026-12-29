@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,9 @@ type Session struct {
 	Deliver func(event string) int
 	// CallID is given to every tool call. Empty means that each gets its own.
 	CallID string
+	// NoCallID leaves the tool call's ID out of the hooks' payloads. Devin CLI sends
+	// it, but its documentation does not mention it.
+	NoCallID bool
 	// Shell runs the hooks. Empty means sh.
 	Shell string
 	// Stored turns a prompt as typed, which hooks receive, into the text kept in
@@ -52,8 +56,13 @@ type Session struct {
 	AtOnce bool
 	mu     sync.Mutex
 	// Unlinked leaves out the link from a compaction summary to the messages it
-	// was made from.
+	// was made from, and has the summary in a user message. Devin CLI 3000.18.13
+	// does neither, so this only stands for a store of another shape.
 	Unlinked bool
+	// SubagentLag is how long after a subagent's last message Devin stores the call
+	// that started it, and its result. It is well under a second, but times in the
+	// store are in seconds, so the clock can tick in between.
+	SubagentLag time.Duration
 	// ClaudeFirst runs Claude Code's hooks before Devin's own.
 	ClaudeFirst bool
 	// PluginHooks is the hooks file of an installed Devin plugin, if any.
@@ -65,6 +74,11 @@ type Session struct {
 	lastNode int64
 	// summaryOf is set until the summary just made is stored.
 	summaryOf any
+	// side holds chains that are not part of the conversation and not stored yet.
+	side [][]map[string]any
+	// subagents has the ID of each subagent, and its last message.
+	subagents map[string]string
+	stored    map[string]int64 // when each message was stored, in Unix seconds
 }
 
 // HookRun is one executed hook command.
@@ -113,17 +127,53 @@ func (s *Session) Write(path, content string) error {
 		map[string]any{"chisel/file_operations": []map[string]any{{"file_path": abs}}})
 }
 
-// Exec runs a shell command as Devin's exec tool would and records its output.
+// Exec runs a shell command as Devin's exec tool does and records its output. For
+// Devin, a command that fails is still a tool call that succeeded.
 func (s *Session) Exec(command string) error {
-	return s.tool("exec", map[string]any{"command": command}, func() (string, error) {
+	var failed error
+	err := s.tool("exec", map[string]any{"command": command}, func() (string, error) {
 		cmd := exec.Command("sh", "-c", command)
 		cmd.Dir, cmd.Env = s.Repo, s.Env
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return string(out), fmt.Errorf("%s: %w\n%s", command, err, out)
+			failed = fmt.Errorf("%s: %w\n%s", command, err, out)
 		}
-		return string(out), nil
+		return fmt.Sprintf("Output from command in shell a1b2c3:\n%s\n\nExit code: %d", out, cmd.ProcessState.ExitCode()), nil
 	}, nil)
+	return errors.Join(failed, err)
+}
+
+// Subagent has a subagent write a file. Its steps go into a chain of their own, its
+// tool call fires the session's hooks, and the conversation gets only its report.
+func (s *Session) Subagent(task, step, path, content, report string) error {
+	agent := fmt.Sprintf("agent%d", s.nextID)
+	return s.tool("run_subagent", map[string]any{"profile": "General", "title": "help", "task": task}, func() (string, error) {
+		main, model := s.messages, s.Model
+		s.messages, s.Model = nil, "SUBAGENT-MODEL"
+		s.add("system", "SIM-SUBAGENT-SYSTEM", nil)
+		s.add("user", task, nil)
+		s.assistant(step, nil)
+		abs := filepath.Join(s.Repo, path)
+		callID := fmt.Sprintf("call-%s-%d", s.ID, s.nextID)
+		args := map[string]any{"file_path": abs, "content": content}
+		s.messages[len(s.messages)-1]["tool_calls"] = []map[string]any{{"id": callID, "name": "write", "arguments": args}}
+		err := os.WriteFile(abs, []byte(content), 0o644)
+		s.add("tool", "File created successfully at: "+abs, map[string]any{"extensions": map[string]any{
+			"chisel/file_operations":  []map[string]any{{"file_path": abs}},
+			"chisel/tool_result_meta": map[string]any{"success": err == nil},
+		}})
+		s.messages[len(s.messages)-1]["tool_call_id"] = callID
+		s.assistant(report, nil)
+		if s.subagents == nil {
+			s.subagents = map[string]string{}
+		}
+		s.subagents[agent], _ = s.messages[len(s.messages)-1]["message_id"].(string)
+		s.side = append(s.side, s.messages)
+		s.messages, s.Model = main, model
+		err = errors.Join(err, s.save(), s.fire("PostToolUse", s.toolHook(callID, "write", args, "File created successfully at: "+abs, err)))
+		time.Sleep(s.SubagentLag)
+		return "Subagent agent_id=" + agent + " completed successfully:\n\n" + report, err
+	}, map[string]any{"subagent/agent_id": agent, "subagent/model": "Subagent Default", "subagent/profile_name": "General"})
 }
 
 // ToolOutput records a tool call with the given output without running anything.
@@ -154,18 +204,33 @@ func (s *Session) Stop() error {
 	return s.fire("Stop", map[string]any{"stop_hook_active": false, "last_assistant_message": last})
 }
 
-// End fires SessionEnd. Devin's docs say cloud sessions never do.
+// End fires SessionEnd, as /exit does. Devin's docs say cloud sessions never do.
 func (s *Session) End() error {
-	return s.fire("SessionEnd", map[string]any{"reason": "other"})
+	return s.fire("SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 }
 
-// Compact replaces the conversation so far with a summary, as a new chain.
+// Compact replaces the conversation so far with a summary, as a new chain. Devin has
+// a model write it in another chain, whose prompt repeats the conversation.
 func (s *Session) Compact(summary string) error {
-	s.messages = s.messages[:1]
-	if !s.Unlinked {
-		s.summaryOf = fmt.Sprintf(`{"summarized_from":%d}`, s.lastNode)
+	var all strings.Builder
+	for _, m := range s.messages {
+		fmt.Fprintf(&all, "%s: %s\n", m["role"], m["content"])
 	}
-	s.add("user", summary, map[string]any{"is_user_input": false})
+	main := s.messages[:1:1]
+	if !s.Unlinked {
+		s.summaryOf = fmt.Sprintf(`{"summarized_from":%d,"num_tokens_preceding":null,"is_system_prefix":null}`, s.lastNode)
+	}
+	s.messages = nil
+	s.add("system", "SIM-SUMMARIZER-SYSTEM", nil)
+	s.add("user", "SIM-SUMMARIZER-INPUT\n"+all.String(), nil)
+	s.assistant("<summary>"+summary+"</summary>", nil)
+	s.side = append(s.side, s.messages)
+	s.messages = main
+	if s.Unlinked {
+		s.add("user", summary, map[string]any{"is_user_input": false})
+	} else {
+		s.add("system", "You are continuing work from a previous conversation thread. "+summary, nil)
+	}
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -175,11 +240,15 @@ func (s *Session) Compact(summary string) error {
 func (s *Session) tool(name string, args map[string]any, run func() (string, error), extensions map[string]any) error {
 	callID := cmp.Or(s.CallID, fmt.Sprintf("call-%s-%d", s.ID, s.nextID))
 	s.assistant("", []map[string]any{{"id": callID, "name": name, "arguments": args}})
+	call, _ := s.messages[len(s.messages)-1]["message_id"].(string)
 	if err := s.save(); err != nil {
 		return err
 	}
-	hook := map[string]any{"tool_name": name, "tool_input": args}
-	if err := s.fire("PreToolUse", hook); err != nil {
+	before := map[string]any{"tool_name": name, "tool_input": args}
+	if !s.NoCallID {
+		before["tool_use_id"] = callID
+	}
+	if err := s.fire("PreToolUse", before); err != nil {
 		return err
 	}
 	output, runErr := run()
@@ -189,11 +258,24 @@ func (s *Session) tool(name string, args map[string]any, run func() (string, err
 	extensions["chisel/tool_result_meta"] = map[string]any{"success": runErr == nil}
 	s.add("tool", output, map[string]any{"extensions": extensions})
 	s.messages[len(s.messages)-1]["tool_call_id"] = callID
+	// Devin stores the call once more when it is done.
+	s.stored[call] = time.Now().Unix()
 	if err := s.save(); err != nil {
 		return err
 	}
-	hook["tool_response"] = map[string]any{"success": runErr == nil, "output": output}
-	return errors.Join(runErr, s.fire("PostToolUse", hook))
+	return errors.Join(runErr, s.fire("PostToolUse", s.toolHook(callID, name, args, output, runErr)))
+}
+
+func (s *Session) toolHook(callID, name string, args map[string]any, output string, err error) map[string]any {
+	response := map[string]any{"success": err == nil, "output": output, "error": nil}
+	if err != nil {
+		response["error"] = err.Error()
+	}
+	hook := map[string]any{"tool_name": name, "tool_input": args, "tool_response": response}
+	if !s.NoCallID {
+		hook["tool_use_id"] = callID
+	}
+	return hook
 }
 
 func (s *Session) assistant(text string, calls []map[string]any) {
@@ -233,6 +315,9 @@ func (s *Session) StorePath() string {
 }
 
 func (s *Session) save() error {
+	if s.stored == nil {
+		s.stored = map[string]int64{}
+	}
 	path := s.StorePath()
 	if path == "" {
 		return nil
@@ -254,6 +339,8 @@ func (s *Session) save() error {
 			row_id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, node_id INTEGER NOT NULL,
 			parent_node_id INTEGER, chat_message TEXT NOT NULL, created_at INTEGER NOT NULL, metadata TEXT,
 			UNIQUE(session_id, node_id))`,
+		`CREATE TABLE IF NOT EXISTS subagent_heads (session_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+			chain_node_id INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (session_id, agent_id))`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			return fmt.Errorf("%s: %w", q, err)
@@ -271,29 +358,59 @@ func (s *Session) save() error {
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(node_id), -1) + 1 FROM message_nodes WHERE session_id = ?`, s.ID).Scan(&base); err != nil {
 		return err
 	}
-	for i, m := range s.messages {
-		raw, err := json.Marshal(m)
-		if err != nil {
-			return err
-		}
-		var parent any
-		if i > 0 {
-			parent = base + int64(i) - 1
-		}
+	for _, chain := range s.side {
 		var metadata any
-		if i == 1 { // the summary follows the system message
-			metadata, s.summaryOf = s.summaryOf, nil
+		if chain[0]["content"] == "SIM-SUMMARIZER-SYSTEM" {
+			metadata = s.summaryOf
 		}
-		if _, err := tx.Exec(`INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at, metadata) VALUES (?, ?, ?, ?, ?, ?)`,
-			s.ID, base+int64(i), parent, string(raw), time.Now().Unix(), metadata); err != nil {
+		if err := s.insert(tx, base, chain, len(chain)-1, metadata); err != nil {
 			return err
+		}
+		base += int64(len(chain))
+		for agent, last := range s.subagents {
+			if chain[len(chain)-1]["message_id"] == last {
+				if _, err := tx.Exec(`INSERT INTO subagent_heads VALUES (?, ?, ?, ?)`, s.ID, agent, base-1, time.Now().Unix()); err != nil {
+					return err
+				}
+			}
 		}
 	}
+	// The summary follows the system message.
+	if err := s.insert(tx, base, s.messages, 1, s.summaryOf); err != nil {
+		return err
+	}
+	s.side, s.summaryOf = nil, nil
 	s.lastNode = base + int64(len(s.messages)) - 1
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)`, s.ID, base+int64(len(s.messages))-1, s.Repo); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// insert stores a chain. The message at index marked gets the metadata.
+func (s *Session) insert(tx *sql.Tx, base int64, chain []map[string]any, marked int, metadata any) error {
+	for i, m := range chain {
+		raw, err := json.Marshal(m)
+		if err != nil {
+			return err
+		}
+		var parent, own any
+		if i > 0 {
+			parent = base + int64(i) - 1
+		}
+		if i == marked {
+			own = metadata
+		}
+		id, _ := m["message_id"].(string)
+		if s.stored[id] == 0 {
+			s.stored[id] = time.Now().Unix()
+		}
+		if _, err := tx.Exec(`INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at, metadata) VALUES (?, ?, ?, ?, ?, ?)`,
+			s.ID, base+int64(i), parent, string(raw), s.stored[id], own); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type matcher struct {

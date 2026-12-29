@@ -27,13 +27,15 @@ below reaches the checkpoint intact. Where the simulated data comes from:
 |---|---|
 | Session store tables and message fields | [`AGENT.md`](../../agents/entire-agent-devin/AGENT.md) and its captured test data, Devin CLI 3000.18.13 on macOS, 2026-12-26 |
 | `SessionStart`, `UserPromptSubmit`, `Stop`, `SessionEnd` payloads | The same `AGENT.md` |
-| `PreToolUse`, `PostToolUse`, `PostCompaction` payloads | Docs only: [lifecycle hooks](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks) |
-| Compaction starts a new chain whose summary row has `summarized_from` | The field is in Devin CLI 3000.18.13's own SQL for copying a session. That it sits on the summary is inferred. No compacted session has been recorded, so both cases are tested |
+| `PostToolUse` payload, with `tool_use_id`; a shell command's output with its exit code; a failed command as a tool call that succeeded | Real sessions, Devin CLI 3000.18.13 on Linux, 2026-12-29 |
+| `PreToolUse`, `PostCompaction` payloads | Docs only: [lifecycle hooks](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks) |
+| Compaction: a model writes the summary in a chain of its own, then a new main chain has it in a system message. Both rows have `summarized_from` | Two real compactions, same version. A store without that link is made up |
+| A subagent's steps are in a chain of their own, with its ID in `subagent_heads`, and its tool calls fire the session's hooks | Two real subagents, same version |
 | The stored prompt equals the prompt hooks receive | Not known, so both cases are tested |
 | Claude Code hooks also run | The same `AGENT.md` |
 | Cloud: no `SessionEnd` | Docs only: [hooks overview](https://docs.devin.ai/cli/extensibility/hooks/overview) |
 | Cloud: `SessionStart` with `resume` on every wake | Docs only: [lifecycle hooks](https://docs.devin.ai/cli/extensibility/hooks/lifecycle-hooks) |
-| Cloud: no local store | Assumed. Not checked in a cloud session |
+| Cloud: no local store, and hooks without `tool_use_id` | Assumed. Not checked in a cloud session |
 | Desktop uses the `cli-next` store | Reported in [#78](https://github.com/entireio/external-agents/pull/78), not checked here |
 
 ## Entire CLI versions

@@ -154,6 +154,39 @@ func TestPipeline_CompactionInsideATurn(t *testing.T) {
 	}
 }
 
+// Devin runs a subagent in the same session. Its steps, and those of the model that
+// writes a compaction summary, are in Devin's store but are not the conversation.
+func TestPipeline_SubagentThatEdits(t *testing.T) {
+	t.Parallel()
+	for _, lag := range []time.Duration{0, time.Second} {
+		t.Run(fmt.Sprintf("lag=%s", lag), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			s := w.session(id)
+			s.SubagentLag = lag
+			must(t, s.Start("startup"), s.Prompt("ASK-FOR-HELP"),
+				s.Subagent("SUB-TASK", "SUB-STEP", "sub.txt", "sub\n", "SUB-REPORT"), s.Reply("MAIN-REPLY"), s.Stop())
+			c := w.commit("with help").session(t, id)
+			wantIn(t, "compact", c.Compact, "ASK-FOR-HELP", "SUB-TASK", "SUB-REPORT", "MAIN-REPLY", "A subagent worked here")
+			wantNotIn(t, "full", c.Full, "SUB-STEP", "SIM-SUBAGENT-SYSTEM", "SUBAGENT-MODEL")
+			if n := strings.Count(c.Compact, "A subagent worked here"); n != 1 {
+				t.Errorf("the subagent is mentioned %d times", n)
+			}
+			if !slices.Contains(c.Meta.FilesTouched, "sub.txt") {
+				t.Errorf("files = %v, want the subagent's file", c.Meta.FilesTouched)
+			}
+			if got := c.Meta.TokenUsage.Calls; got != 2 {
+				t.Errorf("%d model calls counted, want Devin's own 2", got)
+			}
+			must(t, s.Compact("SUMMARY-TEXT"))
+			turn(t, s, "LATER-PROMPT", "b.txt", "LATER-REPLY")
+			c = w.commit("after a compaction").session(t, id)
+			wantIn(t, "compact", c.Compact, "MAIN-REPLY", "LATER-REPLY")
+			wantNotIn(t, "full", c.Full, "SUMMARY-TEXT", "SIM-SUMMARIZER", "SUB-STEP")
+		})
+	}
+}
+
 // The transcript is removed when a session ends. By then Devin's store may no
 // longer link to the messages from before a compaction.
 func TestPipeline_ResumeAfterCompaction(t *testing.T) {
@@ -793,7 +826,8 @@ func TestPipeline_ForgedSessionIDStaysInside(t *testing.T) {
 func (w *world) cloud() *simdevin.Session {
 	w.noStore = true
 	s := w.session(id)
-	s.DataHome = "" // cloud, as the plan expects it
+	s.DataHome = ""   // cloud, as the plan expects it
+	s.NoCallID = true // the harder case: only seen in Devin CLI, not documented
 	return s
 }
 
