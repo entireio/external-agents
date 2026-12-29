@@ -382,8 +382,10 @@ func uninstallHooks() error {
 	return writeHooksFile(path, hooks)
 }
 
-// AreHooksInstalled checks that every Entire hook is installed, in a form that
-// works. It fails if the hooks file cannot be read, which is not the same as no.
+// AreHooksInstalled reports whether every lifecycle hook is installed. Entire
+// skips Claude Code's hooks in a Devin session on this answer, so a partial
+// install must not count: the missing events would then not be recorded at all.
+// Not being able to read the hooks file is an error, which is not the same as no.
 func (a *Agent) AreHooksInstalled() (bool, error) {
 	path, err := hooksFilePath()
 	if err != nil {

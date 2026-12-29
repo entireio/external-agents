@@ -163,8 +163,8 @@ func toolAnswers(records []record) map[callPosition]int {
 		if r.Role != roleTool {
 			continue
 		}
-		if at, ok := latest[r.ToolCallID]; ok {
-			answers[at] = i
+		if pos, ok := latest[r.ToolCallID]; ok {
+			answers[pos] = i
 			delete(latest, r.ToolCallID)
 		}
 	}

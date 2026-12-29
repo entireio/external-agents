@@ -171,7 +171,7 @@ func loadFromStore(path, sessionID string) (*storedSession, error) {
 	var head sql.NullInt64
 	err = tx.QueryRow(`SELECT main_chain_id FROM sessions WHERE id = ?`, sessionID).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errSessionNotFound
+		sessionID, head, err = findSessionByFileStem(tx, sessionID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("load session: %w", err)
@@ -226,6 +226,28 @@ func loadFromStore(path, sessionID string) (*storedSession, error) {
 		return byID
 	})
 	return s, nil
+}
+
+// findSessionByFileStem finds the session whose transcript is named stem, for
+// IDs that safePathSessionID had to change.
+func findSessionByFileStem(tx *sql.Tx, stem string) (id string, head sql.NullInt64, err error) {
+	rows, err := tx.Query(`SELECT id, main_chain_id FROM sessions`)
+	if err != nil {
+		return "", head, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := rows.Scan(&id, &head); err != nil {
+			return "", head, err
+		}
+		if safePathSessionID(id) == stem {
+			return id, head, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", head, err
+	}
+	return "", head, errSessionNotFound
 }
 
 type messageNode struct {

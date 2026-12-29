@@ -64,8 +64,8 @@ type nativeMetadata struct {
 func toLines(records []record) []transcriptLine {
 	answers := toolAnswers(records)
 	nested := map[int]bool{}
-	for _, answer := range answers {
-		nested[answer] = true
+	for _, i := range answers {
+		nested[i] = true
 	}
 
 	lines := make([]transcriptLine, 0, len(records))
@@ -152,8 +152,8 @@ func decodeRecords(data []byte) []record {
 		records = append(records, r)
 	}
 	// A result nested in its call moves back to its own record.
-	for at, answer := range toolAnswers(records) {
-		call := &records[at.record].ToolCalls[at.call]
+	for pos, answer := range toolAnswers(records) {
+		call := &records[pos.record].ToolCalls[pos.call]
 		if call.Result != nil {
 			records[answer].Text = call.Result.Output
 			call.Result = nil
