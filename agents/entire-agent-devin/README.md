@@ -31,7 +31,9 @@ each clone needs `entire enable` once.
 
 If you enabled Devin with an earlier version of this agent, run `entire enable --agent
 devin` again. It adds the `PostToolUse` hook, without which sessions that Devin's local
-database does not have (see below) are saved without their tool calls.
+database does not have (see below) are saved without their tool calls. Commit your work
+before you switch: a turn that an earlier version recorded and no commit has yet is left
+out when its session goes on with this one, and the transcript says so.
 
 Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
 `snowy-efraasia`).
@@ -94,9 +96,11 @@ until that session is captured again.
   documentation and has not been tried in a cloud session. The documentation describes
   hooks from plugins in the cloud. Whether a repository's own hooks run there is not
   known, so a plugin should declare them.
-- Tool calls have no ID in what hooks report. So the same command run twice within two
-  seconds is saved once, and if hooks are installed twice and the second copy runs
-  more than two seconds late, the call is saved twice.
+- What a subagent was asked and what it reported are saved, but not its own steps, model
+  or token counts. The transcript says so where one worked. Entire still sees its file
+  changes through Git. Without a local session store it is the other way round: a
+  subagent's tool calls are saved as if the agent had made them, because Devin's hooks
+  do not say who made a call, and nothing shows that a subagent worked.
 - From hooks, images and other long base64 data are left out, sometimes with a word
   directly next to them.
 - In a session over about 9 MB, long tool output loses its middle, and if that is not
@@ -161,4 +165,5 @@ until that session is captured again.
 
 `mise run test` runs unit tests against a scrubbed real session and simulated ones.
 `scripts/verify-devin.sh` captures fresh hook payloads and session rows from a
-logged-in `devin`; use it after a Devin upgrade.
+logged-in `devin`; use it after a Devin upgrade. `scripts/gen-notices.sh` rewrites
+`NOTICES`, the licenses of the modules in the binary; run it when `go.mod` changes.

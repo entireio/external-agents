@@ -125,6 +125,27 @@ func TestHookCapture_RepeatedAndRepeatingEvents(t *testing.T) {
 	}
 }
 
+// Devin names each tool call, in fields its documentation leaves out.
+func TestHookCapture_ToolCallsWithIDs(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ask")
+	call := func(id string) string {
+		return strings.Replace(toolPayload("s1", "p1", "exec", `{"command":"git status"}`, `{"success":true,"output":"CLEAN"}`), "{", `{"tool_use_id":"`+id+`",`, 1)
+	}
+	for _, id := range []string{"call-1", "call-2", "call-1"} { // two runs at once, one reported twice
+		c.send(HookNamePostToolUse, call(id))
+	}
+	age(t, ref, -time.Minute)
+	c.send(HookNamePostToolUse, call("call-2")) // by a slow second copy of the hook
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	c.send(HookNamePostToolUse, call("call-1")) // and by one slower than the turn
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	if n := strings.Count(visible(t, readString(t, ref)), "CLEAN"); n != 2 {
+		t.Errorf("2 tool calls are there %d times", n)
+	}
+}
+
 // backdate moves everything recorded of a session into the past.
 func backdate(t *testing.T, ref string, by time.Duration) {
 	t.Helper()

@@ -13,6 +13,7 @@ type hookPayload struct {
 
 	// PostToolUse only.
 	ToolName     string          `json:"tool_name"`
+	ToolUseID    string          `json:"tool_use_id"` // seen live, not documented
 	ToolInput    json.RawMessage `json:"tool_input"`
 	ToolResponse json.RawMessage `json:"tool_response"`
 }

@@ -36,8 +36,8 @@ const eventsExt = ".events"
 const maxEventText = 256 << 10
 
 // repeatWindow is how close together two equal events must be to count as one
-// event reported by two copies of the hook. Devin gives tool calls no ID, and an
-// agent may well run the same command twice.
+// event reported by two copies of the hook, if Devin did not say which tool call
+// it is about. An agent may well run the same command twice.
 const repeatWindow = 2 * time.Second
 
 const (
@@ -54,6 +54,7 @@ type hookEvent struct {
 	Hash     string          `json:"hash"` // of the payload
 	Text     string          `json:"text,omitempty"`
 	Tool     string          `json:"tool,omitempty"`
+	CallID   string          `json:"call_id,omitempty"` // Devin's ID for the tool call
 	Input    json.RawMessage `json:"input,omitempty"`
 	Failed   bool            `json:"failed,omitempty"`
 }
@@ -82,7 +83,7 @@ func noteEvent(sessionRef, kind string, raw hookPayload, payload []byte) error {
 	case eventReply:
 		e.Text = raw.LastAssistantMessage
 	case eventTool:
-		e.Tool, e.Input = raw.ToolName, raw.ToolInput
+		e.Tool, e.CallID, e.Input = raw.ToolName, raw.ToolUseID, raw.ToolInput
 		e.Text, e.Failed = toolOutput(raw.ToolResponse)
 		if len(e.Input) > maxEventText {
 			e.Input = shortenInput(e.Input, maxEventText)
@@ -205,7 +206,7 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 	}
 	var events []hookEvent
 	last := map[string]time.Time{} // when a tool call was last reported
-	reported := map[string]bool{}  // prompts and replies, by turn
+	reported := map[string]bool{}  // prompts and replies by turn, tool calls by ID
 	var before hookEvent           // the last prompt or reply
 	for line := range bytes.Lines(data) {
 		line = bytes.TrimSpace(line)
@@ -215,6 +216,13 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 		var e hookEvent
 		if json.Unmarshal(line, &e) != nil {
 			events = append(events, hookEvent{Kind: eventBroken, Hash: hashText(string(line))})
+			continue
+		}
+		if e.CallID != "" {
+			if !reported[e.CallID] {
+				events = append(events, e)
+			}
+			reported[e.CallID] = true
 			continue
 		}
 		if e.Kind == eventTool {
@@ -257,6 +265,9 @@ func isHookRecord(r record) bool {
 // transcript, and used the IDs given out in this run. An event that is on file
 // gets the same ID again. A tool call that merely looks the same gets another.
 func (e hookEvent) recordID(onFile map[string]record, used map[string]bool) string {
+	if e.CallID != "" {
+		return hookRecordPrefix + e.Kind + "-" + hashText(e.CallID)
+	}
 	base := hookRecordPrefix + e.Kind + "-" + hashText(e.PromptID+"\x00"+e.Hash)
 	for n := 1; ; n++ {
 		id := base

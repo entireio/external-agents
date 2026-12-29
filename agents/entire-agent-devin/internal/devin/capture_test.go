@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -772,6 +773,38 @@ func TestCapture_RawCopyIsRemoved(t *testing.T) {
 			t.Errorf("raw copies left: %v", left)
 		}
 	})
+	t.Run("when a session that moved to another repository ends here", func(t *testing.T) {
+		for name, unsaved := range map[string]bool{"saved": false, "a turn since the commit": true} {
+			t.Run(name, func(t *testing.T) {
+				db := newStore(t, dataDir(t), "cli")
+				c := newRepo(t)
+				c.hook(HookNameSessionStart, "s1", "")
+				ref := c.hook(HookNameUserPromptSubmit, "s1", "SECRET-ask")
+				chain := slices.Clone(turn)
+				putChain(t, db, "s1", chain...)
+				if _, err := c.stop("s1"); err != nil {
+					t.Fatal(err)
+				}
+				c.checkpoint(ref)
+				if unsaved {
+					c.hook(HookNameUserPromptSubmit, "s1", "SECRET-more")
+					chain = append(chain, userMsg("u2", "SECRET-more"), assistantMsg("a2", "SECRET-reply"))
+					putChain(t, db, "s1", chain...)
+					if _, err := c.stop("s1"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				putChain(t, db, "s1", append(chain, userMsg("u3", "elsewhere"), assistantMsg("a3", "elsewhere"))...)
+				c.hook(HookNameSessionEnd, "s1", "")
+				if left := c.copies("SECRET"); len(left) > 0 != unsaved {
+					t.Errorf("raw copies left: %v", left)
+				}
+				if left := c.copies("elsewhere"); len(left) > 0 {
+					t.Errorf("the other repository's messages are in %v", left)
+				}
+			})
+		}
+	})
 	t.Run("at the next session start, after a killed session", func(t *testing.T) {
 		c, _, got := run(t)
 		c.saveStoredCopy("s1", got)
@@ -900,18 +933,97 @@ func TestTranscript_RepeatedToolCallIDKeepsEachResult(t *testing.T) {
 	}
 }
 
-// A subagent's messages are stored with the session, on a chain of their own.
-// The session shows what the subagent was asked and what it reported, not its
-// inner steps. The table layout is Devin 3000.18.13's; the rows are made up.
+// addSubagent stores messages as Devin does for a subagent: with the session, on
+// a chain of their own. The table layout is Devin 3000.18.13's; the rows are made
+// up.
+func addSubagent(t *testing.T, db *sql.DB, sessionID, agentID string, firstNode int, messages ...string) {
+	t.Helper()
+	mustExec(t, db, `CREATE TABLE IF NOT EXISTS subagent_heads (session_id TEXT, agent_id TEXT, chain_node_id INTEGER, updated_at INTEGER)`)
+	for i, m := range messages {
+		var parent any
+		if i > 0 {
+			parent = firstNode + i - 1
+		}
+		mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, 1798333916)`,
+			sessionID, firstNode+i, parent, m)
+	}
+	mustExec(t, db, `INSERT INTO subagent_heads VALUES (?, ?, ?, 0)`, sessionID, agentID, firstNode+len(messages)-1)
+}
+
+// The session shows what a subagent was asked and what it reported, and says that
+// its inner steps are missing.
 func TestTranscript_SubagentStepsStayOut(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	putChain(t, db, "s1", append([]string{userMsg("u1", "ask")}, append(toolMsgs("t1", "c1", "REPORT"), assistantMsg("a1", "done"))...)...)
-	for i, m := range []string{userMsg("sub-u", "SUB-TASK"), assistantMsg("sub-a", "SUB-STEP")} {
-		mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES ('s1', ?, ?, ?, 1798333917)`,
-			100+i, []any{nil, 100}[i], m)
+	addSubagent(t, db, "s1", "one", 100, userMsg("sub-u", "SUB-TASK"), assistantMsg("sub-a", "SUB-STEP"))
+	addSubagent(t, db, "s1", "two", 200, userMsg("sub-u2", "SUB-TASK"))
+	addSubagent(t, db, "another", "three", 300, userMsg("sub-u3", "SUB-TASK"))
+	ref := filepath.Join(t.TempDir(), "s1.jsonl")
+	got := string(prepare(t, ref))
+	wantText(t, visible(t, got), []string{"ask", "REPORT", "done"}, []string{"SUB-TASK", "SUB-STEP"})
+	if n := strings.Count(got, "A subagent worked here"); n != 2 {
+		t.Errorf("%d notices for 2 subagents:\n%s", n, got)
 	}
-	got := string(prepare(t, filepath.Join(t.TempDir(), "s1.jsonl")))
-	wantText(t, visible(t, got), []string{"ask", "REPORT", "done"}, []string{"SUB-TASK", "SUB-STEP", "[Entire]"})
+	if again := string(prepare(t, ref)); again != got {
+		t.Errorf("a second look changed the transcript:\n%s\nwas\n%s", again, got)
+	}
+}
+
+func TestNoteSubagents_Place(t *testing.T) {
+	records := []record{{ID: "gap", Role: roleNotice}, {ID: "u1", Role: roleUser}, {ID: "a1", Role: roleAssistant}, {ID: "u2", Role: roleUser}, {ID: "a2", Role: roleAssistant}, {ID: "u3", Role: roleUser}}
+	times := []int64{10, 20, 30, 40, 50}
+	for last, want := range map[int64]string{
+		5:  "gap u1 a1 u2 a2 u3", // before any reply
+		20: "gap u1 a1 NOTE u2 a2 u3",
+		35: "gap u1 a1 NOTE u2 a2 u3", // not between a prompt and its reply
+		99: "gap u1 a1 u2 a2 NOTE u3", // not behind a prompt that waits
+	} {
+		var got []string
+		for _, r := range noteSubagents(records, times, []subagent{{id: "one", last: last}}) {
+			if r.Role == roleNotice && r.ID != "gap" {
+				r.ID = "NOTE"
+			}
+			got = append(got, r.ID)
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("last message at %d: %s, want %s", last, s, want)
+		}
+	}
+}
+
+// Everything a repository has on file stays in its line, and a subagent that
+// worked elsewhere is not mentioned with a turn of this one.
+func TestCapture_SubagentNotices(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	c.hook(HookNameUserPromptSubmit, "s1", "one")
+	chain := append([]string{userMsg("u1", "one")}, toolMsgs("t1", "c1", "OUT")...)
+	putChain(t, db, "s1", chain...)
+	addSubagent(t, db, "s1", "early", 100, assistantMsg("sub-a", "SUB-STEP"))
+	first, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(first, "A subagent worked here") != 1 {
+		t.Fatalf("transcript = %s", first)
+	}
+	c.hook(HookNameUserPromptSubmit, "s1", "two")
+	mustExec(t, db, `DELETE FROM message_nodes WHERE node_id >= 100`)
+	putChain(t, db, "s1", append(chain, userMsg("u2", "two"), assistantMsg("a2", "REPLY-TWO"))...)
+	mustExec(t, db, `DELETE FROM subagent_heads`)
+	addSubagent(t, db, "s1", "early", 100, assistantMsg("sub-a", "SUB-STEP"))
+	addSubagent(t, db, "s1", "late", 200, assistantMsg("sub-b", "SUB-STEP"))
+	second, err := c.stop("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(second, first) {
+		t.Errorf("lines moved:\n%s\nwas\n%s", second, first)
+	}
+	if !strings.Contains(second, "REPLY-TWO") || strings.Contains(second, "SUB-STEP") || strings.Count(second, "A subagent worked here") != 2 {
+		t.Errorf("transcript = %s", second)
+	}
 }
 
 // Devin Desktop and the CLI keep separate stores. If both hold an ID, the hook
@@ -1034,6 +1146,70 @@ func TestCapture_CompactionInsideATurn(t *testing.T) {
 				wantText(t, got, []string{"not captured"}, []string{"three"})
 			default:
 				wantText(t, got, []string{"three", "incomplete"}, nil)
+			}
+		})
+	}
+}
+
+// The rows Devin CLI 3000.18.13 adds when it compacts: a chain in which a model
+// writes the summary, then the new chain, whose system messages include the
+// summary. Both name the message that the summary was made from.
+func TestCapture_CompactionAsTheCLIStoresIt(t *testing.T) {
+	system := func(id, text string) string {
+		return fmt.Sprintf(`{"message_id":%q,"role":"system","content":%q,"metadata":{}}`, id, text)
+	}
+	notTyped := func(id, text string) string {
+		return fmt.Sprintf(`{"message_id":%q,"role":"user","content":%q,"metadata":{"is_user_input":null}}`, id, text)
+	}
+	type row struct {
+		id, parent int // parent 0: none
+		message    string
+		from       int // 0: not a summary
+	}
+	rows := []row{
+		{1, 0, system("sys", "DEVIN-PROMPT"), 0},
+		{2, 1, userMsg("u1", "ask"), 0},
+		{3, 2, assistantMsg("a1", "one"), 0},
+		{4, 0, system("sys2", "SUMMARIZER"), 0},
+		{5, 4, notTyped("m1", "CONVERSATION DEVIN-PROMPT ask one"), 0},
+		{6, 5, notTyped("m2", "SUMMARIZE-NOW"), 0},
+		{7, 6, assistantMsg("m3", "SUMMARY"), 3},
+		{8, 1, system("skills", "SKILLS"), 0},
+		{9, 8, system("sum", "CONTINUE SUMMARY"), 3},
+		{10, 9, userMsg("u2", "next"), 0},
+		{11, 10, assistantMsg("a2", "two"), 0},
+	}
+	devins := []string{"DEVIN-PROMPT", "SUMMARIZER", "CONVERSATION", "SUMMARIZE-NOW", "SUMMARY", "SKILLS", "incomplete", "not captured"}
+	for head, want := range map[int][]string{
+		3:  {"ask", "one"},
+		7:  {"ask", "one"}, // should Devin ever name the model's chain
+		9:  {"ask", "one", compactedText},
+		11: {"ask", "one", compactedText, "next", "two"},
+	} {
+		t.Run(strconv.Itoa(head), func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			putChain(t, db, "s1", userMsg("u1", "ask"))
+			mustExec(t, db, `DELETE FROM message_nodes`)
+			for _, r := range rows {
+				var parent, metadata any
+				if r.parent != 0 {
+					parent = r.parent
+				}
+				if r.from != 0 {
+					metadata = fmt.Sprintf(`{"summarized_from":%d,"num_tokens_preceding":null,"is_system_prefix":null}`, r.from)
+				}
+				mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at, metadata) VALUES ('s1', ?, ?, ?, 1798333916, ?)`,
+					r.id, parent, r.message, metadata)
+			}
+			mustExec(t, db, `UPDATE sessions SET main_chain_id = ? WHERE id = 's1'`, head)
+			ref := filepath.Join(t.TempDir(), "s1.jsonl")
+			got := string(prepare(t, ref))
+			wantText(t, got, want, devins)
+			if n := strings.Count(got, compactedText); n != strings.Count(strings.Join(want, "\n"), compactedText) {
+				t.Errorf("%d compaction markers", n)
+			}
+			if again := string(prepare(t, ref)); again != got {
+				t.Errorf("a second look changed the transcript:\n%s\nwas\n%s", again, got)
 			}
 		})
 	}

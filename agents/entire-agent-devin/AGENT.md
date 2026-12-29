@@ -19,20 +19,23 @@ the file can be committed; `entire` must be on the `PATH` Devin runs with.
 | Devin hook | `entire hooks devin <verb>` | Event |
 |---|---|---|
 | `SessionStart` | `session-start` | SessionStart (1) |
-| `UserPromptSubmit` | `user-prompt-submit` | TurnStart (2), with prompt |
-| `PostToolUse` | `post-tool-use` | none, noted for sessions without a store |
+| `UserPromptSubmit` | `user-prompt-submit` | TurnStart (2), with prompt, and model if known |
+| `PostToolUse` | `post-tool-use` | ModelUpdate (8), once per turn. Noted for sessions without a store |
 | `Stop` | `stop` | TurnEnd (3), with model |
 | `SessionEnd` | `session-end` | SessionEnd (5) |
 
 ```json
 {"hook_event_name":"SessionStart","source":"startup","session_id":"snapdragon-layer"}
 {"hook_event_name":"UserPromptSubmit","prompt":"...","source":"user","session_id":"...","prompt_id":"<uuid>"}
+{"hook_event_name":"PostToolUse","tool_name":"exec","tool_input":{"command":"..."},"tool_use_id":"call-<uuid>","tool_response":{"success":true,"output":"...","error":null},"session_id":"...","prompt_id":"<uuid>"}
 {"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"...","session_id":"...","prompt_id":"<uuid>"}
 {"hook_event_name":"SessionEnd","reason":"other","session_id":"...","prompt_id":"<uuid>"}
 ```
 
 - There is no `transcript_path`, `cwd` or model in any payload. The transcript
-  path is derived from `session_id`; the model is read from the store at `Stop`.
+  path is derived from `session_id`; the model is read from the store. Devin commits
+  while a turn runs, before `Stop`, so the first tool call of a turn reports it too.
+- `tool_use_id` is the ID in the store's `tool_calls` *(seen live, not documented)*.
 - `session_id` is a word pair and survives `devin -r <id>`.
 - Hook processes get both `DEVIN_PROJECT_DIR` and `CLAUDE_PROJECT_DIR`.
 - `SessionEnd` and `SessionTitle` do not fire in cloud sessions (per docs).
@@ -52,11 +55,13 @@ message, and `parent_node_id` leads back to the root. Things that will bite:
 - **Node IDs are not stable.** Devin re-inserts the whole conversation under new
   IDs on resume and when system messages change. Only `chat_message.message_id`
   survives.
-- Rows off the main chain are copies or abandoned branches, except after compaction:
-  Devin starts a new chain with a summary, whose row `metadata` has
-  `summarized_from`, the node the summary was made from. *(Read from the CLI's own SQL
-  for copying a session. No compacted session has been recorded.)* The agent follows
-  it, and saves a marker instead of the summary, which may tell of another repository.
+- Rows off the main chain are copies or abandoned branches, except after compaction
+  (recorded). Devin has a model write a summary in a chain of its own, whose prompt
+  repeats the whole conversation, Devin's own prompt included. It then starts a new
+  main chain with the summary in a system message. The row `metadata` of both has
+  `summarized_from`, the node the summary was made from. The agent follows it, leaves
+  the model's chain out, and saves a marker instead of the summary, which may tell of
+  another repository.
 - `created_at` is in **seconds**; `metadata.created_at` in the message has the
   precise time.
 - System messages hold Devin's prompt plus the user's rules and skills.
@@ -119,8 +124,9 @@ with no new message in the user's name.
 
 **Sessions without a store** (`hook_capture.go`). Hook events are noted in
 `<id>.events` until the store turns out to have the session. If it never does, the
-transcript is made from them. Two equal events within two seconds count as one, since
-a tool call has no ID in the payload. Once events are in the transcript, their notes
+transcript is made from them. Two hooks that name the same
+`tool_use_id` are one tool call. Without that ID, two equal events within two seconds
+count as one. Once events are in the transcript, their notes
 are removed. *(Payload fields as documented. No cloud session has been recorded.)*
 
 **Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
@@ -217,13 +223,16 @@ replace it, also when linking:
   supported.
 - **Subagents** run on separate chains (`subagent_heads(session_id, agent_id,
   chain_node_id, updated_at)`) that are not read. The session shows what a subagent
-  was asked and what it reported. Its inner steps and its tokens are missing, and
-  nothing in the checkpoint says so. Entire still sees its file changes through git.
+  was asked and what it reported. Its inner steps and its tokens are missing, and a
+  notice says so where `subagent_heads` lists one. Entire still sees its file changes
+  through git. Its tool calls run the PostToolUse hook with the main turn's `prompt_id`
+  and nothing that tells them apart (recorded), so a transcript made from hooks has
+  them as the agent's own.
 - **Several repositories in one session.** Hooks of each workspace directory run
   ([changelog](https://docs.devin.ai/cli/changelog/stable)), and each repository then gets the whole session.
 - *(unverified)* `apply_patch` edits, which GPT models use and which need a paid
   plan, are expected in `file_operations` like other edits.
-- *(unverified)* Live compaction, resuming in another repository, Devin Desktop and
+- *(unverified)* Compaction in the middle of a turn, resuming in another repository, Devin Desktop and
   Windows. The first two are covered by unit tests on constructed data. Hooks get a
   `cmd.exe` form on Windows when `sh` is not available.
 

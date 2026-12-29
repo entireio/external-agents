@@ -61,7 +61,13 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 	if err == nil && stored.Size() > 0 {
 		return !stored.ModTime().Before(transcript.ModTime())
 	}
-	return readEntireState(sessionRef).CheckpointTranscriptSize == transcript.Size()
+	state := readEntireState(sessionRef)
+	if state.CheckpointTranscriptSize == transcript.Size() {
+		return true
+	}
+	// Since the checkpoint, only lines about work elsewhere may have been added.
+	start := state.CheckpointTranscriptStart
+	return start <= len(records) && len(state.TurnCheckpointIDs) == 0 && !hasContent(records[start:])
 }
 
 // entireState is what is read of Entire's own state for a session. That is not
@@ -75,8 +81,6 @@ type entireState struct {
 	// TurnCheckpointIDs are checkpoints made during a turn, until its end is
 	// added to them.
 	TurnCheckpointIDs []string `json:"turn_checkpoint_ids"`
-	// TranscriptPath is the transcript the last hook named.
-	TranscriptPath string `json:"transcript_path"`
 }
 
 func entireStatePath(sessionRef string) string {
@@ -342,6 +346,17 @@ func sessionsDir() (string, error) {
 // Entire's temporary directory of the worktree.
 const earlierSubdir = "devin"
 
+// hasAll reports whether this agent's own transcript or index of a session has
+// every message of an earlier one. Messages left out do not count.
+func hasAll(sessionRef string, earlier []record) bool {
+	known, _, err := knownRecords(sessionRef)
+	if err != nil {
+		return false
+	}
+	saved := idSet(slices.DeleteFunc(slices.Clone(known), func(r record) bool { return r.Role == roleWithheld }))
+	return !slices.ContainsFunc(earlier, func(r record) bool { return hasContent([]record{r}) && !saved[r.ID] })
+}
+
 // removeEarlierTranscripts removes the transcripts an earlier version of this
 // agent left in this worktree. One that may be the only record of recent work
 // stays. Best-effort.
@@ -362,9 +377,7 @@ func removeEarlierTranscripts(dir string) {
 			continue
 		}
 		ref := filepath.Join(dir, entry.Name()) // which Entire's state goes by
-		// Once this agent has captured the session, its own copy counted.
-		takenOver := filepath.Base(filepath.Dir(readEntireState(ref).TranscriptPath)) == transcriptSubdir
-		if takenOver || inCheckpoint(ref, records, info) || olderThan(info.ModTime(), unsavedTranscriptAge) {
+		if hasAll(ref, records) || inCheckpoint(ref, records, info) || olderThan(info.ModTime(), unsavedTranscriptAge) {
 			_ = os.Remove(path)
 		}
 	}
