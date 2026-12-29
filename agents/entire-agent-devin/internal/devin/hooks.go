@@ -357,6 +357,7 @@ func (a *Agent) UninstallHooks() error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("remove captured sessions: %w", err)
 	}
+	removeEarlierTranscripts(dir)
 	return nil
 }
 

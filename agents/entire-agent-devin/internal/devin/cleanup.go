@@ -75,6 +75,8 @@ type entireState struct {
 	// TurnCheckpointIDs are checkpoints made during a turn, until its end is
 	// added to them.
 	TurnCheckpointIDs []string `json:"turn_checkpoint_ids"`
+	// TranscriptPath is the transcript the last hook named.
+	TranscriptPath string `json:"transcript_path"`
 }
 
 func entireStatePath(sessionRef string) string {
@@ -336,6 +338,39 @@ func sessionsDir() (string, error) {
 	return filepath.Dir(ref), refuseLinks(ref)
 }
 
+// earlierSubdir is where agents before this one kept transcripts, unredacted, in
+// Entire's temporary directory of the worktree.
+const earlierSubdir = "devin"
+
+// removeEarlierTranscripts removes the transcripts an earlier version of this
+// agent left in this worktree. One that may be the only record of recent work
+// stays. Best-effort.
+func removeEarlierTranscripts(dir string) {
+	earlier := filepath.Join(protocol.DefaultSessionDir(protocol.RepoRoot()), earlierSubdir)
+	entries, err := os.ReadDir(earlier)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		path := filepath.Join(earlier, entry.Name())
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || filepath.Ext(path) != transcriptExt || refuseLinks(path) != nil {
+			continue
+		}
+		records, err := readRecords(path)
+		if err != nil {
+			continue
+		}
+		ref := filepath.Join(dir, entry.Name()) // which Entire's state goes by
+		// Once this agent has captured the session, its own copy counted.
+		takenOver := filepath.Base(filepath.Dir(readEntireState(ref).TranscriptPath)) == transcriptSubdir
+		if takenOver || inCheckpoint(ref, records, info) || olderThan(info.ModTime(), unsavedTranscriptAge) {
+			_ = os.Remove(path)
+		}
+	}
+	_ = os.Remove(earlier) // if it is empty
+}
+
 // removeSavedSessions removes the raw content of every session that is saved
 // elsewhere or too old. It fails if there are others.
 func removeSavedSessions(dir string) error {
@@ -356,7 +391,7 @@ func removeSavedSessions(dir string) error {
 	if n := len(unsaved); n > 0 {
 		ids := make([]string, 0, n)
 		for ref := range unsaved {
-			ids = append(ids, entireSessionID(ref))
+			ids = append(ids, shellQuote(entireSessionID(ref)))
 		}
 		slices.Sort(ids)
 		if n > 5 {
