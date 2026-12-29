@@ -143,6 +143,29 @@ func TestPipeline_WrongOrderRemovalCanBeRepaired(t *testing.T) {
 	}
 }
 
+// The same after the session has ended, which is when most people remove a tool. The
+// working copy is gone by then and only Entire's own copy has the turn, so whoever
+// removes that must be told which session is lost.
+func TestPipeline_RemovalNamesAnEndedSessionThatIsNotSaved(t *testing.T) {
+	t.Parallel()
+	for _, command := range [][]string{{"disable", "--uninstall", "--force"}, {"agent", "remove", "devin"}} {
+		t.Run(command[0], func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.git("add", "-A")
+			w.git("commit", "-q", "-m", "enable entire")
+			s := w.session(id)
+			must(t, s.Start("startup"))
+			turn(t, s, "NOT-COMMITTED", "a.txt", "LAST-REPLY")
+			must(t, s.End())
+			out, err := w.try(w.repo, filepath.Join(binDir, "entire"), command...)
+			if !strings.Contains(out, id) {
+				t.Errorf("the session with an uncommitted turn is not named (error: %v):\n%s", err, out)
+			}
+		})
+	}
+}
+
 func TestPipeline_DisabledCapturesNothing(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

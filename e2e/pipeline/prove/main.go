@@ -138,7 +138,7 @@ var breakages = []breakage{
 		old: "savedByEntire(sessionRef, info) {\n\t\t_ = removeTranscript(sessionRef)", new: "savedByEntire(sessionRef, info) {",
 		test: "NoUnredactedCopyIsLeftBehind"},
 	{name: "a second report of the end brings the raw transcript back", file: cleanupGo,
-		old: "transcript.Size() == 0 || inIndex(sessionRef, records)", new: "transcript.Size() == 0",
+		old: "!stored.ModTime().Before(transcript.ModTime()) || inIndex(sessionRef, records)", new: "!stored.ModTime().Before(transcript.ModTime())",
 		test: "NoUnredactedCopyIsLeftBehind"},
 	{name: "work from before Entire was enabled is saved", file: syncGo,
 		old: "merged = slices.Concat(merged, withhold(others), fresh[tail:])", new: "merged = slices.Concat(merged, others, fresh[tail:])",
