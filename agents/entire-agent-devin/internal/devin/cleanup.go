@@ -533,12 +533,11 @@ func removeIfSaved(sessionRef string) bool {
 	if onlyFromHooks(sessionRef, records) {
 		saved = hooksInCheckpoint(sessionRef, records)
 	} else if info, err := os.Lstat(sessionRef); !saved && err == nil {
-		stored, storeErr := sessionIsStored(sessionIDFromRef(sessionRef))
 		_, markErr := os.Lstat(sibling(sessionRef, restoredExt))
 		restored := markErr == nil && readTurn(sessionRef) == nil || isFetched(sessionRef, records)
-		saved = restored || stored && storeErr == nil && entireFetches() ||
-			// Entire's own copy is no help: uninstalling removes that too.
-			inCheckpoint(sessionRef, records, info) || time.Since(info.ModTime()) > unsavedTranscriptAge
+		// Devin's store may have it too, but the user has to know that the session
+		// must be attached. Entire's own copy is no help: uninstalling removes it.
+		saved = restored || inCheckpoint(sessionRef, records, info) || time.Since(info.ModTime()) > unsavedTranscriptAge
 	}
 	return saved && removeTranscript(sessionRef) == nil
 }

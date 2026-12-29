@@ -509,7 +509,9 @@ func TestCapture_MissingDataIsVisible(t *testing.T) {
 		{"no database", func(*testing.T, string) {}, false, "recorded from Devin's hooks", []string{"ask"}},
 		{"session not in the database", func(t *testing.T, dir string) { newStore(t, dir, "cli") }, false, "recorded from Devin's hooks", []string{"ask"}},
 		{"database unreadable", func(t *testing.T, dir string) {
-			newStore(t, dir, "cli")
+			if err := newStore(t, dir, "cli").Close(); err != nil { // Windows keeps files that are open
+				t.Fatal(err)
+			}
 			for _, suffix := range []string{"-wal", "-shm"} {
 				_ = os.Remove(filepath.Join(dir, "devin", "cli", "sessions.db"+suffix))
 			}
