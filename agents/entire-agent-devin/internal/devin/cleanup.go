@@ -54,7 +54,7 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 	if onlyFromHooks(sessionRef, records) {
 		return hooksInCheckpoint(sessionRef, records)
 	}
-	if transcript.Size() == 0 {
+	if transcript.Size() == 0 || inIndex(sessionRef, records) {
 		return true
 	}
 	stored, err := os.Stat(filepath.Join(protocol.RepoRoot(), ".entire", "metadata", entireSessionID(sessionRef), "full.jsonl"))
@@ -68,6 +68,20 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 	// Since the checkpoint, only lines about work elsewhere may have been added.
 	start := state.CheckpointTranscriptStart
 	return start <= len(records) && len(state.TurnCheckpointIDs) == 0 && !hasContent(records[start:])
+}
+
+// inIndex reports whether the transcript was removed before with everything it has
+// now. A second copy of the hook, or a resume, brings it back from Devin's store.
+func inIndex(sessionRef string, records []record) bool {
+	data, err := os.ReadFile(sibling(sessionRef, indexExt))
+	if err != nil {
+		return false
+	}
+	removed := map[string]bool{}
+	for _, r := range decodeRecords(data) {
+		removed[r.ID] = r.Role == roleCleared
+	}
+	return !slices.ContainsFunc(records, func(r record) bool { return hasContent([]record{r}) && (r.ID == "" || !removed[r.ID]) })
 }
 
 // entireState is what is read of Entire's own state for a session. That is not

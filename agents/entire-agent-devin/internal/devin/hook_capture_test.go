@@ -146,6 +146,32 @@ func TestHookCapture_ToolCallsWithIDs(t *testing.T) {
 	}
 }
 
+// Nothing says that an ID is unique for every model.
+func TestHookCapture_ToolCallIDUsedAgain(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	call := func(turn, output string) string {
+		return strings.Replace(toolPayload("s1", turn, "exec", `{"command":"echo"}`, `{"success":true,"output":"`+output+`"}`), "{", `{"tool_use_id":"call-0",`, 1)
+	}
+	var ref string
+	for turn, outputs := range [][]string{{"ONE", "TWO"}, {"THREE"}, {"ONE"}} {
+		id := fmt.Sprintf("p%d", turn)
+		ref = c.prompt("s1", id, "ask "+id)
+		for _, output := range outputs {
+			for range 2 { // two copies of the hook
+				c.send(HookNamePostToolUse, call(id, output))
+			}
+		}
+		c.send(HookNameStop, stopPayload("s1", id, "done "+id))
+	}
+	got := visible(t, readString(t, ref))
+	for output, want := range map[string]int{"ONE": 2, "TWO": 1, "THREE": 1} {
+		if n := strings.Count(got, output); n != want {
+			t.Errorf("%s is there %d times, want %d", output, n, want)
+		}
+	}
+}
+
 // backdate moves everything recorded of a session into the past.
 func backdate(t *testing.T, ref string, by time.Duration) {
 	t.Helper()

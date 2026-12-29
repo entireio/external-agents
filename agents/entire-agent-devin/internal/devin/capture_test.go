@@ -758,6 +758,46 @@ func TestCapture_RawCopyIsRemoved(t *testing.T) {
 			t.Errorf("raw copies left: %v", left)
 		}
 	})
+	t.Run("when the hook for the end runs twice, or a resumed session ends", func(t *testing.T) {
+		db := newStore(t, dataDir(t), "cli")
+		c := newRepo(t)
+		c.hook(HookNameSessionStart, "s1", "")
+		c.hook(HookNameUserPromptSubmit, "s1", "SECRET-ask")
+		putChain(t, db, "s1", turn...)
+		got, err := c.stop("s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.saveStoredCopy("s1", got)
+		for range 2 {
+			c.hook(HookNameSessionEnd, "s1", "")
+			if left := c.copies("SECRET"); left != nil {
+				t.Errorf("raw copies left: %v", left)
+			}
+		}
+		for range 2 {
+			c.hook(HookNameSessionStart, "s1", "")
+		}
+		for range 2 {
+			c.hook(HookNameSessionEnd, "s1", "")
+		}
+		if left := c.copies("SECRET"); left != nil {
+			t.Errorf("raw copies left after a resume: %v", left)
+		}
+		// Work that Entire has not saved stays, however often the hook runs.
+		c.hook(HookNameSessionStart, "s1", "")
+		c.hook(HookNameUserPromptSubmit, "s1", "more")
+		putChain(t, db, "s1", append(slices.Clone(turn), userMsg("u2", "more"), assistantMsg("a2", "NEW-reply"))...)
+		if _, err := c.stop("s1"); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			c.hook(HookNameSessionEnd, "s1", "")
+		}
+		if left := c.copies("NEW-reply"); left == nil {
+			t.Error("a turn that Entire has not saved was removed")
+		}
+	})
 	t.Run("when the session ends after a commit", func(t *testing.T) {
 		c, _, got := run(t)
 		// Entire drops its copy once a checkpoint holds the whole transcript.

@@ -514,3 +514,21 @@ func TestSessionIDThatIsNoFileName_IsFoundElsewhere(t *testing.T) {
 		t.Error("Entire's copy was not found")
 	}
 }
+
+// A line that cannot be read may be anything, also something new.
+func TestInIndex_DamagedLines(t *testing.T) {
+	ref := filepath.Join(t.TempDir(), "s1.jsonl")
+	data, err := encodeRecords([]record{{ID: "u1", Role: roleCleared}, record{}.clear()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sibling(ref, indexExt), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !inIndex(ref, []record{{ID: "u1", Role: roleUser}}) {
+		t.Error("a message in the index is not found there")
+	}
+	if inIndex(ref, decodeRecords([]byte("{damaged\n"))) {
+		t.Error("a damaged line counts as removed before")
+	}
+}

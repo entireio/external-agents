@@ -124,10 +124,9 @@ with no new message in the user's name.
 
 **Sessions without a store** (`hook_capture.go`). Hook events are noted in
 `<id>.events` until the store turns out to have the session. If it never does, the
-transcript is made from them. Two hooks that name the same
-`tool_use_id` are one tool call. Without that ID, two equal events within two seconds
-count as one. Once events are in the transcript, their notes
-are removed. *(Payload fields as documented. No cloud session has been recorded.)*
+transcript is made from them. Two equal events with the
+same `tool_use_id` are one tool call. Without that ID, two equal events within two
+seconds count as one. Once events are in the transcript, their notes are removed. *(Payload fields as documented. No cloud session has been recorded.)*
 
 **Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
 removed once Entire's own copy or a checkpoint has all of it (`cleanup.go`), or after

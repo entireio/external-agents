@@ -206,7 +206,7 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 	}
 	var events []hookEvent
 	last := map[string]time.Time{} // when a tool call was last reported
-	reported := map[string]bool{}  // prompts and replies by turn, tool calls by ID
+	reported := map[string]bool{}  // prompts and replies by turn, tool calls by ID and payload
 	var before hookEvent           // the last prompt or reply
 	for line := range bytes.Lines(data) {
 		line = bytes.TrimSpace(line)
@@ -219,10 +219,11 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 			continue
 		}
 		if e.CallID != "" {
-			if !reported[e.CallID] {
+			// The payload counts too, in case a model uses an ID again.
+			if key := e.CallID + e.Hash; !reported[key] {
 				events = append(events, e)
+				reported[key] = true
 			}
-			reported[e.CallID] = true
 			continue
 		}
 		if e.Kind == eventTool {
@@ -266,7 +267,7 @@ func isHookRecord(r record) bool {
 // gets the same ID again. A tool call that merely looks the same gets another.
 func (e hookEvent) recordID(onFile map[string]record, used map[string]bool) string {
 	if e.CallID != "" {
-		return hookRecordPrefix + e.Kind + "-" + hashText(e.CallID)
+		return hookRecordPrefix + e.Kind + "-" + hashText(e.CallID+"\x00"+e.Hash)
 	}
 	base := hookRecordPrefix + e.Kind + "-" + hashText(e.PromptID+"\x00"+e.Hash)
 	for n := 1; ; n++ {

@@ -96,6 +96,9 @@ until that session is captured again.
   documentation and has not been tried in a cloud session. The documentation describes
   hooks from plugins in the cloud. Whether a repository's own hooks run there is not
   known, so a plugin should declare them.
+- If Devin commits in the very first tool call of a session, that checkpoint does not name
+  the model. Devin's hooks never do, and its store has the session only after the first
+  prompt's hook. The messages in the transcript do name it.
 - What a subagent was asked and what it reported are saved, but not its own steps, model
   or token counts. The transcript says so where one worked. Entire still sees its file
   changes through Git. Without a local session store it is the other way round: a
@@ -166,4 +169,4 @@ until that session is captured again.
 `mise run test` runs unit tests against a scrubbed real session and simulated ones.
 `scripts/verify-devin.sh` captures fresh hook payloads and session rows from a
 logged-in `devin`; use it after a Devin upgrade. `scripts/gen-notices.sh` rewrites
-`NOTICES`, the licenses of the modules in the binary; run it when `go.mod` changes.
+`NOTICES`, the licenses of what is compiled in; run it when `go.mod` changes.
