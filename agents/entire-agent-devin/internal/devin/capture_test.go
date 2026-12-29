@@ -784,7 +784,20 @@ func TestCapture_RawCopyIsRemoved(t *testing.T) {
 		if left := c.copies("SECRET"); left != nil {
 			t.Errorf("raw copies left after a resume: %v", left)
 		}
+		// Without Entire's copy, nothing shows that a commit would have it.
+		stored := filepath.Join(c.repo, ".entire", "metadata", "s1", "full.jsonl")
+		if err := os.Remove(stored); err != nil {
+			t.Fatal(err)
+		}
+		c.hook(HookNameSessionStart, "s1", "")
+		for range 2 {
+			c.hook(HookNameSessionEnd, "s1", "")
+		}
+		if left := c.copies("SECRET"); left == nil {
+			t.Error("the only copy was removed")
+		}
 		// Work that Entire has not saved stays, however often the hook runs.
+		c.saveStoredCopy("s1", got)
 		c.hook(HookNameSessionStart, "s1", "")
 		c.hook(HookNameUserPromptSubmit, "s1", "more")
 		putChain(t, db, "s1", append(slices.Clone(turn), userMsg("u2", "more"), assistantMsg("a2", "NEW-reply"))...)
@@ -1009,11 +1022,44 @@ func TestTranscript_SubagentStepsStayOut(t *testing.T) {
 	}
 }
 
+// Devin saves a subagent's result after the subagent's last message, and that may
+// be in the next second.
+func TestTranscript_SubagentResultStoredLater(t *testing.T) {
+	result := func(call, agent string) string {
+		return fmt.Sprintf(`{"message_id":"%s-result","role":"tool","tool_call_id":%q,"content":"REPORT-%s","metadata":{"extensions":{"subagent/agent_id":%q}}}`, call, call, agent, agent)
+	}
+	chain := []string{
+		userMsg("u1", "ask"), toolMsgs("t1", "c1", "")[0], result("c1", "one"), assistantMsg("a1", "between"),
+		toolMsgs("t2", "c2", "")[0], result("c2", "two"), result("c2b", "two"), assistantMsg("a2", "done"),
+	}
+	for name, listed := range map[string]bool{"listed": true, "not listed": false} {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			putChain(t, db, "s1", chain...)
+			if listed {
+				addSubagent(t, db, "s1", "one", 100, assistantMsg("sub-a", "SUB-STEP"))
+				addSubagent(t, db, "s1", "two", 200, assistantMsg("sub-b", "SUB-STEP"))
+				mustExec(t, db, `UPDATE message_nodes SET created_at = created_at - 10 WHERE node_id >= 100`)
+			}
+			var got []string
+			for _, r := range decodeRecords(prepare(t, filepath.Join(t.TempDir(), "s1.jsonl"))) {
+				if r.Role == roleNotice {
+					r.ID = "NOTE"
+				}
+				got = append(got, r.ID)
+			}
+			if want := "u1 t1-call c1-result NOTE a1 t2-call c2-result NOTE c2b-result a2"; strings.Join(got, " ") != want {
+				t.Errorf("records = %v, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestNoteSubagents_Place(t *testing.T) {
 	records := []record{{ID: "gap", Role: roleNotice}, {ID: "u1", Role: roleUser}, {ID: "a1", Role: roleAssistant}, {ID: "u2", Role: roleUser}, {ID: "a2", Role: roleAssistant}, {ID: "u3", Role: roleUser}}
 	times := []int64{10, 20, 30, 40, 50}
 	for last, want := range map[int64]string{
-		5:  "gap u1 a1 u2 a2 u3", // before any reply
+		5:  "gap u1 a1 NOTE u2 a2 u3", // by a clock that is off
 		20: "gap u1 a1 NOTE u2 a2 u3",
 		35: "gap u1 a1 NOTE u2 a2 u3", // not between a prompt and its reply
 		99: "gap u1 a1 u2 a2 NOTE u3", // not behind a prompt that waits
