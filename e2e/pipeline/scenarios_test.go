@@ -268,18 +268,43 @@ func TestPipeline_SecretsAreRedacted(t *testing.T) {
 	}
 }
 
+// The plugin and the repository normally both bring hooks, so the end is reported twice.
+// Real Devin commits during its turn and replies afterwards.
 func TestPipeline_NoUnredactedCopyIsLeftBehind(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
-	s := w.session(id)
-	token := "ghp_" + "x7Kq2LmN9pRsT4vWyZ1aB3cD5eF6gH8jK0Lm"
-	must(t, s.Start("startup"), s.Prompt("use "+token), s.Write("a.txt", "a\n"), s.Stop())
-	w.commit("secret")
-	must(t, s.End())
-	// entire-sessions is the CLI's own state, which this repository doesn't control.
-	out, _ := w.try(w.repo, "grep", "-rlaF", "--exclude-dir=metadata", "--exclude-dir=entire-sessions", token, ".entire", ".git")
-	if out != "" {
-		t.Errorf("an unredacted token is still on disk after the session ended:\n%s", out)
+	for _, commit := range []string{"during the turn", "after the turn", "never"} {
+		for _, copies := range []int{1, 2} {
+			for _, atOnce := range []bool{false, true} {
+				t.Run(fmt.Sprintf("commit=%s,copies=%d,atOnce=%t", commit, copies, atOnce), func(t *testing.T) {
+					t.Parallel()
+					w := newWorld(t)
+					s := w.session(id)
+					s.AtOnce = atOnce
+					s.Deliver = func(string) int { return copies }
+					token := "ghp_" + "x7Kq2LmN9pRsT4vWyZ1aB3cD5eF6gH8jK0Lm"
+					must(t, s.Start("startup"), s.Prompt("use "+token), s.Write("a.txt", "a\n"))
+					if commit == "during the turn" {
+						w.commit("secret")
+					}
+					must(t, s.Reply("done"), s.Stop())
+					if commit == "after the turn" {
+						w.commit("secret")
+					}
+					must(t, s.End())
+					// Entire's own copy in .entire/metadata waits for a commit, and entire-sessions is
+					// the CLI's state. This repository controls neither.
+					out, _ := w.try(w.repo, "grep", "-rlaF", "--exclude-dir=metadata", "--exclude-dir=entire-sessions", token, ".entire", ".git")
+					if out != "" {
+						t.Errorf("an unredacted token is still on disk after the session ended:\n%s", out)
+					}
+					if commit == "never" {
+						got := w.commit("after the session").session(t, id).scoped(t)
+						wantIn(t, "a commit after the session", got, "use ", "done")
+						wantNotIn(t, "a commit after the session", got, token)
+					}
+				})
+			}
+		}
 	}
 }
 
