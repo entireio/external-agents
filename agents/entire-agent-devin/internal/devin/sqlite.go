@@ -39,6 +39,8 @@ type storedSession struct {
 	cutAt string
 	// directory is the one Devin says the session belongs to, or "".
 	directory string
+	// model is the one Devin has selected for the session, or "".
+	model string
 	// updated is when the newest message was stored, in Unix seconds.
 	updated int64
 }
@@ -142,7 +144,8 @@ func sessionIsStored(sessionID string) (bool, error) {
 	return false, errors.Join(failures...)
 }
 
-// latestModel returns the model behind the session's most recent reply, or "".
+// latestModel returns the model behind the session's most recent reply. Before the
+// first one, it is the model Devin has for the session, or "".
 func latestModel(sessionID string) string {
 	s, err := loadSession(sessionID)
 	if err != nil {
@@ -153,7 +156,7 @@ func latestModel(sessionID string) string {
 			return s.records[i].Model
 		}
 	}
-	return ""
+	return s.model
 }
 
 func loadFromStore(path, sessionID string) (*storedSession, error) {
@@ -187,17 +190,24 @@ func loadFromStore(path, sessionID string) (*storedSession, error) {
 	s := &storedSession{}
 	// Best-effort, since only attaching a session needs it.
 	_ = tx.QueryRow(`SELECT COALESCE(working_directory, '') FROM sessions WHERE id = ?`, sessionID).Scan(&s.directory)
+	_ = tx.QueryRow(`SELECT COALESCE(model, '') FROM sessions WHERE id = ?`, sessionID).Scan(&s.model)
 	summaries := summarySources(nodes)
 	chain, complete := conversation(nodes, head, summaries)
 	if !complete {
 		s.records = append(s.records, notice("gap",
 			"This session is incomplete: some earlier messages are missing from Devin's session database."))
 	}
+	subagents := loadSubagents(tx, sessionID, nodes)
+	var times []int64 // of the messages in s.records
 	seen := map[string]int{}
 	for _, n := range chain {
 		r, keep := n.toRecord()
 		if !keep {
-			continue
+			if _, linked := summaries[n.messageID()]; !linked {
+				continue
+			}
+			// The CLI stores the summary as a system message.
+			r = record{ID: n.messageID(), Timestamp: time.Unix(n.CreatedAt, 0).UTC().Format(time.RFC3339), Role: roleUser, Synthetic: true}
 		}
 		// Only derived IDs repeat: two identical messages are still two.
 		if seen[r.ID]++; seen[r.ID] > 1 {
@@ -215,7 +225,9 @@ func loadFromStore(path, sessionID string) (*storedSession, error) {
 			}
 		}
 		s.records = append(s.records, r)
+		times = append(times, n.CreatedAt)
 	}
+	s.records = noteSubagents(s.records, times, subagents)
 	for _, n := range nodes {
 		s.updated = max(s.updated, n.CreatedAt)
 	}
@@ -229,6 +241,65 @@ func loadFromStore(path, sessionID string) (*storedSession, error) {
 		return byID
 	})
 	return s, nil
+}
+
+// subagent is an agent that Devin started within the session.
+type subagent struct {
+	id   string
+	last int64 // when it stored its latest message, in Unix seconds
+}
+
+// loadSubagents returns the session's subagents. Best-effort: without them, only
+// a notice is missing. The table is Devin CLI 3000.18.13's.
+func loadSubagents(tx *sql.Tx, sessionID string, nodes []messageNode) []subagent {
+	rows, err := tx.Query(`SELECT agent_id, chain_node_id FROM subagent_heads WHERE session_id = ? ORDER BY chain_node_id, agent_id`, sessionID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	created := make(map[int64]int64, len(nodes))
+	for _, n := range nodes {
+		created[n.NodeID] = n.CreatedAt
+	}
+	var found []subagent
+	for rows.Next() {
+		var id sql.NullString
+		var head sql.NullInt64
+		if rows.Scan(&id, &head) != nil {
+			return found
+		}
+		if at, ok := created[head.Int64]; ok && head.Valid {
+			found = append(found, subagent{id: id.String, last: at})
+		}
+	}
+	return found
+}
+
+// noteSubagents adds a notice for each subagent, as its own steps are not in the
+// conversation. It goes behind the last reply or tool result that is not younger
+// than the subagent, and never directly behind a prompt, which may still be
+// waiting for its turn (see leaveForLater). times has when each of the last
+// len(times) records was stored.
+func noteSubagents(records []record, times []int64, subagents []subagent) []record {
+	first := len(records) - len(times)
+	after := map[int][]record{}
+	for _, sub := range subagents {
+		for i := len(records) - 1; i >= first; i-- {
+			if r := records[i]; times[i-first] <= sub.last && (r.Role == roleAssistant || r.Role == roleTool) {
+				after[i] = append(after[i], notice("subagent-"+hashText(sub.id),
+					"A subagent worked here. What it was asked and what it reported are saved, but not its own steps, model or token counts."))
+				break
+			}
+		}
+	}
+	if len(after) == 0 {
+		return records
+	}
+	var out []record
+	for i, r := range records {
+		out = append(append(out, r), after[i]...)
+	}
+	return out
 }
 
 // findSessionByFileStem finds the session whose transcript is named stem, for
@@ -297,10 +368,17 @@ func conversation(nodes []messageNode, head sql.NullInt64, summaries map[string]
 		chain, whole := activeChain(nodes, head)
 		complete = complete && whole
 		head = sql.NullInt64{}
+		summarizer := false
 		for _, n := range chain {
 			if from, ok := summaries[n.messageID()]; ok {
 				head = sql.NullInt64{Int64: from, Valid: true}
+				summarizer = n.role() == roleAssistant
 			}
+		}
+		if summarizer {
+			// The chain in which Devin has a model write the summary. Its
+			// prompt repeats the whole conversation, system messages included.
+			continue
 		}
 		// Messages that compaction kept are in both chains.
 		chain = slices.DeleteFunc(chain, func(n messageNode) bool { return stored[n.messageID()] })
@@ -316,9 +394,9 @@ func conversation(nodes []messageNode, head sql.NullInt64, summaries map[string]
 }
 
 // summarySources returns, by the ID of each compaction summary, the node that it
-// was made from (field read from Devin CLI 3000.18.13's own query for copying a
-// session; a compacted session has not been recorded). Devin may store the
-// conversation again later, so any copy of the summary will do.
+// was made from. Devin CLI 3000.18.13 notes it on the system message that opens the
+// new chain and on the reply of the model that wrote the summary. Devin may store
+// the conversation again later, so any copy of the summary will do.
 func summarySources(nodes []messageNode) map[string]int64 {
 	sources := map[string]int64{}
 	for _, n := range nodes {
@@ -333,6 +411,14 @@ func summarySources(nodes []messageNode) map[string]int64 {
 		}
 	}
 	return sources
+}
+
+func (n messageNode) role() string {
+	var msg struct {
+		Role string `json:"role"`
+	}
+	_ = json.Unmarshal([]byte(n.ChatMessage), &msg)
+	return msg.Role
 }
 
 func (n messageNode) messageID() string {

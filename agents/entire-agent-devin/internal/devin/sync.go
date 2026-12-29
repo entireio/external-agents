@@ -56,6 +56,8 @@ type turn struct {
 	// if the turn could not be recorded then.
 	Ended string `json:"ended,omitempty"`
 	EndID string `json:"end_id,omitempty"`
+	// ModelReported is true once Entire was told the turn's model.
+	ModelReported bool `json:"model_reported,omitempty"`
 	// Open is true from the prompt until the end of the turn is recorded. An
 	// interrupted turn stays open.
 	Open bool `json:"open"`

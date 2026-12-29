@@ -38,6 +38,7 @@ const (
 	eventTurnStart    = 2
 	eventTurnEnd      = 3
 	eventSessionEnd   = 5
+	eventModelUpdate  = 8
 )
 
 var hookEvents = map[string]int{
@@ -82,7 +83,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		return nil, err
 	}
 	if hookName == HookNamePostToolUse {
-		return nil, noteEvent(ref, eventTool, raw, input) // not a lifecycle event
+		return modelUpdate(ref, raw.SessionID, locked), noteEvent(ref, eventTool, raw, input)
 	}
 	event := &protocol.EventJSON{
 		Type:       eventType,
@@ -100,6 +101,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 			return nil, nil // another copy of this hook reported it
 		}
 		event.Prompt = raw.Prompt
+		event.Model = latestModel(raw.SessionID)
 		_ = startTurn(ref, raw.Prompt, raw.PromptID)
 		_ = expireTurns(ref, true)
 		_ = noteEvent(ref, eventPrompt, raw, input)
@@ -121,6 +123,29 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		endSession(ref, locked)
 	}
 	return event, nil
+}
+
+// modelUpdate reports the model once per turn, at the first tool call. A commit
+// that Devin makes during the turn would otherwise not have it: when the first
+// prompt is sent, Devin's store may not have the session yet. locked is false if
+// another hook may be changing the session's files.
+func modelUpdate(sessionRef, sessionID string, locked bool) *protocol.EventJSON {
+	t := readTurn(sessionRef)
+	if t == nil || !t.Open || t.ModelReported || !locked {
+		return nil
+	}
+	model := latestModel(sessionID)
+	if model == "" {
+		return nil
+	}
+	t.ModelReported = true
+	if writeTurn(sessionRef, *t) != nil {
+		return nil
+	}
+	return &protocol.EventJSON{
+		Type: eventModelUpdate, SessionID: sessionID, SessionRef: sessionRef, Model: model,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+	}
 }
 
 // endTurn records the turn that just ended and closes it. A turn that could not
@@ -354,10 +379,10 @@ func (a *Agent) UninstallHooks() error {
 	if err := uninstallHooks(); err != nil {
 		return err
 	}
+	removeEarlierTranscripts(dir)
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("remove captured sessions: %w", err)
 	}
-	removeEarlierTranscripts(dir)
 	return nil
 }
 

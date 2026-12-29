@@ -309,7 +309,11 @@ func TestUninstallHooks_NamesFiveSessionsInOrder(t *testing.T) {
 
 // Earlier versions of this agent kept their transcripts in .entire/tmp/devin.
 func TestUninstallHooks_EarlierTranscripts(t *testing.T) {
-	const text = `{"id":"u1","role":"user","text":"SECRET"}` + "\n"
+	data, err := encodeRecords([]record{{ID: "u1", Role: roleUser, Text: "SECRET"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
 	state := func(format string, args ...any) func(*capture, string) {
 		return func(c *capture, id string) {
 			dir := filepath.Join(c.repo, ".git", "entire-sessions")
@@ -321,6 +325,24 @@ func TestUninstallHooks_EarlierTranscripts(t *testing.T) {
 			}
 		}
 	}
+	index := func(records ...record) func(*capture, string) { // of this version, once the turn is saved
+		return func(c *capture, id string) {
+			ref, err := sessionRefForID(id)
+			if err != nil {
+				c.t.Fatal(err)
+			}
+			data, err := encodeRecords(records)
+			if err != nil {
+				c.t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(ref), 0o700); err != nil {
+				c.t.Fatal(err)
+			}
+			if err := os.WriteFile(sibling(ref, indexExt), data, 0o600); err != nil {
+				c.t.Fatal(err)
+			}
+		}
+	}
 	for name, tt := range map[string]struct {
 		prepare func(*capture, string)
 		age     time.Duration
@@ -328,7 +350,8 @@ func TestUninstallHooks_EarlierTranscripts(t *testing.T) {
 	}{
 		"in a checkpoint":    {prepare: state(`{"checkpoint_transcript_size":%d,"checkpoint_transcript_start":1}`, len(text))},
 		"attached":           {prepare: state(`{"checkpoint_transcript_start":1}`)},
-		"captured since":     {prepare: state(`{"transcript_path":"/r/.git/entire-devin/s1.jsonl"}`)},
+		"captured since":     {prepare: index(record{ID: "u1", Role: roleCleared})},
+		"left out since":     {prepare: index(record{ID: "u1", Role: roleWithheld}), kept: true},
 		"old":                {age: 25 * time.Hour},
 		"not saved":          {prepare: state(`{"transcript_path":"/r/.entire/tmp/devin/s1.jsonl"}`), kept: true},
 		"unknown and new":    {kept: true},
@@ -489,5 +512,23 @@ func TestSessionIDThatIsNoFileName_IsFoundElsewhere(t *testing.T) {
 	c.saveStoredCopy(id, "x")
 	if !savedByEntire(ref, info) {
 		t.Error("Entire's copy was not found")
+	}
+}
+
+// A line that cannot be read may be anything, also something new.
+func TestInIndex_DamagedLines(t *testing.T) {
+	ref := filepath.Join(t.TempDir(), "s1.jsonl")
+	data, err := encodeRecords([]record{{ID: "u1", Role: roleCleared}, record{}.clear()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sibling(ref, indexExt), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !inIndex(ref, []record{{ID: "u1", Role: roleUser}}) {
+		t.Error("a message in the index is not found there")
+	}
+	if inIndex(ref, decodeRecords([]byte("{damaged\n"))) {
+		t.Error("a damaged line counts as removed before")
 	}
 }

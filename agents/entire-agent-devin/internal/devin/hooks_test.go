@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
 
 // liveSessionID is the word-pair session ID captured from a live devin run.
@@ -285,6 +287,48 @@ func TestInstallHooks_Force(t *testing.T) {
 	}
 	if total != 1 {
 		t.Errorf("Stop hook count after force = %d, want 1 (no duplicates)", total)
+	}
+}
+
+// Devin commits while a turn runs, so Entire has to know the model by then.
+func TestParseHook_ReportsTheModelDuringTheTurn(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	mustExec(t, db, `ALTER TABLE sessions ADD COLUMN model TEXT`)
+	c := newRepo(t)
+	fire := func(verb, payload string) *protocol.EventJSON {
+		t.Helper()
+		event, err := New().ParseHook(verb, []byte(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event
+	}
+	tool := toolPayload("s1", "p1", "exec", `{}`, `"OUT"`)
+	if event := fire(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p1","prompt":"one"}`); event == nil || event.Model != "" {
+		t.Errorf("before Devin has the session: %+v", event)
+	}
+	if event := fire(HookNamePostToolUse, tool); event != nil {
+		t.Errorf("without a session in the store: %+v", event)
+	}
+	putChain(t, db, "s1", userMsg("u1", "one"))
+	mustExec(t, db, `UPDATE sessions SET model = 'chosen'`)
+	event := fire(HookNamePostToolUse, tool)
+	if event == nil || event.Type != eventModelUpdate || event.Model != "chosen" || event.SessionID != "s1" {
+		t.Errorf("first tool call: %+v", event)
+	}
+	if event := fire(HookNamePostToolUse, tool); event != nil {
+		t.Errorf("reported again: %+v", event)
+	}
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	if event := fire(HookNamePostToolUse, tool); event != nil {
+		t.Errorf("after the turn: %+v", event)
+	}
+	if event := fire(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"two"}`); event == nil || event.Type != eventTurnStart || event.Model != "chosen" {
+		t.Errorf("next prompt: %+v", event)
+	}
+	putChain(t, db, "s1", userMsg("u1", "one"), `{"message_id":"a1","role":"assistant","content":"x","metadata":{"generation_model":"switched"}}`)
+	if event := fire(HookNamePostToolUse, strings.Replace(tool, "p1", "p2", 1)); event == nil || event.Model != "switched" {
+		t.Errorf("after a change of model: %+v", event)
 	}
 }
 

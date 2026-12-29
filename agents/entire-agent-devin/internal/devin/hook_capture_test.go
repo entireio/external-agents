@@ -125,6 +125,53 @@ func TestHookCapture_RepeatedAndRepeatingEvents(t *testing.T) {
 	}
 }
 
+// Devin names each tool call, in fields its documentation leaves out.
+func TestHookCapture_ToolCallsWithIDs(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ask")
+	call := func(id string) string {
+		return strings.Replace(toolPayload("s1", "p1", "exec", `{"command":"git status"}`, `{"success":true,"output":"CLEAN"}`), "{", `{"tool_use_id":"`+id+`",`, 1)
+	}
+	for _, id := range []string{"call-1", "call-2", "call-1"} { // two runs at once, one reported twice
+		c.send(HookNamePostToolUse, call(id))
+	}
+	age(t, ref, -time.Minute)
+	c.send(HookNamePostToolUse, call("call-2")) // by a slow second copy of the hook
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	c.send(HookNamePostToolUse, call("call-1")) // and by one slower than the turn
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	if n := strings.Count(visible(t, readString(t, ref)), "CLEAN"); n != 2 {
+		t.Errorf("2 tool calls are there %d times", n)
+	}
+}
+
+// Nothing says that an ID is unique for every model.
+func TestHookCapture_ToolCallIDUsedAgain(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	call := func(turn, output string) string {
+		return strings.Replace(toolPayload("s1", turn, "exec", `{"command":"echo"}`, `{"success":true,"output":"`+output+`"}`), "{", `{"tool_use_id":"call-0",`, 1)
+	}
+	var ref string
+	for turn, outputs := range [][]string{{"ONE", "TWO"}, {"THREE"}, {"ONE"}} {
+		id := fmt.Sprintf("p%d", turn)
+		ref = c.prompt("s1", id, "ask "+id)
+		for _, output := range outputs {
+			for range 2 { // two copies of the hook
+				c.send(HookNamePostToolUse, call(id, output))
+			}
+		}
+		c.send(HookNameStop, stopPayload("s1", id, "done "+id))
+	}
+	got := visible(t, readString(t, ref))
+	for output, want := range map[string]int{"ONE": 2, "TWO": 1, "THREE": 1} {
+		if n := strings.Count(got, output); n != want {
+			t.Errorf("%s is there %d times, want %d", output, n, want)
+		}
+	}
+}
+
 // backdate moves everything recorded of a session into the past.
 func backdate(t *testing.T, ref string, by time.Duration) {
 	t.Helper()
