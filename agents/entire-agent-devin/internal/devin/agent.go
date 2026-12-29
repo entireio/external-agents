@@ -87,8 +87,8 @@ func (a *Agent) FormatResumeCommand(sessionID string) string {
 	if strings.TrimSpace(sessionID) == "" {
 		return "devin -c"
 	}
-	if strings.HasPrefix(sessionID, "-") { // must not read as a flag
-		return "devin --resume=" + shellQuote(sessionID)
+	if strings.HasPrefix(sessionID, "-") {
+		return "devin --resume=" + shellQuote(sessionID) // -r would read it as a flag
 	}
 	return "devin -r " + shellQuote(sessionID)
 }

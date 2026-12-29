@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
@@ -118,14 +120,18 @@ func refuseLinks(sessionRef string) error {
 }
 
 var (
-	sessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,199}$`)
-	windowsDevice    = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
+	windowsDevice = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
 )
 
-// validateSessionID refuses an ID that is not plainly a file name. Devin's IDs
-// are word pairs such as "snowy-efraasia".
+// validateSessionID refuses an ID that Entire refuses as well, because it names
+// files after it, or that no system could have as a file name. Devin's IDs are
+// word pairs such as "snowy-efraasia".
 func validateSessionID(id string) error {
-	if !sessionIDPattern.MatchString(id) || strings.Trim(id, ".") == "" || windowsDevice.MatchString(id) {
+	unsafe := func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) || strings.ContainsRune(`/\:*?[<>|"`, r)
+	}
+	if len(id) > 200 || strings.TrimSpace(id) != id || strings.Trim(id, ".") == "" || strings.HasPrefix(id, "-") ||
+		!utf8.ValidString(id) || strings.ContainsFunc(id, unsafe) || windowsDevice.MatchString(id) {
 		return fmt.Errorf("refusing unsafe session ID %q", id)
 	}
 	return nil
@@ -163,6 +169,27 @@ func sessionRefForID(sessionID string) (string, error) {
 	return New().ResolveSessionFile(dir, sessionID), nil
 }
 
+// sessionIDFromRef returns the session ID, or for an ID that safePathSessionID
+// had to change, the filename stem.
 func sessionIDFromRef(sessionRef string) string {
 	return strings.TrimSuffix(filepath.Base(sessionRef), filepath.Ext(sessionRef))
 }
+
+// entireSessionID returns the ID under which Entire keeps its files for the
+// session, which has every character of the real one.
+func entireSessionID(sessionRef string) string {
+	stem := sessionIDFromRef(sessionRef)
+	if !changedStem.MatchString(stem) {
+		return stem
+	}
+	entries, _ := os.ReadDir(entireStateDir(sessionRef))
+	for _, entry := range entries {
+		if id, ok := strings.CutSuffix(entry.Name(), ".json"); ok && safePathSessionID(id) == stem {
+			return id
+		}
+	}
+	return stem
+}
+
+// changedStem matches what safePathSessionID adds to an ID.
+var changedStem = regexp.MustCompile(`-[0-9a-f]{8}$`)

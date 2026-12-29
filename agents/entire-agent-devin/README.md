@@ -51,7 +51,9 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   worktrees of the repository. That is `entire disable --uninstall`, `entire agent
   remove devin`, or leaving Devin out when you choose agents again. If the folder has
   the only record of work that may not be in a checkpoint yet, that work and the hooks
-  stay, and an error says so. Delete the folder to give the work up.
+  stay, and an error says so. Delete the folder to give the work up. With Entire 0.14.1
+  this includes work that is in Devin's own database, because `entire session attach`
+  cannot get it from there.
   `entire disable --uninstall` removes the rest of Entire all the same, and then a
   commit alone saves nothing. So to keep the work, commit it, run `entire agent remove
   devin`, and only then `entire disable --uninstall`. If you ran that first, do this

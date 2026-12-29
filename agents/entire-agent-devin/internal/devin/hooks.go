@@ -233,7 +233,19 @@ func hookCommand(verb string, windows bool) string {
 		// uses on Windows is not documented; this is untested there.
 		return fmt.Sprintf(`cmd.exe /d /s /c "set NoDefaultCurrentDirectoryInExePath=1& pushd %%SystemRoot%%& where.exe entire >nul 2>nul & if errorlevel 1 (popd& ver>nul) else (popd& entire hooks devin %s >nul 2>nul & ver>nul)"`, verb)
 	}
-	return fmt.Sprintf("sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi'", verb)
+	// The braces are for bash 3.2, the sh of macOS: it reports a crashed entire on
+	// its own stderr, which has to be redirected too.
+	return fmt.Sprintf("sh -c 'if command -v entire >/dev/null 2>&1; then { entire hooks devin %s || true; } >/dev/null 2>&1; fi'", verb)
+}
+
+// workingHookCommands are the forms of a hook that need no reinstall: this
+// machine's, that of a machine the file may be shared with, and the earlier one.
+func workingHookCommands(verb string) []string {
+	return []string{
+		hookCommand(verb, false),
+		hookCommand(verb, true),
+		fmt.Sprintf("sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi'", verb),
+	}
 }
 
 // useWindowsHooks reports whether hooks need the Windows form here: on Windows,
@@ -261,7 +273,7 @@ const entirePath = `['"]?([^;&|<>'"]*[/\\])?entire(\.exe)?['"]?`
 
 func isEntireHook(command string) bool {
 	return entireHookPattern.MatchString(command) || slices.ContainsFunc(lifecycleHooks, func(h struct{ event, verb string }) bool {
-		return command == hookCommand(h.verb, true)
+		return slices.Contains(workingHookCommands(h.verb), command)
 	})
 }
 
@@ -382,8 +394,13 @@ func uninstallHooks() error {
 	return writeHooksFile(path, hooks)
 }
 
-// AreHooksInstalled checks that every Entire hook is installed, in a form that
-// works. It fails if the hooks file cannot be read, which is not the same as no.
+// AreHooksInstalled reports whether every lifecycle hook is installed. Entire
+// skips Claude Code's hooks in a Devin session on this answer, so a partial
+// install must not count: the missing events would then not be recorded at all.
+// Not being able to read the hooks file is an error, which is not the same as no.
+//
+// PostToolUse may be missing, as in a repository enabled with an earlier version
+// of this agent: only sessions that Devin's store does not have need it.
 func (a *Agent) AreHooksInstalled() (bool, error) {
 	path, err := hooksFilePath()
 	if err != nil {
@@ -399,9 +416,8 @@ func (a *Agent) AreHooksInstalled() (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("%s: %s: %w", path, h.event, err)
 		}
-		// The file may be shared with a machine that needs the other form.
-		if !slices.Contains(installed, hookCommand(h.verb, false)) && !slices.Contains(installed, hookCommand(h.verb, true)) {
-			all = false
+		if !slices.ContainsFunc(workingHookCommands(h.verb), func(c string) bool { return slices.Contains(installed, c) }) {
+			all = all && h.verb == HookNamePostToolUse
 		}
 	}
 	return all, nil

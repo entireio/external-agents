@@ -641,7 +641,7 @@ func TestParseHook_RefusesUnsafeSessionIDs(t *testing.T) {
 	newStore(t, dataDir(t), "cli")
 	c := newRepo(t)
 	before := tree(t, c.repo)
-	for _, id := range []string{"../x", "/tmp/x", "..", ".", "a/b", `a\b`, "a:b", "$(x)", "-r", "a\nb", "a b", "é", strings.Repeat("a", 300), "con", "NUL.x"} {
+	for _, id := range []string{"../x", "/tmp/x", "..", ".", "a/b", `a\b`, "a:b", "a*", "-r", "a\nb", " a", "a\u202eb", "a\u009bb", strings.Repeat("a", 300), "con", "NUL.x"} {
 		payload, _ := json.Marshal(map[string]string{"session_id": id, "prompt": "p"})
 		for _, hook := range []string{HookNameSessionStart, HookNameUserPromptSubmit, HookNameStop, HookNameSessionEnd} {
 			if event, err := New().ParseHook(hook, payload); err == nil || event != nil {
@@ -651,6 +651,45 @@ func TestParseHook_RefusesUnsafeSessionIDs(t *testing.T) {
 	}
 	if after := tree(t, c.repo); !reflect.DeepEqual(after, before) {
 		t.Errorf("files written for refused IDs: %v", after)
+	}
+}
+
+// Entire accepts these, and keeps its own files under the unchanged ID.
+func TestParseHook_SessionIDThatIsNoFileName(t *testing.T) {
+	for _, id := range []string{"amber kite+1", "$(x)", "é"} {
+		for _, stored := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, stored %t", id, stored), func(t *testing.T) {
+				db := newStore(t, dataDir(t), "cli")
+				c := newRepo(t)
+				c.hook(HookNameSessionStart, id, "")
+				ref := c.prompt(id, "p1", "ask")
+				if stored {
+					putChain(t, db, id, userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+				}
+				c.send(HookNameStop, stopPayload(id, "p1", "SECRET"))
+				if err := New().PrepareTranscript(ref); err != nil {
+					t.Fatal(err)
+				}
+				if got := readString(t, ref); strings.Count(got, "SECRET") != 1 || strings.Contains(got, "database was not available") == stored {
+					t.Fatalf("transcript = %s", got)
+				}
+				if err := New().UninstallHooks(); err == nil {
+					t.Error("an unsaved session was removed")
+				}
+				c.checkpoint(ref)
+				state := entireStateDir(ref)
+				if err := os.Rename(filepath.Join(state, sessionIDFromRef(ref)+".json"), filepath.Join(state, id+".json")); err != nil {
+					t.Fatal(err)
+				}
+				c.hook(HookNameSessionEnd, id, "")
+				if left := c.copies("SECRET"); len(left) != 0 {
+					t.Errorf("saved content is left in %v", left)
+				}
+				if err := New().UninstallHooks(); err != nil {
+					t.Error(err)
+				}
+			})
+		}
 	}
 }
 

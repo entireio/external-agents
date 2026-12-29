@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -327,6 +328,7 @@ func readString(t *testing.T, path string) string {
 func TestInstallHooks_ReplacesOutdatedEntireHooks(t *testing.T) {
 	for _, old := range []string{
 		`sh -c 'if command -v /Users/a/bin/entire >/dev/null 2>&1; then /Users/a/bin/entire hooks devin stop >/dev/null 2>&1 || true; fi'`,
+		`entire hooks devin stop`,
 		`sh -c 'if command -v '/Users/a b/entire' >/dev/null 2>&1; then '/Users/a b/entire' hooks devin stop >/dev/null 2>&1 || true; fi'`,
 	} {
 		quoted, _ := json.Marshal(old)
@@ -344,7 +346,8 @@ func TestInstallHooks_ReplacesOutdatedEntireHooks(t *testing.T) {
 func TestHooks_PreserveUserConfiguration(t *testing.T) {
 	const user = `{"PreToolUse":{"any":"shape"},"Stop":[` +
 		`{"matcher":"","note":"mine","hooks":[{"type":"command","command":"entire status && echo a > b","timeout":5},{"type":"prompt","prompt":"check"}]},` +
-		`{"matcher":"x","hooks":[{"type":"command","command":"entire hooks claude-code stop"}]}]}`
+		`{"matcher":"x","hooks":[{"type":"command","command":"entire hooks claude-code stop"}]},` +
+		`{"hooks":[{"type":"command","command":"./notify.sh; entire hooks devin stop"},{"type":"command","command":"echo 'entire hooks devin stop' >> log"},{"type":"command","command":"my-entire hooks devin stop"},{"type":"command","command":"entire hooks devin stop && ./after.sh"}]}]}`
 	path := writeHooks(t, user)
 	a := New()
 	if hooksInstalled(t) {
@@ -536,6 +539,62 @@ func TestUninstallHooks_RemovesTheFileItCreated(t *testing.T) {
 	}
 }
 
+// The sh of macOS prints that a command crashed. Running bash under its own name
+// does the same with every version.
+func TestHookCommand_SilentWhenEntireCrashes(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs bash")
+	}
+	bin := t.TempDir()
+	for name, script := range map[string]string{
+		"sh":     "#!" + bash + "\nexec " + bash + ` "$@"`,
+		"entire": "#!" + bash + "\nkill -SEGV $$",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := exec.Command(bash, "-c", hookCommand("stop", false)).CombinedOutput(); err != nil || len(out) > 0 {
+		t.Errorf("hook: %v, output %q", err, out)
+	}
+}
+
+// Hooks installed before are often committed. They work, and a reinstall
+// replaces them.
+func TestHooks_EarlierForm(t *testing.T) {
+	hooks := map[string]any{}
+	for _, h := range lifecycleHooks {
+		hooks[h.event] = []any{map[string]any{"matcher": "", "hooks": []any{map[string]string{
+			"type": "command", "command": "sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin " + h.verb + " >/dev/null 2>&1 || true; fi'",
+		}}}}
+	}
+	earlier, err := json.Marshal(hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := writeHooks(t, string(earlier))
+	if !hooksInstalled(t) {
+		t.Error("the earlier form does not count as installed")
+	}
+	if n, err := New().InstallHooks(false, false); err != nil || n != len(lifecycleHooks) {
+		t.Fatalf("InstallHooks = %d, %v", n, err)
+	}
+	if got := readString(t, path); strings.Count(got, "hooks devin") != len(lifecycleHooks) || strings.Count(got, "{ entire") != len(lifecycleHooks) {
+		t.Errorf("hooks = %s", got)
+	}
+	if err := os.WriteFile(path, earlier, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := New().UninstallHooks(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Errorf("the hooks file is left: %v", err)
+	}
+}
+
 // Not run on Windows: this pins the text of the form Entire's CLI uses there.
 func TestHookCommand_Windows(t *testing.T) {
 	command := hookCommand("stop", true)
@@ -648,6 +707,29 @@ func TestIsEntireHook_WholeCommandsOnly(t *testing.T) {
 	} {
 		if isEntireHook(command) {
 			t.Errorf("taken for Entire's: %s", command)
+		}
+	}
+}
+
+func TestAreHooksInstalled_NeedsEveryHook(t *testing.T) {
+	path := writeHooks(t, `{}`)
+	for _, h := range lifecycleHooks {
+		if _, err := New().InstallHooks(false, false); err != nil {
+			t.Fatal(err)
+		}
+		if !hooksInstalled(t) {
+			t.Fatal("AreHooksInstalled = false after install")
+		}
+		hooks, err := readHooksFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(hooks, h.event)
+		if err := writeHooksFile(path, hooks); err != nil {
+			t.Fatal(err)
+		}
+		if want := h.verb == HookNamePostToolUse; hooksInstalled(t) != want {
+			t.Errorf("AreHooksInstalled = %t without the %s hook", !want, h.event)
 		}
 	}
 }
