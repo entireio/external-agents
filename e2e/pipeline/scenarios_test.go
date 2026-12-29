@@ -93,6 +93,19 @@ func TestPipeline_InterruptedTurnIsNotLost(t *testing.T) {
 	wantIn(t, "checkpoint", c.Compact, "INTERRUPTED-PROMPT", "NEXT-PROMPT", "a.txt", "b.txt")
 }
 
+// Devin fires no Stop after Esc, and /exit ends the session. The commit that
+// follows has to be linked to the work of that turn.
+func TestPipeline_CommitAfterInterruptedAndClosedSession(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.git("add", "-A")
+	w.git("commit", "-q", "-m", "enable entire")
+	s := w.session(id)
+	must(t, s.Start("startup"), s.Prompt("INTERRUPTED-PROMPT"), s.Write("a.txt", "INTERRUPTED-WORK\n"), s.End())
+	c := w.commit("after the session").session(t, id)
+	wantIn(t, "checkpoint", c.Compact, "INTERRUPTED-PROMPT", "a.txt")
+}
+
 func TestPipeline_CommitAfterInterruptedTurn(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
