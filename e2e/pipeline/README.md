@@ -21,7 +21,9 @@ file changes. No test here is skipped: a missing CLI or hooks file is a failure.
 ## What a pass does not prove
 
 Nothing here is real Devin. Passing means that a session shaped like the notes
-below reaches the checkpoint intact. Where the simulated data comes from:
+below reaches the checkpoint intact. On 2026-12-29 the simulated hooks and store
+were compared with recordings of real sessions (B1, B2-B7 and R2-compact-subagent,
+which the Entire team keeps internally). Where the simulated data comes from:
 
 | Simulated | Source |
 |---|---|

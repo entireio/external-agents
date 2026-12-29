@@ -144,24 +144,46 @@ func TestPipeline_WrongOrderRemovalCanBeRepaired(t *testing.T) {
 }
 
 // The same after the session has ended, which is when most people remove a tool. The
-// working copy is gone by then and only Entire's own copy has the turn, so whoever
-// removes that must be told which session is lost.
+// working copy is gone by then and only Entire's own copy has the turn, so removal
+// stops and names the session, and the steps in its message save the turn.
 func TestPipeline_RemovalNamesAnEndedSessionThatIsNotSaved(t *testing.T) {
 	t.Parallel()
-	for _, command := range [][]string{{"disable", "--uninstall", "--force"}, {"agent", "remove", "devin"}} {
-		t.Run(command[0], func(t *testing.T) {
+	disable, remove := []string{"disable", "--uninstall", "--force"}, []string{"agent", "remove", "devin"}
+	for _, tc := range []struct {
+		name    string
+		command []string
+		noStore bool
+	}{{"disable", disable, false}, {"disable without a store", disable, true}, {"agent remove", remove, false}} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
+			w.noStore = tc.noStore
 			w.git("add", "-A")
 			w.git("commit", "-q", "-m", "enable entire")
 			s := w.session(id)
+			if tc.noStore {
+				s.DataHome = ""
+			}
 			must(t, s.Start("startup"))
 			turn(t, s, "NOT-COMMITTED", "a.txt", "LAST-REPLY")
 			must(t, s.End())
-			out, err := w.try(w.repo, filepath.Join(binDir, "entire"), command...)
-			if !strings.Contains(out, id) {
-				t.Errorf("the session with an uncommitted turn is not named (error: %v):\n%s", err, out)
+			out, err := w.try(w.repo, filepath.Join(binDir, "entire"), tc.command...)
+			if err == nil || !strings.Contains(out, id) {
+				t.Fatalf("removal didn't stop and name the session with an uncommitted turn (error: %v):\n%s", err, out)
 			}
+
+			if tc.command[0] == "disable" { // Entire's own state is gone, so the message has more steps.
+				w.entire("enable", "--agent", "devin", "--telemetry=false")
+			}
+			w.git("add", "-A")
+			w.git("commit", "-q", "-m", "work")
+			if w.trailer("HEAD") == "" {
+				w.entire("session", "attach", id, "--agent", "devin", "--force")
+			}
+			wantIn(t, "saved", w.checkpointOf("HEAD").session(t, id).Compact, "NOT-COMMITTED", "LAST-REPLY")
+
+			// A session that is saved doesn't stop it.
+			w.entire(tc.command...)
 		})
 	}
 }
