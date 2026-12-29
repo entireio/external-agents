@@ -12,12 +12,15 @@ import (
 	"unicode/utf8"
 )
 
+// maxTranscriptEnv is set by versions of Entire that state their limit.
+const maxTranscriptEnv = "ENTIRE_MAX_TRANSCRIPT_BYTES"
+
 // maxTranscriptBytes is how long a transcript may get. Entire refuses more than
 // a certain amount from an agent and then saves no checkpoint for the turn at
 // all. Versions that do not state their limit stop at 10 MB.
 func maxTranscriptBytes() int {
 	const least, margin = 9 << 20, 1 << 20
-	stated, err := strconv.Atoi(os.Getenv("ENTIRE_MAX_TRANSCRIPT_BYTES"))
+	stated, err := strconv.Atoi(os.Getenv(maxTranscriptEnv))
 	if err != nil {
 		return least
 	}

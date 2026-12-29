@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -538,6 +539,62 @@ func TestUninstallHooks_RemovesTheFileItCreated(t *testing.T) {
 	}
 }
 
+// The sh of macOS prints that a command crashed. Running bash under its own name
+// does the same with every version.
+func TestHookCommand_SilentWhenEntireCrashes(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil || runtime.GOOS == "windows" {
+		t.Skip("needs bash")
+	}
+	bin := t.TempDir()
+	for name, script := range map[string]string{
+		"sh":     "#!" + bash + "\nexec " + bash + ` "$@"`,
+		"entire": "#!" + bash + "\nkill -SEGV $$",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if out, err := exec.Command(bash, "-c", hookCommand("stop", false)).CombinedOutput(); err != nil || len(out) > 0 {
+		t.Errorf("hook: %v, output %q", err, out)
+	}
+}
+
+// Hooks installed before are often committed. They work, and a reinstall
+// replaces them.
+func TestHooks_EarlierForm(t *testing.T) {
+	hooks := map[string]any{}
+	for _, h := range lifecycleHooks {
+		hooks[h.event] = []any{map[string]any{"matcher": "", "hooks": []any{map[string]string{
+			"type": "command", "command": "sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin " + h.verb + " >/dev/null 2>&1 || true; fi'",
+		}}}}
+	}
+	earlier, err := json.Marshal(hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := writeHooks(t, string(earlier))
+	if !hooksInstalled(t) {
+		t.Error("the earlier form does not count as installed")
+	}
+	if n, err := New().InstallHooks(false, false); err != nil || n != len(lifecycleHooks) {
+		t.Fatalf("InstallHooks = %d, %v", n, err)
+	}
+	if got := readString(t, path); strings.Count(got, "hooks devin") != len(lifecycleHooks) || strings.Count(got, "{ entire") != len(lifecycleHooks) {
+		t.Errorf("hooks = %s", got)
+	}
+	if err := os.WriteFile(path, earlier, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := New().UninstallHooks(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Errorf("the hooks file is left: %v", err)
+	}
+}
+
 // Not run on Windows: this pins the text of the form Entire's CLI uses there.
 func TestHookCommand_Windows(t *testing.T) {
 	command := hookCommand("stop", true)
@@ -671,8 +728,8 @@ func TestAreHooksInstalled_NeedsEveryHook(t *testing.T) {
 		if err := writeHooksFile(path, hooks); err != nil {
 			t.Fatal(err)
 		}
-		if hooksInstalled(t) {
-			t.Errorf("AreHooksInstalled = true without the %s hook", h.event)
+		if want := h.verb == HookNamePostToolUse; hooksInstalled(t) != want {
+			t.Errorf("AreHooksInstalled = %t without the %s hook", !want, h.event)
 		}
 	}
 }

@@ -57,7 +57,7 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 	if transcript.Size() == 0 {
 		return true
 	}
-	stored, err := os.Stat(filepath.Join(protocol.RepoRoot(), ".entire", "metadata", sessionIDFromRef(sessionRef), "full.jsonl"))
+	stored, err := os.Stat(filepath.Join(protocol.RepoRoot(), ".entire", "metadata", entireSessionID(sessionRef), "full.jsonl"))
 	if err == nil && stored.Size() > 0 {
 		return !stored.ModTime().Before(transcript.ModTime())
 	}
@@ -78,7 +78,11 @@ type entireState struct {
 }
 
 func entireStatePath(sessionRef string) string {
-	return filepath.Join(filepath.Dir(filepath.Dir(sessionRef)), "entire-sessions", sessionIDFromRef(sessionRef)+".json")
+	return filepath.Join(entireStateDir(sessionRef), entireSessionID(sessionRef)+".json")
+}
+
+func entireStateDir(sessionRef string) string {
+	return filepath.Join(filepath.Dir(filepath.Dir(sessionRef)), "entire-sessions")
 }
 
 // knownToEntire reports whether Entire has saved anything of the session.
@@ -352,7 +356,7 @@ func removeSavedSessions(dir string) error {
 	if n := len(unsaved); n > 0 {
 		ids := make([]string, 0, n)
 		for ref := range unsaved {
-			ids = append(ids, sessionIDFromRef(ref))
+			ids = append(ids, entireSessionID(ref))
 		}
 		slices.Sort(ids)
 		if n > 5 {
@@ -385,9 +389,26 @@ func removeIfSaved(sessionRef string) bool {
 	} else if info, err := os.Lstat(sessionRef); !saved && err == nil {
 		stored, storeErr := sessionIsStored(sessionIDFromRef(sessionRef))
 		restored := readTurn(sessionRef) == nil // from a checkpoint: no hook has fired
-		saved = restored || stored && storeErr == nil || savedByEntire(sessionRef, info) || time.Since(info.ModTime()) > unsavedTranscriptAge
+		saved = restored || stored && storeErr == nil && entireFetches() ||
+			// Entire's own copy is no help: uninstalling removes that too.
+			inCheckpoint(sessionRef, records, info) || time.Since(info.ModTime()) > unsavedTranscriptAge
 	}
 	return saved && removeTranscript(sessionRef) == nil
+}
+
+// inCheckpoint reports whether checkpoints have the whole transcript. After an
+// attach, Entire's state has only the lines.
+func inCheckpoint(sessionRef string, records []record, transcript os.FileInfo) bool {
+	state := readEntireState(sessionRef)
+	return state.CheckpointTranscriptSize == transcript.Size() ||
+		state.CheckpointTranscriptSize == 0 && state.CheckpointTranscriptStart == len(records)
+}
+
+// entireFetches reports whether this version of Entire can attach a session
+// whose transcript is gone, with fetch-transcript. Those that can also state
+// their transcript limit. The others need the file.
+func entireFetches() bool {
+	return os.Getenv(maxTranscriptEnv) != ""
 }
 
 // problemFile records the last capture failure, for setup checks: Entire

@@ -138,7 +138,8 @@ once more. A notice says whether earlier checkpoints have what was cleared.
 
 `uninstall-hooks` removes the whole directory. While the directory has the only record
 of a session's work, it removes only what is saved elsewhere or too old, leaves the
-hooks, and fails.
+hooks, and fails. Devin's store counts as elsewhere only for a version of Entire that can
+fetch a session from it when attaching.
 
 Lines are [Entire Transcript Format](https://github.com/entireio/cli/blob/main/transcript/README.md)
 with Devin-only data (role, usage, model, changed files) under a `devin` key.

@@ -76,6 +76,7 @@ func TestUninstallHooks_CapturedSessions(t *testing.T) {
 
 // Devin's store still has these, or a checkpoint had them.
 func TestUninstallHooks_RemovesWhatIsStoredElsewhere(t *testing.T) {
+	t.Setenv(maxTranscriptEnv, "52428800")
 	db := newStore(t, dataDir(t), "cli")
 	c := newRepo(t)
 	c.hook(HookNameSessionStart, "s1", "")
@@ -90,6 +91,40 @@ func TestUninstallHooks_RemovesWhatIsStoredElsewhere(t *testing.T) {
 	}
 	if err := New().UninstallHooks(); err != nil {
 		t.Fatal(err)
+	}
+	if left := c.copies("SECRET"); len(left) != 0 {
+		t.Errorf("raw content is left in %v", left)
+	}
+}
+
+// Entire 0.14.1 cannot get a session from Devin's store when attaching it.
+func TestUninstallHooks_KeepsWhatOldEntireCannotFetch(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+	if _, err := c.stop("s1"); err != nil {
+		t.Fatal(err)
+	}
+	// Entire copies the transcript at the end of a turn, and removes the copy when
+	// it is uninstalled.
+	metadata := filepath.Join(c.repo, ".entire", "metadata", "s1")
+	if err := os.MkdirAll(metadata, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(metadata, "full.jsonl"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
+		t.Fatalf("error = %v", err)
+	}
+	if got := readString(t, ref); !strings.Contains(got, "SECRET") {
+		t.Errorf("transcript = %q", got)
+	}
+	c.checkpoint(ref)
+	if err := New().UninstallHooks(); err != nil {
+		t.Errorf("after a commit: %v", err)
 	}
 	if left := c.copies("SECRET"); len(left) != 0 {
 		t.Errorf("raw content is left in %v", left)

@@ -128,11 +128,14 @@ func sessionIsStored(sessionID string) (bool, error) {
 		}
 		var one int
 		err = db.QueryRow(`SELECT 1 FROM sessions WHERE id = ?`, sessionID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, _, err = findSessionByFileStem(db, sessionID)
+		}
 		_ = db.Close()
 		if err == nil {
 			return true, nil
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		if !errors.Is(err, errSessionNotFound) {
 			failures = append(failures, fmt.Errorf("%s: %w", path, err))
 		}
 	}
@@ -230,8 +233,10 @@ func loadFromStore(path, sessionID string) (*storedSession, error) {
 
 // findSessionByFileStem finds the session whose transcript is named stem, for
 // IDs that safePathSessionID had to change.
-func findSessionByFileStem(tx *sql.Tx, stem string) (id string, head sql.NullInt64, err error) {
-	rows, err := tx.Query(`SELECT id, main_chain_id FROM sessions`)
+func findSessionByFileStem(db interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}, stem string) (id string, head sql.NullInt64, err error) {
+	rows, err := db.Query(`SELECT id, main_chain_id FROM sessions`)
 	if err != nil {
 		return "", head, err
 	}
