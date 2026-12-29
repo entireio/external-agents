@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -23,6 +24,22 @@ var binDir string
 // agentDir is the agent's source. E2E_DEVIN_AGENT_DIR lets pipeline/prove build a
 // deliberately broken copy.
 var agentDir = filepath.Join("..", "..", "agents", "entire-agent-devin")
+
+// exe is the ending of a program's file name.
+var exe = map[bool]string{true: ".exe"}[runtime.GOOS == "windows"]
+
+// link makes a program available under another path. Links need extra rights on
+// Windows, so it is copied there.
+func link(from, to string) error {
+	if runtime.GOOS != "windows" {
+		return os.Symlink(from, to)
+	}
+	data, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(to, data, 0o755)
+}
 
 func TestMain(m *testing.M) { os.Exit(run(m)) }
 
@@ -45,11 +62,11 @@ func run(m *testing.M) int {
 		return 1
 	}
 	defer os.RemoveAll(binDir)
-	if err := os.Symlink(entire, filepath.Join(binDir, "entire")); err != nil {
+	if err := link(entire, filepath.Join(binDir, "entire"+exe)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	build := exec.Command("go", "build", "-o", filepath.Join(binDir, "entire-agent-devin"), "./cmd/entire-agent-devin")
+	build := exec.Command("go", "build", "-o", filepath.Join(binDir, "entire-agent-devin"+exe), "./cmd/entire-agent-devin")
 	build.Dir = agentDir
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build entire-agent-devin: %v\n%s", err, out)
@@ -113,6 +130,13 @@ func newBareWorld(t *testing.T) *world {
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
+	}
+	if runtime.GOOS == "windows" {
+		w.env = append(w.env, "USERPROFILE="+home, "APPDATA="+filepath.Join(home, "roaming"),
+			"LOCALAPPDATA="+filepath.Join(home, "local"), "TEMP="+os.TempDir(), "TMP="+os.TempDir())
+		for _, name := range []string{"SYSTEMROOT", "COMSPEC", "PATHEXT"} { // Programs don't start without these.
+			w.env = append(w.env, name+"="+os.Getenv(name))
+		}
 	}
 	w.git("init", "-q", "-b", "main")
 	w.git("config", "user.name", "Pipeline")

@@ -1,0 +1,111 @@
+# Runs the Devin agent with a simulated Devin on the systems its authors have no
+# machine for. Only for the branch entire-for-devin-tests: it isn't meant for main.
+name: Devin on other systems
+
+on:
+  push:
+    branches:
+      - entire-for-devin-tests
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devin-platforms
+  cancel-in-progress: true
+
+env:
+  CLI_COMMIT: f2a7fde4be48b3f0646c23936d993bafd670616e
+  SKILLS_COMMIT: f74c4468c289b679073c60977d6531a90bdd4aea
+
+jobs:
+  capture:
+    name: capture (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04-arm]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: entireio/cli
+          ref: ${{ env.CLI_COMMIT }}
+          path: cli
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version-file: cli/go.mod
+          cache: false
+      - name: Build the CLI
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -C cli -o "$RUNNER_TEMP/bin/entire$(go env GOEXE)" ./cmd/entire
+      - name: Unit tests of the agent
+        run: go test -C agents/entire-agent-devin -count=1 ./...
+      - name: Simulated sessions through the real CLI
+        if: always()
+        run: E2E_ENTIRE_BIN="$RUNNER_TEMP/bin/entire$(go env GOEXE)" go test -C e2e -tags e2e -count=1 ./pipeline
+      - name: Hooks without sh
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: ./e2e/pipeline/testdata/windows-hooks.ps1
+
+  setup:
+    name: setup (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04-arm]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: entireio/skills
+          ref: ${{ env.SKILLS_COMMIT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Install, enable, check and remove
+        env:
+          ENTIRE_TELEMETRY_OPTOUT: "1"
+          ENTIRE_NO_AUTO_UPDATE: "1"
+        run: |
+          sh --version | head -1
+          export PREFIX="$RUNNER_TEMP/prefix dir" ENTIRE_DEVIN_PREFIX="$RUNNER_TEMP/prefix dir"
+          mkdir -p "$PREFIX"
+          code=0
+          bash devin/setup/setup.sh install || code=$?
+          if [ "$RUNNER_OS" = Windows ]; then
+            [ "$code" -ne 0 ] # It says how to install the CLI instead.
+            exit 0
+          fi
+          [ "$code" -eq 0 ]
+          export PATH="$PREFIX/bin:$PATH"
+          entire version
+          git init -q "$RUNNER_TEMP/repo" && cd "$RUNNER_TEMP/repo"
+          git config user.name Test && git config user.email test@example.com
+          git commit -q --allow-empty -m start
+          entire enable --agent devin --telemetry=false
+          entire devin check || true # Not signed in.
+          entire agent remove devin
+          entire disable --uninstall --force
+          bash "$GITHUB_WORKSPACE/devin/setup/setup.sh" uninstall
+          find "$PREFIX" | head -20
+      - name: Setup's own tests
+        if: always() && runner.os != 'Windows'
+        run: bash devin/setup/setup_test.sh

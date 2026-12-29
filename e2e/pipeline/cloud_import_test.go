@@ -91,7 +91,7 @@ func TestPipeline_ImportFromTheCloud(t *testing.T) {
 	w := newWorld(t)
 	bin := filepath.Join(w.root, "bin")
 	build := exec.Command("go", "build", "-ldflags", "-X github.com/entireio/external-agents/agents/entire-agent-devin/internal/devin.cloudAPI="+server.URL,
-		"-o", filepath.Join(bin, "entire-agent-devin"), "./cmd/entire-agent-devin")
+		"-o", filepath.Join(bin, "entire-agent-devin"+exe), "./cmd/entire-agent-devin")
 	build.Dir = agentDir
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
