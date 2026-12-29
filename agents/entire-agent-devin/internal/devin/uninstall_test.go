@@ -126,6 +126,100 @@ func TestUninstallHooks_KeepsWhatOldEntireCannotFetch(t *testing.T) {
 	}
 }
 
+// When a session ends, Entire's own copy is the only one left. Uninstalling Entire
+// removes it, so work that waits for a commit has to be named before that.
+func TestUninstallHooks_EndedSessionWithUncommittedWork(t *testing.T) {
+	for name, fetches := range map[string]bool{"attach fetches": true, "attach needs the file": false} {
+		// setup returns the ended session's transcript path and what the file held.
+		setup := func(t *testing.T, files string) (*capture, string, string) {
+			t.Helper()
+			if fetches {
+				t.Setenv(maxTranscriptEnv, "52428800")
+			} else {
+				t.Setenv(maxTranscriptEnv, "")
+			}
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+			if _, err := c.stop("s1"); err != nil {
+				t.Fatal(err)
+			}
+			transcript := readString(t, ref)
+			c.saveStoredCopy("s1", transcript)
+			c.hook(HookNameSessionEnd, "s1", "")
+			if _, err := os.Lstat(ref); !os.IsNotExist(err) {
+				t.Fatalf("the raw transcript is still there: %v", err)
+			}
+			c.entireState("s1", files, 0)
+			return c, ref, transcript
+		}
+		refused := func(t *testing.T) {
+			t.Helper()
+			if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "1 Devin session(s) (s1)") {
+				t.Fatalf("error = %v", err)
+			}
+		}
+		removed := func(t *testing.T, c *capture, ref string) {
+			t.Helper()
+			if err := New().UninstallHooks(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(filepath.Dir(ref)); !os.IsNotExist(err) {
+				t.Errorf("the folder is still there: %v", err)
+			}
+			if left := c.copies("SECRET"); len(left) != 0 {
+				t.Errorf("raw content is left in %v", left)
+			}
+		}
+		t.Run(name+", commit", func(t *testing.T) {
+			c, ref, transcript := setup(t, `["a.txt"]`)
+			refused(t)
+			refused(t) // trying again changes nothing
+			if fetches {
+				if left := c.copies("SECRET"); len(left) != 0 {
+					t.Errorf("an unneeded raw copy is in %v", left)
+				}
+			} else if got := readString(t, ref); got != transcript {
+				t.Errorf("transcript = %q, want %q", got, transcript)
+			}
+			c.entireState("s1", `[]`, strings.Count(transcript, "\n"))
+			removed(t, c, ref)
+		})
+		t.Run(name+", delete the folder", func(t *testing.T) {
+			c, ref, _ := setup(t, `["a.txt"]`)
+			refused(t)
+			if err := os.RemoveAll(filepath.Dir(ref)); err != nil {
+				t.Fatal(err)
+			}
+			removed(t, c, ref)
+		})
+		t.Run(name+", a day later", func(t *testing.T) {
+			c, ref, _ := setup(t, `["a.txt"]`)
+			backdate(t, filepath.Join(c.repo, ".entire", "metadata", "s1", "full.jsonl"), 25*time.Hour)
+			removed(t, c, ref)
+		})
+		t.Run(name+", no file changed", func(t *testing.T) {
+			c, ref, _ := setup(t, `[]`)
+			removed(t, c, ref)
+		})
+		t.Run(name+", all in a checkpoint", func(t *testing.T) {
+			c, ref, transcript := setup(t, `["a.txt"]`)
+			c.entireState("s1", `["a.txt"]`, strings.Count(transcript, "\n"))
+			removed(t, c, ref)
+		})
+		t.Run(name+", from another worktree", func(t *testing.T) {
+			c, _, _ := setup(t, `["a.txt"]`)
+			git(t, c.repo, "commit", "-q", "--allow-empty", "-m", "x")
+			other := filepath.Join(t.TempDir(), "worktree")
+			git(t, c.repo, "worktree", "add", "-q", other)
+			(&capture{t: t, repo: other}).enter()
+			refused(t)
+		})
+	}
+}
+
 func TestUninstallHooks_LeavesTheTargetOfALink(t *testing.T) {
 	c := newRepo(t)
 	target := t.TempDir()
@@ -530,5 +624,18 @@ func TestInIndex_DamagedLines(t *testing.T) {
 	}
 	if inIndex(ref, decodeRecords([]byte("{damaged\n"))) {
 		t.Error("a damaged line counts as removed before")
+	}
+}
+
+// entireState writes what Entire knows about a session of this worktree.
+func (c *capture) entireState(sessionID, filesTouched string, start int) {
+	c.t.Helper()
+	path := filepath.Join(c.repo, ".git", "entire-sessions", sessionID+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		c.t.Fatal(err)
+	}
+	state := fmt.Appendf(nil, `{"worktree_path":%q,"files_touched":%s,"checkpoint_transcript_start":%d}`, c.repo, filesTouched, start)
+	if err := os.WriteFile(path, state, 0o600); err != nil {
+		c.t.Fatal(err)
 	}
 }

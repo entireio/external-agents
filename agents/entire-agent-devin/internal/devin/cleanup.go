@@ -57,7 +57,7 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 	if transcript.Size() == 0 {
 		return true
 	}
-	stored, err := os.Stat(filepath.Join(protocol.RepoRoot(), ".entire", "metadata", entireSessionID(sessionRef), "full.jsonl"))
+	stored, err := os.Stat(entireCopy(protocol.RepoRoot(), sessionRef))
 	if err == nil && stored.Size() > 0 {
 		return !stored.ModTime().Before(transcript.ModTime()) || inIndex(sessionRef, records)
 	}
@@ -68,6 +68,12 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 	// Since the checkpoint, only lines about work elsewhere may have been added.
 	start := state.CheckpointTranscriptStart
 	return start <= len(records) && len(state.TurnCheckpointIDs) == 0 && !hasContent(records[start:])
+}
+
+// entireCopy is where Entire keeps its copy of a transcript until a checkpoint has
+// it all, in the worktree root.
+func entireCopy(root, sessionRef string) string {
+	return filepath.Join(root, ".entire", "metadata", entireSessionID(sessionRef), "full.jsonl")
 }
 
 // inIndex reports whether the transcript was removed before with everything it has
@@ -96,6 +102,9 @@ type entireState struct {
 	// TurnCheckpointIDs are checkpoints made during a turn, until its end is
 	// added to them.
 	TurnCheckpointIDs []string `json:"turn_checkpoint_ids"`
+	// FilesTouched are the files changed since, which wait for a commit.
+	FilesTouched []string `json:"files_touched"`
+	WorktreePath string   `json:"worktree_path"`
 }
 
 func entireStatePath(sessionRef string) string {
@@ -408,11 +417,20 @@ func removeSavedSessions(dir string) error {
 	}
 	unsaved := map[string]bool{}
 	for _, entry := range entries {
-		if ext := filepath.Ext(entry.Name()); ext != transcriptExt && ext != eventsExt {
+		ext := filepath.Ext(entry.Name())
+		if !entry.Type().IsRegular() || ext != transcriptExt && ext != eventsExt && ext != indexExt {
 			continue
 		}
 		ref := sibling(filepath.Join(dir, entry.Name()), transcriptExt)
-		if entry.Type().IsRegular() && !removeIfSaved(ref) {
+		if unsaved[ref] {
+			continue
+		}
+		if path := uncommittedCopy(ref); path != "" {
+			unsaved[ref] = true
+			if err := keepForAttach(ref, path); err != nil {
+				return fmt.Errorf("keep the transcript of Devin session %s: %w", shellQuote(entireSessionID(ref)), err)
+			}
+		} else if ext != indexExt && !removeIfSaved(ref) {
 			unsaved[ref] = true
 		}
 	}
@@ -425,12 +443,61 @@ func removeSavedSessions(dir string) error {
 		if n > 5 {
 			ids = append(ids[:5], "...")
 		}
-		return fmt.Errorf("%s holds work of %d Devin session(s) (%s), in this repository or a worktree of it, that may not be in a checkpoint yet. It is not redacted. "+
+		return fmt.Errorf("%s belongs to %d Devin session(s) (%s) with work, in this repository or a worktree of it, that may not be in a checkpoint yet. Transcripts in it are not redacted. "+
 			"To give it up, delete the folder and try again. To keep it, commit it, then run `entire agent remove devin`, and only then `entire disable --uninstall`. "+
 			"If you just ran `entire disable --uninstall`, a commit alone may save nothing: within a day, run `entire enable --agent devin`, commit, "+
 			"and run `entire session attach <session-id> -a devin`. Entire's Devin hooks stay until then", dir, n, strings.Join(ids, ", "))
 	}
 	return nil
+}
+
+// uncommittedCopy returns Entire's own copy of a session that changed files which
+// wait for a commit, or "" if there is none. Uninstalling Entire removes that copy
+// and what it knows about the session, so that a commit would no longer save it.
+func uncommittedCopy(sessionRef string) string {
+	state := readEntireState(sessionRef)
+	if len(state.FilesTouched) == 0 {
+		return ""
+	}
+	root := state.WorktreePath
+	if root == "" {
+		root = protocol.RepoRoot()
+	}
+	path := entireCopy(root, sessionRef)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || olderThan(info.ModTime(), unsavedTranscriptAge) {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	records := decodeRecords(data)
+	if start := state.CheckpointTranscriptStart; start < 0 || start > len(records) || !hasContent(records[start:]) {
+		return ""
+	}
+	return path
+}
+
+// keepForAttach brings the transcript back from Entire's copy if `entire session
+// attach` could not get it anywhere else.
+func keepForAttach(sessionRef, path string) error {
+	unlock, ok := lockSession(sessionRef, time.Second)
+	if !ok {
+		return errors.New("the session is in use")
+	}
+	defer unlock()
+	if _, err := os.Lstat(sessionRef); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if stored, err := sessionIsStored(sessionIDFromRef(sessionRef)); err == nil && stored && entireFetches() {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(sessionRef, data, 0o600)
 }
 
 func removeIfSaved(sessionRef string) bool {
