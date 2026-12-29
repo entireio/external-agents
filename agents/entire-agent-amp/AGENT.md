@@ -27,6 +27,7 @@ Amp has a TypeScript plugin system with lifecycle events for `agent.start` and `
 - Config file: `.amp/plugins/entire.ts`
 - Config format: TypeScript plugin running on Amp's Bun-provided runtime.
 - Hook registration: plugin default export receives `PluginAPI`, registers handlers with `amp.on(event, handler)`.
+- Hook execution: through the thread's `shell_command` tool (`ctx.tools.call`), so the session owner Entire records is in the ancestry of the agent's commits. See the README for the fallback rules.
 - Hook names and protocol mapping:
 
 | Native Hook Name          | When It Fires                         | Protocol Event Type |
