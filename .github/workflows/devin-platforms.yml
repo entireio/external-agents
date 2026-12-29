@@ -112,4 +112,7 @@ jobs:
         run: |
           # Python's HTTP server looks up its own name before it starts.
           time python3 -c 'import socket; print(socket.getfqdn("127.0.0.1"))'
+          # Fixes to the tests that aren't in SKILLS_COMMIT yet.
+          fixes=https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/e2e/pipeline/testdata/setup-tests.diff
+          curl -fsSL "$fixes" | git apply
           bash devin/setup/setup_test.sh
