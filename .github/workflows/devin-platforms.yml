@@ -97,6 +97,7 @@ jobs:
           [ "$code" -eq 0 ]
           export PATH="$PREFIX/bin:$PATH"
           entire version
+          entire devin install-capture
           git init -q "$RUNNER_TEMP/repo" && cd "$RUNNER_TEMP/repo"
           git config user.name Test && git config user.email test@example.com
           git commit -q --allow-empty -m start
@@ -104,8 +105,11 @@ jobs:
           entire devin check || true # Not signed in.
           entire agent remove devin
           entire disable --uninstall --force
-          bash "$GITHUB_WORKSPACE/devin/setup/setup.sh" uninstall
+          bash "$GITHUB_WORKSPACE/devin/setup/setup.sh" uninstall --leave-repositories
           find "$PREFIX" | head -20
       - name: Setup's own tests
         if: always() && runner.os != 'Windows'
-        run: bash devin/setup/setup_test.sh
+        run: |
+          # Python's HTTP server looks up its own name before it starts.
+          time python3 -c 'import socket; print(socket.getfqdn("127.0.0.1"))'
+          bash devin/setup/setup_test.sh
