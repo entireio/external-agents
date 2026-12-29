@@ -25,6 +25,9 @@ const (
 	// turnExt holds the session's latest turn. It exists while hooks are firing
 	// for the session.
 	turnExt = ".turn"
+	// restoredExt marks a transcript that a checkpoint brought back, until hooks
+	// run for the session.
+	restoredExt = ".restored"
 	// claimExt marks a prompt as reported (see claimPrompt).
 	claimExt = ".claim"
 )
@@ -184,7 +187,7 @@ func removeTranscript(sessionRef string) error {
 	if err := atomicWriteFile(sibling(sessionRef, indexExt), data, 0o600); err != nil {
 		return err
 	}
-	return errors.Join(removeIfPresent(sessionRef), removeIfPresent(sibling(sessionRef, eventsExt)))
+	return errors.Join(removeIfPresent(sessionRef), removeIfPresent(sibling(sessionRef, eventsExt)), removeIfPresent(sibling(sessionRef, restoredExt)))
 }
 
 // savedNotice and expiredNotice stand for content that nothing can bring back
@@ -288,6 +291,7 @@ func removeIfPresent(path string) error {
 // hook may be changing the session's files.
 func endSession(sessionRef string, locked bool) {
 	_ = os.Remove(sibling(sessionRef, turnExt))
+	_ = os.Remove(sibling(sessionRef, restoredExt))
 	if claims, err := filepath.Glob(sibling(sessionRef, ".*"+claimExt)); err == nil {
 		for _, claim := range claims {
 			_ = os.Remove(claim)
@@ -459,24 +463,36 @@ func uncommittedCopy(sessionRef string) string {
 	if len(state.FilesTouched) == 0 {
 		return ""
 	}
-	root := state.WorktreePath
-	if root == "" {
-		root = protocol.RepoRoot()
+	// The folder may have been renamed since.
+	for _, root := range []string{state.WorktreePath, protocol.RepoRoot()} {
+		if root == "" {
+			continue
+		}
+		path := entireCopy(root, sessionRef)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || olderThan(info.ModTime(), unsavedTranscriptAge) || linkBetween(root, path) {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		records := decodeRecords(data)
+		if start := state.CheckpointTranscriptStart; start >= 0 && start <= len(records) && hasContent(records[start:]) {
+			return path
+		}
 	}
-	path := entireCopy(root, sessionRef)
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || olderThan(info.ModTime(), unsavedTranscriptAge) {
-		return ""
+	return ""
+}
+
+// linkBetween reports whether a folder between root and path is a link.
+func linkBetween(root, path string) bool {
+	for dir := filepath.Dir(path); len(dir) > len(root); dir = filepath.Dir(dir) {
+		if info, err := os.Lstat(dir); err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	records := decodeRecords(data)
-	if start := state.CheckpointTranscriptStart; start < 0 || start > len(records) || !hasContent(records[start:]) {
-		return ""
-	}
-	return path
+	return false
 }
 
 // keepForAttach brings the transcript back from Entire's copy if `entire session
@@ -518,7 +534,8 @@ func removeIfSaved(sessionRef string) bool {
 		saved = hooksInCheckpoint(sessionRef, records)
 	} else if info, err := os.Lstat(sessionRef); !saved && err == nil {
 		stored, storeErr := sessionIsStored(sessionIDFromRef(sessionRef))
-		restored := readTurn(sessionRef) == nil // from a checkpoint: no hook has fired
+		_, markErr := os.Lstat(sibling(sessionRef, restoredExt))
+		restored := markErr == nil && readTurn(sessionRef) == nil || isFetched(sessionRef, records)
 		saved = restored || stored && storeErr == nil && entireFetches() ||
 			// Entire's own copy is no help: uninstalling removes that too.
 			inCheckpoint(sessionRef, records, info) || time.Since(info.ModTime()) > unsavedTranscriptAge

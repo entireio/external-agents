@@ -151,7 +151,7 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 	if err := atomicWriteFile(session.SessionRef, data, 0o600); err != nil {
 		return fmt.Errorf("failed to write transcript: %w", err)
 	}
-	return nil
+	return atomicWriteFile(sibling(session.SessionRef, restoredExt), nil, 0o600)
 }
 
 // keepFromHooks adds to a restored transcript what it lacks of a session that was
