@@ -3,6 +3,7 @@
 //
 //	go run ./pipeline/prove                # break entire-agent-devin
 //	go run ./pipeline/prove -cli <checkout> # also break the Entire CLI
+//	go run ./pipeline/prove -old-cli <entire> # also try what only an older CLI needs
 //
 // A break whose text is no longer in the source is an error, not a pass: update
 // it with the code it guards.
@@ -21,6 +22,7 @@ import (
 type breakage struct {
 	name     string
 	inCLI    bool
+	oldCLI   bool   // shows only with a CLI without fetch-transcript, such as 0.14.1
 	file     string // relative to the agent directory or the CLI checkout
 	old, new string
 	also     [2]string // a second guard in the same file, broken as well
@@ -72,7 +74,7 @@ var breakages = []breakage{
 		test: "TwoSessionsKeepTheirOwnContent"},
 	{name: "session IDs go into paths as they are", file: pathsGo,
 		old: "\tsafe := sessionIDPathSanitizer.ReplaceAllString(sessionID, \"_\")", new: "\tsafe := sessionID",
-		also: [2]string{"if !sessionIDPattern.MatchString(id) ||", "if false && !sessionIDPattern.MatchString(id) ||"},
+		also: [2]string{"strings.ContainsRune(`/\\:*?[<>|\"`, r)", "false"},
 		test: "ForgedSessionIDStaysInside"},
 	{name: "text is cut to ASCII", file: sqliteGo,
 		old: "if json.Unmarshal(raw, &text) == nil {\n\t\treturn text", new: "if json.Unmarshal(raw, &text) == nil {\n\t\treturn strings.Map(func(r rune) rune {\n\t\t\tif r > 127 {\n\t\t\t\treturn '?'\n\t\t\t}\n\t\t\treturn r\n\t\t}, text)",
@@ -81,10 +83,10 @@ var breakages = []breakage{
 		old: "if err := writeRecords(sessionRef, merged); err != nil {", new: "if err := writeRecords(sessionRef, merged[max(0, len(merged)-50):]); err != nil {",
 		test: "LongSession"},
 	{name: "a missing CLI is an error", file: hooksGo,
-		old: "if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi", new: "entire hooks devin %s",
+		old: "if command -v entire >/dev/null 2>&1; then { entire hooks devin %s || true; } >/dev/null 2>&1; fi", new: "entire hooks devin %s",
 		test: "MissingCLIDoesNotBreakDevin"},
 	{name: "a failing CLI fails the hook", file: hooksGo,
-		old: "entire hooks devin %s >/dev/null 2>&1 || true; fi", new: "entire hooks devin %s; fi",
+		old: "{ entire hooks devin %s || true; } >/dev/null 2>&1; fi", new: "entire hooks devin %s; fi",
 		test: "CLIThatRejectsDevinDoesNotBlockIt"},
 	{name: "capture needs a writable home", file: pathsGo,
 		old: "func prepareSessionDir(sessionRef string) error {", new: "func prepareSessionDir(sessionRef string) error {\n\tif err := os.MkdirAll(os.Getenv(\"HOME\"), 0o700); err != nil {\n\t\treturn err\n\t}",
@@ -95,6 +97,27 @@ var breakages = []breakage{
 	{name: "uninstall removes the user's hooks", file: hooksGo,
 		old: "if len(others) == 0 {\n\t\t\tdelete(hooks, h.event)", new: "if len(others) >= 0 {\n\t\t\tdelete(hooks, h.event)",
 		test: "UserHooksSurviveInstallAndUninstall"},
+	{name: "a crash of entire shows in the hook's output", file: hooksGo,
+		old: "then { entire hooks devin %s || true; } >/dev/null 2>&1; fi", new: "then entire hooks devin %s >/dev/null 2>&1 || true; fi",
+		test: "CrashingCLIStaysSilent"},
+	{name: "uninstall removes the only record of a turn", file: cleanupGo,
+		old: "saved = hooksInCheckpoint(sessionRef, records)", new: "saved = true",
+		test: "WrongOrderRemovalCanBeRepaired"},
+	{name: "one checkpoint vouches for the whole session", oldCLI: true, file: cleanupGo,
+		old: "return state.CheckpointTranscriptSize == transcript.Size() ||", new: "return state.CheckpointTranscriptSize > 0 ||",
+		test: "WrongOrderRemovalCanBeRepaired"},
+	{name: "uninstall trusts Devin's store with a CLI that can't fetch from it", oldCLI: true, file: cleanupGo,
+		old: "storeErr == nil && entireFetches()", new: "storeErr == nil",
+		test: "WrongOrderRemovalCanBeRepaired"},
+	{name: "a session whose ID is changed for the file name is not found", file: sqliteGo,
+		old: "\t\tsessionID, head, err = findSessionByFileStem(tx, sessionID)", new: "\t\treturn nil, errSessionNotFound",
+		test: "SessionIDThatIsNoFileName"},
+	{name: "only plain session IDs are accepted", file: pathsGo,
+		old: "if len(id) > 200 ||", new: "if len(id) > 200 || strings.ContainsAny(id, \" +\") ||",
+		test: "SessionIDThatIsNoFileName"},
+	{name: "a reused call ID gets the last answer only", file: transcriptGo,
+		old: "\t\t\tdelete(latest, r.ToolCallID)\n", new: "\t\t\tfor k := range answers {\n\t\t\t\tif k != pos {\n\t\t\t\t\tdelete(answers, k)\n\t\t\t\t}\n\t\t\t}\n",
+		test: "ReusedCallIDs"},
 	{name: "uninstall does nothing", file: hooksGo,
 		old: "if len(installed) == 0 {\n\t\t\tcontinue", new: "if len(installed) >= 0 {\n\t\t\tcontinue",
 		test: "UninstallLeavesNoHooks"},
@@ -207,15 +230,16 @@ var breakages = []breakage{
 
 func main() {
 	cli := flag.String("cli", "", "entireio/cli checkout; enables the breakages in the CLI")
+	old := flag.String("old-cli", "", "Entire CLI 0.14.1; enables the breakages that need it")
 	only := flag.String("only", "", "run only breakages whose name contains this")
 	flag.Parse()
-	if err := run(*cli, *only); err != nil {
+	if err := run(*cli, *old, *only); err != nil {
 		fmt.Fprintln(os.Stderr, "prove:", err)
 		os.Exit(1)
 	}
 }
 
-func run(cli, only string) error {
+func run(cli, oldCLI, only string) error {
 	agentDir, err := filepath.Abs(filepath.Join("..", "agents", "entire-agent-devin"))
 	if err != nil {
 		return err
@@ -241,8 +265,12 @@ func run(cli, only string) error {
 			}
 			src = cli
 		}
+		if b.oldCLI && oldCLI == "" {
+			fmt.Printf("SKIPPED  %s (needs -old-cli)\n", b.name)
+			continue
+		}
 		ran++
-		reason, err := prove(b, src)
+		reason, err := prove(b, src, oldCLI)
 		if err != nil {
 			bad++
 			fmt.Printf("NOT PROVEN  %s -> %s: %v\n", b.name, b.test, err)
@@ -261,7 +289,7 @@ func run(cli, only string) error {
 }
 
 // prove returns the first message of the failing test.
-func prove(b breakage, src string) (string, error) {
+func prove(b breakage, src, oldCLI string) (string, error) {
 	tmp, err := os.MkdirTemp("", "entire-prove-")
 	if err != nil {
 		return "", err
@@ -290,6 +318,9 @@ func prove(b breakage, src string) (string, error) {
 	}
 
 	env := append(os.Environ(), "E2E_DEVIN_AGENT_DIR="+filepath.Join(tmp, "src"))
+	if b.oldCLI {
+		env = append(env, "E2E_ENTIRE_BIN="+oldCLI)
+	}
 	pkg := "./cmd/entire-agent-devin"
 	bin := filepath.Join(tmp, "entire")
 	if b.inCLI {

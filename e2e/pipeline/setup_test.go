@@ -114,6 +114,8 @@ func TestPipeline_WrongOrderRemovalCanBeRepaired(t *testing.T) {
 				s.DataHome = ""
 			}
 			must(t, s.Start("startup"))
+			turn(t, s, "SAVED-ALREADY", "b.txt", "ok")
+			w.commit("a saved turn, which must not vouch for the next one")
 			turn(t, s, "WRONG-ORDER", "a.txt", "LAST-REPLY")
 			out, _ := w.try(w.repo, filepath.Join(binDir, "entire"), "disable", "--uninstall", "--force")
 			if _, err := os.Stat(filepath.Join(w.repo, ".entire")); err == nil {
@@ -127,6 +129,16 @@ func TestPipeline_WrongOrderRemovalCanBeRepaired(t *testing.T) {
 				w.entire("session", "attach", id, "--agent", "devin", "--force")
 			}
 			wantIn(t, "repaired", w.checkpointOf("HEAD").session(t, id).Compact, "WRONG-ORDER", "LAST-REPLY")
+
+			// Now nothing is lost by removing Entire.
+			w.entire("disable", "--uninstall", "--force")
+			if left, _ := filepath.Glob(filepath.Join(w.repo, ".git", "entire-devin", "*.jsonl")); len(left) > 0 {
+				t.Errorf("removal left %v", left)
+			}
+			hooks, err := os.ReadFile(filepath.Join(w.repo, ".devin", "hooks.v1.json"))
+			if err == nil && strings.Contains(string(hooks), "entire") {
+				t.Errorf("removal left hooks:\n%s", hooks)
+			}
 		})
 	}
 }

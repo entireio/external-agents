@@ -56,6 +56,7 @@ not in 0.14.1 either.
 cd e2e
 go run ./pipeline/prove                             # break entire-agent-devin
 go run ./pipeline/prove -cli /path/to/entireio/cli  # also break the CLI
+go run ./pipeline/prove -old-cli /path/to/entire    # also what only CLI 0.14.1 needs
 ```
 
 `prove` breaks one thing at a time in a throwaway copy and expects the named
