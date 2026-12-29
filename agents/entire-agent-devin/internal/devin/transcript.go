@@ -53,6 +53,8 @@ type record struct {
 	ToolCallID string
 	Failed     bool
 	Files      []string
+	// subagent is the ID of the subagent whose result this is. It is not saved.
+	subagent string
 }
 
 type recordToolCall struct {

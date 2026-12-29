@@ -54,12 +54,12 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 	if onlyFromHooks(sessionRef, records) {
 		return hooksInCheckpoint(sessionRef, records)
 	}
-	if transcript.Size() == 0 || inIndex(sessionRef, records) {
+	if transcript.Size() == 0 {
 		return true
 	}
 	stored, err := os.Stat(filepath.Join(protocol.RepoRoot(), ".entire", "metadata", entireSessionID(sessionRef), "full.jsonl"))
 	if err == nil && stored.Size() > 0 {
-		return !stored.ModTime().Before(transcript.ModTime())
+		return !stored.ModTime().Before(transcript.ModTime()) || inIndex(sessionRef, records)
 	}
 	state := readEntireState(sessionRef)
 	if state.CheckpointTranscriptSize == transcript.Size() {
@@ -72,6 +72,7 @@ func savedByEntire(sessionRef string, transcript os.FileInfo) bool {
 
 // inIndex reports whether the transcript was removed before with everything it has
 // now. A second copy of the hook, or a resume, brings it back from Devin's store.
+// Entire's copy may be gone since, so this alone does not show that it is saved.
 func inIndex(sessionRef string, records []record) bool {
 	data, err := os.ReadFile(sibling(sessionRef, indexExt))
 	if err != nil {

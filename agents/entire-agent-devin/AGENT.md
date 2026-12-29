@@ -223,7 +223,8 @@ replace it, also when linking:
 - **Subagents** run on separate chains (`subagent_heads(session_id, agent_id,
   chain_node_id, updated_at)`) that are not read. The session shows what a subagent
   was asked and what it reported. Its inner steps and its tokens are missing, and a
-  notice says so where `subagent_heads` lists one. Entire still sees its file changes
+  notice says so behind the result, whose `metadata.extensions` has
+  `subagent/agent_id`. One without a result is found in `subagent_heads`. Entire still sees its file changes
   through git. Its tool calls run the PostToolUse hook with the main turn's `prompt_id`
   and nothing that tells them apart (recorded), so a transcript made from hooks has
   them as the agent's own.

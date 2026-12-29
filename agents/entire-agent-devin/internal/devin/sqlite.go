@@ -275,21 +275,35 @@ func loadSubagents(tx *sql.Tx, sessionID string, nodes []messageNode) []subagent
 	return found
 }
 
-// noteSubagents adds a notice for each subagent, as its own steps are not in the
-// conversation. It goes behind the last reply or tool result that is not younger
-// than the subagent, and never directly behind a prompt, which may still be
-// waiting for its turn (see leaveForLater). times has when each of the last
-// len(times) records was stored.
+// noteSubagents says in the transcript where subagents worked: behind the result
+// that names the subagent. One without a result, such as one still at work, is
+// placed by time, behind a reply or tool result and never directly behind a
+// prompt. times are those of the last len(times) records.
 func noteSubagents(records []record, times []int64, subagents []subagent) []record {
 	first := len(records) - len(times)
+	noted := map[string]bool{}
 	after := map[int][]record{}
+	note := func(id string, i int) {
+		if !noted[id] {
+			noted[id] = true
+			after[i] = append(after[i], notice("subagent-"+hashText(id),
+				"A subagent worked here. What it was asked and what it reported are saved, but not its own steps, model or token counts."))
+		}
+	}
+	for i, r := range records {
+		if r.subagent != "" {
+			note(r.subagent, i)
+		}
+	}
 	for _, sub := range subagents {
-		for i := len(records) - 1; i >= first; i-- {
-			if r := records[i]; times[i-first] <= sub.last && (r.Role == roleAssistant || r.Role == roleTool) {
-				after[i] = append(after[i], notice("subagent-"+hashText(sub.id),
-					"A subagent worked here. What it was asked and what it reported are saved, but not its own steps, model or token counts."))
-				break
+		at := -1
+		for i := first; i < len(records); i++ {
+			if r := records[i]; (r.Role == roleAssistant || r.Role == roleTool) && (at < 0 || times[i-first] <= sub.last) {
+				at = i
 			}
+		}
+		if at >= 0 {
+			note(sub.id, at)
 		}
 	}
 	if len(after) == 0 {
@@ -488,6 +502,8 @@ type chatMessage struct {
 			ToolResult *struct {
 				Success *bool `json:"success"`
 			} `json:"chisel/tool_result_meta"`
+			// SubagentID is on the result of a subagent.
+			SubagentID string `json:"subagent/agent_id"`
 		} `json:"extensions"`
 	} `json:"metadata"`
 }
@@ -534,6 +550,7 @@ func (n messageNode) toRecord() (r record, keep bool) {
 		}
 	case roleTool:
 		r.ToolCallID = msg.ToolCallID
+		r.subagent = msg.Metadata.Extensions.SubagentID
 		if result := msg.Metadata.Extensions.ToolResult; result != nil && result.Success != nil {
 			r.Failed = !*result.Success
 		}
