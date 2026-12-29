@@ -4,7 +4,9 @@ package pipeline
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,6 +66,68 @@ func TestPipeline_MissingCLIDoesNotBreakDevin(t *testing.T) {
 		if h.Err != nil || h.Output != "" {
 			t.Errorf("%s hook: err=%v output=%q, want silence", h.Event, h.Err, h.Output)
 		}
+	}
+}
+
+// On macOS sh is bash 3.2, which reports a crashed command itself. Newer versions
+// do that only when they are not called sh, so here sh is a script that starts bash.
+func TestPipeline_CrashingCLIStaysSilent(t *testing.T) {
+	t.Parallel()
+	bash, err := exec.LookPath("bash")
+	must(t, err)
+	w := newWorld(t)
+	bin := filepath.Join(w.root, "crashing")
+	must(t, os.Mkdir(bin, 0o755),
+		os.WriteFile(filepath.Join(bin, "sh"), []byte("#!"+bash+"\nexec "+bash+" \"$@\"\n"), 0o755),
+		os.WriteFile(filepath.Join(bin, "entire"), []byte("#!/bin/sh\nkill -SEGV $$\n"), 0o755))
+	s := w.session(id)
+	s.Env = append(append([]string{}, w.env...), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	s.Shell, s.PluginHooks = bash, pluginHooks(t)
+	must(t, s.Start("startup"))
+	turn(t, s, "CRASH-PROMPT", "a.txt", "ok")
+	must(t, s.End())
+	sources := map[string]bool{}
+	for _, h := range s.HookLog {
+		sources[h.Source] = true
+		if h.Err != nil || h.Output != "" {
+			t.Errorf("%s hook of %s: err=%v output=%q, want silence", h.Event, h.Source, h.Err, h.Output)
+		}
+	}
+	if !sources["devin"] || !sources["plugin"] {
+		t.Fatalf("hooks ran only from %v, so this test proves nothing", sources)
+	}
+}
+
+// Removing Entire before committing is the wrong order. The guide says how to get
+// the turn into a checkpoint after all.
+func TestPipeline_WrongOrderRemovalCanBeRepaired(t *testing.T) {
+	t.Parallel()
+	for _, noStore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noStore=%t", noStore), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.noStore = noStore
+			w.git("add", "-A")
+			w.git("commit", "-q", "-m", "enable entire")
+			s := w.session(id)
+			if noStore {
+				s.DataHome = ""
+			}
+			must(t, s.Start("startup"))
+			turn(t, s, "WRONG-ORDER", "a.txt", "LAST-REPLY")
+			out, _ := w.try(w.repo, filepath.Join(binDir, "entire"), "disable", "--uninstall", "--force")
+			if _, err := os.Stat(filepath.Join(w.repo, ".entire")); err == nil {
+				t.Fatalf("Entire is still set up, so this test proves nothing:\n%s", out)
+			}
+
+			w.entire("enable", "--agent", "devin", "--telemetry=false")
+			w.git("add", "-A")
+			w.git("commit", "-q", "-m", "work")
+			if got := w.trailer("HEAD"); got == "" { // the guide's last step
+				w.entire("session", "attach", id, "--agent", "devin", "--force")
+			}
+			wantIn(t, "repaired", w.checkpointOf("HEAD").session(t, id).Compact, "WRONG-ORDER", "LAST-REPLY")
+		})
 	}
 }
 

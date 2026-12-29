@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -698,6 +699,44 @@ func (w *world) saved() string {
 	return b.String()
 }
 
+// Some model providers use the same call ID again. Each call keeps its own output.
+func TestPipeline_ReusedCallIDs(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	s := w.session(id)
+	s.CallID = "call_0"
+	must(t, s.Start("startup"), s.Prompt("REUSED-IDS"), s.Write("a.txt", "a\n"), s.Exec("echo OUT-$((1+1))"), s.Exec("echo OUT-$((1+2))"), s.Reply("ok"), s.Stop())
+	got := w.commit("one").session(t, id)
+	for _, out := range []string{"OUT-2", "OUT-3"} {
+		if n := strings.Count(got.Compact, out); n != 1 {
+			t.Errorf("%s is there %d times, want once:\n%s", out, n, clip(got.Compact))
+		}
+	}
+	first, second := strings.Index(got.Compact, "1+1"), strings.Index(got.Compact, "1+2")
+	if out := strings.Index(got.Compact, "OUT-2"); out < first || out > second {
+		t.Errorf("the first output is not with its call:\n%s", clip(got.Compact))
+	}
+	if !slices.Contains(got.Meta.FilesTouched, "a.txt") {
+		t.Errorf("files = %v", got.Meta.FilesTouched)
+	}
+}
+
+// The agent changes some IDs for the transcript's file name, and Devin's store only
+// knows the real one.
+func TestPipeline_SessionIDThatIsNoFileName(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	const odd = "amber kite+1"
+	s := w.session(odd)
+	must(t, s.Start("startup"))
+	turn(t, s, "ODD-ID-PROMPT", "a.txt", "ODD-ID-REPLY")
+	got := w.commit("one").session(t, odd)
+	wantIn(t, "checkpoint", got.Compact, "ODD-ID-PROMPT", "ODD-ID-REPLY")
+	if got.Meta.TokenUsage.Input == 0 {
+		t.Error("no tokens, so the store was not read")
+	}
+}
+
 func TestPipeline_ForgedSessionIDStaysInside(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -808,13 +847,7 @@ func TestPipeline_AnotherAgentCanReadTheSession(t *testing.T) {
 // another one to test.
 func TestPipeline_PluginHooks(t *testing.T) {
 	t.Parallel()
-	hooks := os.Getenv("E2E_DEVIN_PLUGIN_HOOKS")
-	if hooks == "" {
-		hooks = filepath.Join("testdata", "plugin-hooks.json")
-	}
-	if _, err := os.Stat(hooks); err != nil {
-		t.Fatal(err)
-	}
+	hooks := pluginHooks(t)
 	for _, repoHooks := range []bool{false, true} {
 		t.Run(fmt.Sprintf("repoHooks=%t", repoHooks), func(t *testing.T) {
 			t.Parallel()
@@ -909,4 +942,18 @@ func TestPipeline_CloudCommitAfterResume(t *testing.T) {
 	must(t, s.End(), s.Start("resume"))
 	turn(t, s, "SECOND-PROMPT", "b.txt", "SECOND-REPLY")
 	wantIn(t, "compact", w.commit("both").session(t, id).Compact, "FIRST-PROMPT", "FIRST-REPLY", "SECOND-PROMPT", "SECOND-REPLY")
+}
+
+// pluginHooks names the plugin's hooks file: a copy of the one in entireio/skills,
+// or the one in E2E_DEVIN_PLUGIN_HOOKS.
+func pluginHooks(t *testing.T) string {
+	t.Helper()
+	hooks := os.Getenv("E2E_DEVIN_PLUGIN_HOOKS")
+	if hooks == "" {
+		hooks = filepath.Join("testdata", "plugin-hooks.json")
+	}
+	if _, err := os.Stat(hooks); err != nil {
+		t.Fatal(err)
+	}
+	return hooks
 }

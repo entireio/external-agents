@@ -10,6 +10,7 @@ package simdevin
 
 import (
 	"bytes"
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -40,6 +41,10 @@ type Session struct {
 	// Deliver says how often to run the hooks of an event: 0 loses it, 2
 	// repeats it. Nil means once.
 	Deliver func(event string) int
+	// CallID is given to every tool call. Empty means that each gets its own.
+	CallID string
+	// Shell runs the hooks. Empty means sh.
+	Shell string
 	// Stored turns a prompt as typed, which hooks receive, into the text kept in
 	// the store. Nil means they are the same.
 	Stored func(prompt string) string
@@ -168,7 +173,7 @@ func (s *Session) Compact(summary string) error {
 }
 
 func (s *Session) tool(name string, args map[string]any, run func() (string, error), extensions map[string]any) error {
-	callID := fmt.Sprintf("call-%s-%d", s.ID, s.nextID)
+	callID := cmp.Or(s.CallID, fmt.Sprintf("call-%s-%d", s.ID, s.nextID))
 	s.assistant("", []map[string]any{{"id": callID, "name": name, "arguments": args}})
 	if err := s.save(); err != nil {
 		return err
@@ -363,7 +368,7 @@ func (s *Session) runHooks(event string, stdin []byte) error {
 	for _, src := range sources {
 		for _, m := range src.hooks[event] {
 			for _, h := range m.Hooks {
-				cmd := exec.Command("sh", "-c", h.Command)
+				cmd := exec.Command(cmp.Or(s.Shell, "sh"), "-c", h.Command)
 				cmd.Dir = s.Repo
 				cmd.Env = append(append([]string{}, s.Env...), "DEVIN_PROJECT_DIR="+s.Repo, "CLAUDE_PROJECT_DIR="+s.Repo)
 				cmd.Stdin = bytes.NewReader(stdin)
