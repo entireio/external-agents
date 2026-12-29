@@ -209,6 +209,47 @@ func TestUninstallHooks_EndedSessionWithUncommittedWork(t *testing.T) {
 			c.entireState("s1", `["a.txt"]`, strings.Count(transcript, "\n"))
 			removed(t, c, ref)
 		})
+		t.Run(name+", twice, and Entire is gone after the first time", func(t *testing.T) {
+			c, ref, transcript := setup(t, `["a.txt"]`)
+			refused(t)
+			for _, dir := range []string{".entire", filepath.Join(".git", "entire-sessions")} {
+				if err := os.RemoveAll(filepath.Join(c.repo, dir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fetches { // attach gets it from Devin's store
+				removed(t, c, ref)
+				return
+			}
+			refused(t)
+			if got := readString(t, ref); got != transcript {
+				t.Errorf("transcript = %q, want %q", got, transcript)
+			}
+		})
+		t.Run(name+", the repository was renamed", func(t *testing.T) {
+			c, _, _ := setup(t, `["a.txt"]`)
+			renamed := filepath.Join(t.TempDir(), "renamed")
+			if err := os.Rename(c.repo, renamed); err != nil {
+				t.Fatal(err)
+			}
+			(&capture{t: t, repo: renamed}).enter()
+			refused(t)
+		})
+		t.Run(name+", Entire's copy is behind a link", func(t *testing.T) {
+			c, ref, _ := setup(t, `["a.txt"]`)
+			dir := filepath.Join(c.repo, ".entire", "metadata", "s1")
+			elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+			if err := os.Rename(dir, elsewhere); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(elsewhere, dir); err != nil {
+				t.Skip("no links here:", err)
+			}
+			removed(t, c, ref)
+			if _, err := os.Stat(filepath.Join(elsewhere, "full.jsonl")); err != nil {
+				t.Error(err)
+			}
+		})
 		t.Run(name+", from another worktree", func(t *testing.T) {
 			c, _, _ := setup(t, `["a.txt"]`)
 			git(t, c.repo, "commit", "-q", "--allow-empty", "-m", "x")
@@ -217,6 +258,26 @@ func TestUninstallHooks_EndedSessionWithUncommittedWork(t *testing.T) {
 			(&capture{t: t, repo: other}).enter()
 			refused(t)
 		})
+	}
+}
+
+// Entire has no copy of a turn that was interrupted, so the raw one stays when the
+// session ends. It must not be taken for one that a checkpoint brought back.
+func TestUninstallHooks_InterruptedTurnOfAnEndedSession(t *testing.T) {
+	t.Setenv(maxTranscriptEnv, "")
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+	c.hook(HookNameSessionEnd, "s1", "")
+	if got := readString(t, ref); !strings.Contains(got, "SECRET") {
+		t.Fatalf("transcript = %q", got)
+	}
+	for range 2 {
+		if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
+			t.Fatalf("error = %v", err)
+		}
 	}
 }
 
