@@ -16,7 +16,7 @@ concurrency:
 
 env:
   CLI_COMMIT: 36ff047a654e96f726d2e091b67f750392709cb2
-  SKILLS_COMMIT: bea5e622e8646a2a4a3c1c7a207adb239a12b585
+  SKILLS_COMMIT: 6ad951570179219e8102ef77dd56cded7ff6c0d6
 
 jobs:
   capture:

@@ -97,13 +97,34 @@ func TestPipeline_InterruptedTurnIsNotLost(t *testing.T) {
 // follows has to be linked to the work of that turn.
 func TestPipeline_CommitAfterInterruptedAndClosedSession(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t)
-	w.git("add", "-A")
-	w.git("commit", "-q", "-m", "enable entire")
-	s := w.session(id)
-	must(t, s.Start("startup"), s.Prompt("INTERRUPTED-PROMPT"), s.Write("a.txt", "INTERRUPTED-WORK\n"), s.End())
-	c := w.commit("after the session").session(t, id)
-	wantIn(t, "checkpoint", c.Compact, "INTERRUPTED-PROMPT", "a.txt")
+	for _, tc := range []struct {
+		name    string
+		noStore bool
+		copies  int // of each hook, as with the plugin's and the repository's
+		atOnce  bool
+	}{
+		{"store", false, 1, false},
+		{"no store", true, 1, false},
+		{"two sets of hooks", false, 2, false},
+		{"two sets of hooks at once", false, 2, true},
+		{"no store, two sets of hooks at once", true, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.noStore = tc.noStore
+			w.git("add", "-A")
+			w.git("commit", "-q", "-m", "enable entire")
+			s := w.session(id)
+			if tc.noStore {
+				s.DataHome = ""
+			}
+			s.Deliver, s.AtOnce = func(string) int { return tc.copies }, tc.atOnce
+			must(t, s.Start("startup"), s.Prompt("INTERRUPTED-PROMPT"), s.Write("a.txt", "INTERRUPTED-WORK\n"), s.End())
+			c := w.commit("after the session").session(t, id)
+			wantIn(t, "checkpoint", c.Compact, "INTERRUPTED-PROMPT", "a.txt")
+		})
+	}
 }
 
 func TestPipeline_CommitAfterInterruptedTurn(t *testing.T) {
