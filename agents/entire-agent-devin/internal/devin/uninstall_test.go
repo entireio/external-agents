@@ -1,6 +1,7 @@
 package devin
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -109,13 +110,7 @@ func TestUninstallHooks_KeepsWhatOldEntireCannotFetch(t *testing.T) {
 	}
 	// Entire copies the transcript at the end of a turn, and removes the copy when
 	// it is uninstalled.
-	metadata := filepath.Join(c.repo, ".entire", "metadata", "s1")
-	if err := os.MkdirAll(metadata, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(metadata, "full.jsonl"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	c.saveStoredCopy("s1", "x")
 	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
 		t.Fatalf("error = %v", err)
 	}
@@ -309,5 +304,190 @@ func TestUninstallHooks_NamesFiveSessionsInOrder(t *testing.T) {
 		if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "6 Devin session(s) (s1, s2, s3, s4, s5, ...)") {
 			t.Fatalf("error = %v", err)
 		}
+	}
+}
+
+// Earlier versions of this agent kept their transcripts in .entire/tmp/devin.
+func TestUninstallHooks_EarlierTranscripts(t *testing.T) {
+	const text = `{"id":"u1","role":"user","text":"SECRET"}` + "\n"
+	state := func(format string, args ...any) func(*capture, string) {
+		return func(c *capture, id string) {
+			dir := filepath.Join(c.repo, ".git", "entire-sessions")
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				c.t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, id+".json"), fmt.Appendf(nil, format, args...), 0o600); err != nil {
+				c.t.Fatal(err)
+			}
+		}
+	}
+	for name, tt := range map[string]struct {
+		prepare func(*capture, string)
+		age     time.Duration
+		kept    bool
+	}{
+		"in a checkpoint":    {prepare: state(`{"checkpoint_transcript_size":%d,"checkpoint_transcript_start":1}`, len(text))},
+		"attached":           {prepare: state(`{"checkpoint_transcript_start":1}`)},
+		"captured since":     {prepare: state(`{"transcript_path":"/r/.git/entire-devin/s1.jsonl"}`)},
+		"old":                {age: 25 * time.Hour},
+		"not saved":          {prepare: state(`{"transcript_path":"/r/.entire/tmp/devin/s1.jsonl"}`), kept: true},
+		"unknown and new":    {kept: true},
+		"partly in a commit": {prepare: state(`{"checkpoint_transcript_size":3,"checkpoint_transcript_start":1}`), kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			path := filepath.Join(c.repo, ".entire", "tmp", "devin", "s1.jsonl")
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tt.prepare != nil {
+				tt.prepare(c, "s1")
+			}
+			if tt.age > 0 {
+				backdate(t, path, tt.age)
+			}
+			if err := New().UninstallHooks(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Lstat(path); (err == nil) != tt.kept {
+				t.Errorf("kept = %t, want %t", err == nil, tt.kept)
+			}
+		})
+	}
+}
+
+// A repository can ship links at these paths.
+func TestUninstallHooks_EarlierTranscriptsBehindALink(t *testing.T) {
+	for link, rest := range map[string]string{".entire": "tmp/devin", ".entire/tmp": "devin", ".entire/tmp/devin": ""} {
+		t.Run(link, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			target := t.TempDir()
+			kept := filepath.Join(target, rest, "kept.jsonl")
+			if err := os.MkdirAll(filepath.Dir(kept), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(kept, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			backdate(t, kept, 25*time.Hour)
+			path := filepath.Join(c.repo, filepath.FromSlash(link))
+			if err := os.RemoveAll(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Skip(err)
+			}
+			_ = New().UninstallHooks()
+			if _, err := os.Lstat(kept); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// The refusal names a command to paste the ID into.
+func TestUninstallHooks_QuotesTheSessionID(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	c.prompt("$(x)", "p1", "SECRET")
+	c.send(HookNameStop, stopPayload("$(x)", "p1", "done"))
+	dir := filepath.Join(c.repo, ".git", "entire-sessions") // Entire's state has the ID as it is
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "$(x).json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "('$(x)')") {
+		t.Errorf("error = %v", err)
+	}
+}
+
+// A checkpoint of one turn says nothing about the next.
+func TestUninstallHooks_KeepsATurnAfterTheCheckpoint(t *testing.T) {
+	for name, attached := range map[string]bool{"commit": false, "attach": true} {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.hook(HookNameUserPromptSubmit, "s1", "one")
+			putChain(t, db, "s1", userMsg("u1", "one"), assistantMsg("a1", "FIRST"))
+			if _, err := c.stop("s1"); err != nil {
+				t.Fatal(err)
+			}
+			save := func() {
+				c.checkpoint(ref)
+				if attached { // Entire notes only the lines
+					state := fmt.Appendf(nil, `{"checkpoint_transcript_start":%d}`, strings.Count(readString(t, ref), "\n"))
+					if err := os.WriteFile(entireStatePath(ref), state, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			save()
+			c.hook(HookNameUserPromptSubmit, "s1", "two")
+			putChain(t, db, "s1", userMsg("u1", "one"), assistantMsg("a1", "FIRST"), userMsg("u2", "two"), assistantMsg("a2", "SECOND"))
+			if _, err := c.stop("s1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := New().UninstallHooks(); err == nil {
+				t.Error("an unsaved turn did not stop the removal")
+			}
+			if got := readString(t, ref); !strings.Contains(got, "SECOND") {
+				t.Fatalf("transcript = %q", got)
+			}
+			save()
+			if err := New().UninstallHooks(); err != nil {
+				t.Errorf("after the turn was saved: %v", err)
+			}
+		})
+	}
+}
+
+// Entire names its files after the ID, this agent after a changed one.
+func TestSessionIDThatIsNoFileName_IsFoundElsewhere(t *testing.T) {
+	const id = "amber kite"
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, id, "")
+	ref := c.hook(HookNameUserPromptSubmit, id, "ask")
+	putChain(t, db, id, userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+	if _, err := c.stop(id); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := sessionIsStored(sessionIDFromRef(ref)); err != nil || !stored {
+		t.Errorf("in Devin's store = %t, %v", stored, err)
+	}
+	if stored, err := sessionIsStored(safePathSessionID("another one")); err != nil || stored {
+		t.Errorf("an unknown session: in Devin's store = %t, %v", stored, err)
+	}
+
+	info, err := os.Stat(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedByEntire(ref, info) {
+		t.Error("saved before Entire had a copy")
+	}
+	if err := os.MkdirAll(entireStateDir(ref), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entireStatePath(ref), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(entireStatePath(ref), filepath.Join(entireStateDir(ref), id+".json")); err != nil {
+		t.Fatal(err)
+	}
+	c.saveStoredCopy(id, "x")
+	if !savedByEntire(ref, info) {
+		t.Error("Entire's copy was not found")
 	}
 }

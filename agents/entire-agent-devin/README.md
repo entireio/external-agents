@@ -29,6 +29,10 @@ This also sets `external_agents` in `.entire/settings.local.json`, which git doe
 not track. Entire ignores the setting in the committed `.entire/settings.json`, so
 each clone needs `entire enable` once.
 
+If you enabled Devin with an earlier version of this agent, run `entire enable --agent
+devin` again. It adds the `PostToolUse` hook, without which sessions that Devin's local
+database does not have (see below) are saved without their tool calls.
+
 Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
 `snowy-efraasia`).
 
@@ -54,6 +58,9 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   stay, and an error says so. Delete the folder to give the work up. With Entire 0.14.1
   this includes work that is in Devin's own database, because `entire session attach`
   cannot get it from there.
+  Transcripts that an earlier version of this agent left in `.entire/tmp/devin/` are
+  removed too, in the worktree you run it in, unless they may hold unsaved work of the
+  last day.
   `entire disable --uninstall` removes the rest of Entire all the same, and then a
   commit alone saves nothing. So to keep the work, commit it, run `entire agent remove
   devin`, and only then `entire disable --uninstall`. If you ran that first, do this

@@ -289,7 +289,7 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 			if !marked[e.PromptID] {
 				marked[e.PromptID] = true
 				records = append(records, notice("hooks-"+hashText(e.PromptID),
-					"This turn is incomplete: Devin's session database was not available, so it was recorded from Devin's hooks. What Devin wrote before its last reply, its thinking, the model and the token counts are missing."))
+					"This turn is incomplete: Devin's session database was not available, so it was recorded from Devin's hooks. What Devin wrote before its last reply, its thinking, the model and the token counts are missing. If no tool calls are shown, the PostToolUse hook may not have been installed: `entire enable --agent devin` adds it."))
 			}
 		}
 		switch e.Kind {
