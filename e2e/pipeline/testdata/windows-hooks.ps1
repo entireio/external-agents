@@ -17,7 +17,8 @@ foreach ($shell in 'cmd', 'powershell') {
   Set-Location $repo
   git config user.name Test; git config user.email test@example.com
   git commit -q --allow-empty -m start
-  entire enable --agent devin --telemetry=false | Out-Host
+  entire enable --agent devin --telemetry=false 2>&1 | Out-Host
+  if ($LASTEXITCODE -ne 0) { throw 'enable failed' }
   Set-Content .entire/settings.local.json '{"external_agents": true}'
   $hooks = Get-Content .devin/hooks.v1.json -Raw | ConvertFrom-Json
   if (-not $hooks.SessionStart[0].hooks[0].command.StartsWith('cmd.exe')) { throw 'not the Windows form' }

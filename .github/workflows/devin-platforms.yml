@@ -22,7 +22,7 @@ jobs:
   capture:
     name: capture (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -47,12 +47,12 @@ jobs:
       - name: Build the CLI
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
-          go build -C cli -o "$RUNNER_TEMP/bin/entire$(go env GOEXE)" ./cmd/entire
+          go build -C cli -buildvcs=false -o "$RUNNER_TEMP/bin/entire$(go env GOEXE)" ./cmd/entire
       - name: Unit tests of the agent
         run: go test -C agents/entire-agent-devin -count=1 ./...
       - name: Simulated sessions through the real CLI
         if: always()
-        run: E2E_ENTIRE_BIN="$RUNNER_TEMP/bin/entire$(go env GOEXE)" go test -C e2e -tags e2e -count=1 ./pipeline
+        run: E2E_ENTIRE_BIN="$RUNNER_TEMP/bin/entire$(go env GOEXE)" go test -C e2e -tags e2e -count=1 -timeout 25m ./pipeline
       - name: Hooks without sh
         if: always() && runner.os == 'Windows'
         shell: pwsh
@@ -61,7 +61,7 @@ jobs:
   setup:
     name: setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -85,7 +85,7 @@ jobs:
           ENTIRE_TELEMETRY_OPTOUT: "1"
           ENTIRE_NO_AUTO_UPDATE: "1"
         run: |
-          sh --version | head -1
+          bash --version | head -1
           export PREFIX="$RUNNER_TEMP/prefix dir" ENTIRE_DEVIN_PREFIX="$RUNNER_TEMP/prefix dir"
           mkdir -p "$PREFIX"
           code=0

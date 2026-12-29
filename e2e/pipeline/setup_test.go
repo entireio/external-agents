@@ -173,6 +173,9 @@ func TestPipeline_RemovalNamesAnEndedSessionThatIsNotSaved(t *testing.T) {
 			}
 
 			if tc.command[0] == "disable" { // Entire's own state is gone, so the message has more steps.
+				// The CLI says to run it again. That must not delete what the steps need.
+				again, err := w.try(w.repo, filepath.Join(binDir, "entire"), tc.command...)
+				t.Logf("second time (error: %v):\n%s", err, clip(again))
 				w.entire("enable", "--agent", "devin", "--telemetry=false")
 			}
 			w.git("add", "-A")
