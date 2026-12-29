@@ -110,13 +110,7 @@ func TestUninstallHooks_KeepsWhatOldEntireCannotFetch(t *testing.T) {
 	}
 	// Entire copies the transcript at the end of a turn, and removes the copy when
 	// it is uninstalled.
-	metadata := filepath.Join(c.repo, ".entire", "metadata", "s1")
-	if err := os.MkdirAll(metadata, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(metadata, "full.jsonl"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	c.saveStoredCopy("s1", "x")
 	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
 		t.Fatalf("error = %v", err)
 	}
@@ -414,5 +408,86 @@ func TestUninstallHooks_QuotesTheSessionID(t *testing.T) {
 	}
 	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "('$(x)')") {
 		t.Errorf("error = %v", err)
+	}
+}
+
+// A checkpoint of one turn says nothing about the next.
+func TestUninstallHooks_KeepsATurnAfterTheCheckpoint(t *testing.T) {
+	for name, attached := range map[string]bool{"commit": false, "attach": true} {
+		t.Run(name, func(t *testing.T) {
+			db := newStore(t, dataDir(t), "cli")
+			c := newRepo(t)
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.hook(HookNameUserPromptSubmit, "s1", "one")
+			putChain(t, db, "s1", userMsg("u1", "one"), assistantMsg("a1", "FIRST"))
+			if _, err := c.stop("s1"); err != nil {
+				t.Fatal(err)
+			}
+			save := func() {
+				c.checkpoint(ref)
+				if attached { // Entire notes only the lines
+					state := fmt.Appendf(nil, `{"checkpoint_transcript_start":%d}`, strings.Count(readString(t, ref), "\n"))
+					if err := os.WriteFile(entireStatePath(ref), state, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			save()
+			c.hook(HookNameUserPromptSubmit, "s1", "two")
+			putChain(t, db, "s1", userMsg("u1", "one"), assistantMsg("a1", "FIRST"), userMsg("u2", "two"), assistantMsg("a2", "SECOND"))
+			if _, err := c.stop("s1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := New().UninstallHooks(); err == nil {
+				t.Error("an unsaved turn did not stop the removal")
+			}
+			if got := readString(t, ref); !strings.Contains(got, "SECOND") {
+				t.Fatalf("transcript = %q", got)
+			}
+			save()
+			if err := New().UninstallHooks(); err != nil {
+				t.Errorf("after the turn was saved: %v", err)
+			}
+		})
+	}
+}
+
+// Entire names its files after the ID, this agent after a changed one.
+func TestSessionIDThatIsNoFileName_IsFoundElsewhere(t *testing.T) {
+	const id = "amber kite"
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, id, "")
+	ref := c.hook(HookNameUserPromptSubmit, id, "ask")
+	putChain(t, db, id, userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+	if _, err := c.stop(id); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := sessionIsStored(sessionIDFromRef(ref)); err != nil || !stored {
+		t.Errorf("in Devin's store = %t, %v", stored, err)
+	}
+	if stored, err := sessionIsStored(safePathSessionID("another one")); err != nil || stored {
+		t.Errorf("an unknown session: in Devin's store = %t, %v", stored, err)
+	}
+
+	info, err := os.Stat(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedByEntire(ref, info) {
+		t.Error("saved before Entire had a copy")
+	}
+	if err := os.MkdirAll(entireStateDir(ref), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entireStatePath(ref), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(entireStatePath(ref), filepath.Join(entireStateDir(ref), id+".json")); err != nil {
+		t.Fatal(err)
+	}
+	c.saveStoredCopy(id, "x")
+	if !savedByEntire(ref, info) {
+		t.Error("Entire's copy was not found")
 	}
 }
