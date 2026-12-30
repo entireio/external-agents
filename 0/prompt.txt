@@ -1,0 +1,19 @@
+Hm, the trail has a bunch of findings against the OpenCode changes.
+
+---
+
+Ok, let's fix the upstream then
+
+---
+
+Do we have the latest version of opencode on this machine?
+
+---
+
+Update the latest installed as well
+
+---
+
+<send_user_message_question_reply>
+[{"answer":"Regenerate from the verified upstream PR","question":"For settings PR #127, should I regenerate the OpenCode plugin from the verified upstream PR or wait for an Entire CLI release? An older CLI can overwrite the proposed plugin on reinstall.","questionItemId":"[\"request_user_input_async\",\"call_93af74e443884eed97e232b0b1fa0a65\",0]"}]
+</send_user_message_question_reply>
