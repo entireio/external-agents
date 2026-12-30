@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.14.2-nightly.202612240615.360fff117",
+  "checkpoint_id": "01MB4BBZ3Q88VXPGD1SJVRX39T",
+  "strategy": "manual-commit",
+  "branch": "codex/refresh-entire-hooks",
+  "checkpoints_count": 1,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 59972,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 13385019,
+    "output_tokens": 22578,
+    "api_call_count": 63
+  },
+  "redaction": {
+    "replacements": 666,
+    "layers": {
+      "betterleaks": 192,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 7,
+      "credentialed_uri": 48,
+      "entropy": 625,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "35cc1461cae76b2663086e522e5d264dfcefed3c"
+  ]
+}
