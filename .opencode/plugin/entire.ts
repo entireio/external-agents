@@ -179,7 +179,7 @@ function sessionTree(onChild?: (id: string) => void) {
 }
 
 // OpenCode 1 plugin.
-const EntirePlugin: Plugin = async ({ directory }) => {
+const EntirePlugin: Plugin = async ({ directory, client }) => {
   if (shadowedByLegacyCopy()) return {}
   // Several top-level sessions can share this plugin. Message IDs, the last
   // model and the one-time system injection all belong to one session.
@@ -187,7 +187,8 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     started: boolean
     active: boolean
     seen: Set<string>
-    pending: Set<string>
+    pending: string[]
+    lookup?: Promise<void>
     prompts: Map<string, string>
     model: string
     injection: string | null
@@ -296,8 +297,7 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     }
   }
 
-  // A turn must be active before a tool can commit. Consume each user
-  // message once, even when later updates repeat its metadata or text.
+  // A turn must be active before a tool can commit.
   function fireTurnStart(sessionID: string, state: Session, prompt: string) {
     const payload = { session_id: sessionID, prompt, model: state.model }
     try {
@@ -320,11 +320,25 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     }
   }
 
-  function sessionState(id: string): Session {
-    let state = sessions.get(id)
-    if (!state) {
-      state = { started: false, active: false, seen: new Set(), pending: new Set(), prompts: new Map(), model: "", injection: null }
-      sessions.set(id, state)
+  // A resumed child may have no session.created in this instance. Start
+  // the lookup once, retaining parts while the event bus keeps delivering
+  // them. A late result must not affect a closed or replaced session.
+  async function lookupParent(id: string, state: Session) {
+    try {
+      const { data } = await client.session.get({ path: { id }, signal: AbortSignal.timeout(1_500) })
+      if (data?.parentID && sessions.get(id) === state) trackChild(id, data.parentID)
+    } catch {
+      // Older hosts may only report parents through session and task events.
+    }
+  }
+
+  function sessionState(id: string, created = false): Session {
+    const existing = sessions.get(id)
+    if (existing) return existing
+    const state: Session = { started: false, active: false, seen: new Set(), pending: [], prompts: new Map(), model: "", injection: null }
+    sessions.set(id, state)
+    if (!created && typeof client?.session?.get === "function") {
+      state.lookup = lookupParent(id, state).finally(() => { state.lookup = undefined })
     }
     return state
   }
@@ -334,29 +348,37 @@ const EntirePlugin: Plugin = async ({ directory }) => {
     if (sessions.size === 1) return sessions.keys().next().value
   }
 
-  // One turn lasts until idle. While parts are arriving, wait for the
-  // oldest message's text. At a work boundary take the first real prompt
-  // in message order, or start an entirely synthetic turn without one.
-  function flushPending(sessionID: string, options: { waitForText?: boolean } = {}) {
-    const state = sessions.get(sessionID)
-    if (!state || state.active || !state.pending.size) return
-    let prompt: string | undefined
-    for (const id of state.pending) {
-      prompt = state.prompts.get(id)
-      if (prompt) break
-      if (options.waitForText) return
-    }
+  function clearPending(state: Session) {
     for (const id of state.pending) state.prompts.delete(id)
-    state.pending.clear()
+    state.pending.length = 0
+  }
+
+  // A shell reports busy before its own input exists. Wait for the busy
+  // execution's assistant to identify its parent, or take the latest saved
+  // message at an awaited model or tool hook if the event was missed.
+  async function startPending(sessionID: string, parentID?: string) {
+    const state = sessions.get(sessionID)
+    if (!state) return
+    if (state.lookup) await state.lookup
+    if (sessions.get(sessionID) !== state || state.active) return
+    const id = parentID ?? state.pending.at(-1)
+    if (!id || !state.pending.includes(id)) return
+    if (!state.started) {
+      state.started = true
+      callHookSync("session-start", { session_id: sessionID })
+    }
+    const prompt = state.prompts.get(id) ?? ""
+    clearPending(state)
     state.active = true
-    fireTurnStart(sessionID, state, prompt ?? "")
+    stillHereChecks.set(sessionID, performance.now())
+    fireTurnStart(sessionID, state, prompt)
   }
 
   function endSession(sessionID: string) {
-    flushPending(sessionID)
+    const state = sessions.get(sessionID)
     sessions.delete(sessionID)
     stillHereChecks.delete(sessionID)
-    callHookSync("session-end", { session_id: sessionID })
+    if (state?.started) callHookSync("session-end", { session_id: sessionID })
   }
 
   // callKey scopes a hook key (a callID or a task part id) to the session
@@ -488,8 +510,8 @@ const EntirePlugin: Plugin = async ({ directory }) => {
 
   return {
     // OpenCode supplies the resolved prompt before publishing message.updated.
-    // Keep it until that message is saved, so even a very early commit has
-    // the prompt. File contents and background results are synthetic.
+    // Keep it until execution, so even a very early commit has the prompt.
+    // File contents and background results are synthetic.
     "chat.message": async (input, output) => {
       const sessionID = input?.sessionID
       const id = output?.message?.id ?? input?.messageID
@@ -497,11 +519,9 @@ const EntirePlugin: Plugin = async ({ directory }) => {
       const prompt = output.parts.flatMap(part =>
         part?.type === "text" && !part.synthetic && part.text ? [part.text] : []
       ).join("\n")
-      if (!prompt) return
       const state = sessionState(sessionID)
-      if (state.seen.has(id) && !state.pending.has(id)) return
-      state.prompts.set(id, prompt)
-      flushPending(sessionID, { waitForText: true })
+      if (prompt && (!state.seen.has(id) || state.pending.includes(id))) state.prompts.set(id, prompt)
+      if (state.lookup) await state.lookup
     },
     "experimental.chat.system.transform": async (input: { sessionID?: string }, output: { system: string[] }) => {
       const sessionID = input?.sessionID ?? onlySession()
@@ -511,18 +531,22 @@ const EntirePlugin: Plugin = async ({ directory }) => {
       // the working directory block from SystemPrompt.environment.
       if (!Array.isArray(output.system) ||
           !output.system.some(s => typeof s === "string" && /^<env>\r?\n\s*Working directory: /m.test(s))) return
-      flushPending(sessionID)
+      await startPending(sessionID)
       const state = sessions.get(sessionID)
       if (state?.injection) {
         output.system.push(state.injection)
         state.injection = null
       }
     },
+    // Direct shell commands can commit without going through tool.execute.
+    "shell.env": async input => {
+      if (input.sessionID && busySessions.has(input.sessionID)) await startPending(input.sessionID)
+    },
     // Subagent call start. No child ID exists yet, so this only records the
     // time; subagent-start fires from the running task part below.
     "tool.execute.before": async (input) => {
       try {
-        flushPending(input.sessionID)
+        await startPending(input.sessionID)
         if (input.tool !== "task") return
         const key = callKey(input.sessionID, input.callID)
         // A new call under this key: some providers number calls per
@@ -608,6 +632,16 @@ const EntirePlugin: Plugin = async ({ directory }) => {
         const props = (event as any).properties
         const info = props?.info
         if (event.type.startsWith("session.") && info?.parentID && info?.id) trackChild(info.id, info.parentID)
+        const eventSessionID: string | undefined =
+          props?.sessionID ?? info?.sessionID ?? info?.id ?? props?.part?.sessionID
+        // The bus does not await event handlers. Queue this session's parts,
+        // busy and idle on the same lookup so a later prompt cannot overtake
+        // an earlier turn. Deletion invalidates queued work immediately.
+        const initial = eventSessionID && sessions.get(eventSessionID)
+        if (eventSessionID && initial && initial.lookup && event.type !== "session.deleted") {
+          await initial.lookup
+          if (sessions.get(eventSessionID) !== initial && !parentOf.has(eventSessionID)) return
+        }
         if (event.type === "message.part.updated") {
           announceTask(props?.part)
           stopFailedTask(props?.part)
@@ -636,13 +670,11 @@ const EntirePlugin: Plugin = async ({ directory }) => {
             else finishBackgroundTask(props.sessionID)
           }
         }
-        const eventSessionID: string | undefined =
-          props?.sessionID ?? info?.sessionID ?? info?.id ?? props?.part?.sessionID
         if (eventSessionID && parentOf.has(eventSessionID)) return
         switch (event.type) {
           case "session.created": {
             if (!info?.id) break
-            const state = sessionState(info.id)
+            const state = sessionState(info.id, true)
             if (state.started) break
             state.started = true
             await callHook("session-start", { session_id: info.id })
@@ -653,13 +685,9 @@ const EntirePlugin: Plugin = async ({ directory }) => {
             const sessionID = info?.sessionID ?? onlySession()
             if (!info?.id || !sessionID) break
             const state = sessionState(sessionID)
-            if (!state.started) {
-              state.started = true
-              callHookSync("session-start", { session_id: sessionID })
-            }
             if (info.role === "assistant") {
-              // An update to an old assistant cannot start a new turn.
-              if (state.pending.has(info.parentID)) flushPending(sessionID)
+              // A copied assistant in a fork has no execution behind it.
+              if (info.parentID && busySessions.has(sessionID)) await startPending(sessionID, info.parentID)
               if (info.modelID) state.model = info.modelID
               break
             }
@@ -671,9 +699,10 @@ const EntirePlugin: Plugin = async ({ directory }) => {
               state.prompts.delete(info.id)
               break
             }
-            state.pending.add(info.id)
-            stillHereChecks.set(sessionID, performance.now())
-            flushPending(sessionID, { waitForText: true })
+            // Before busy only the last saved message can run. While busy,
+            // queued prompts may precede the current assistant's first event.
+            if (!busySessions.has(sessionID)) clearPending(state)
+            state.pending.push(info.id)
             break
           }
 
@@ -685,26 +714,27 @@ const EntirePlugin: Plugin = async ({ directory }) => {
             const sessionID = part.sessionID ?? onlySession()
             if (!sessionID) break
             const state = sessions.get(sessionID)
-            if (!state?.pending.has(part.messageID) || state.prompts.has(part.messageID)) break
+            if (!state?.pending.includes(part.messageID) || state.prompts.has(part.messageID)) break
             state.prompts.set(part.messageID, part.text)
-            flushPending(sessionID, { waitForText: true })
             break
           }
 
           case "session.status": {
             // session.status fires in both TUI and non-interactive (run) mode.
             // session.idle is deprecated and not reliably emitted in run mode.
-            if (props?.status?.type !== "idle") break
             const sessionID = props?.sessionID ?? onlySession()
             if (!sessionID) break
-            flushPending(sessionID)
+            if (props?.status?.type !== "idle") break
             const state = sessions.get(sessionID)
-            if (state) state.active = false
+            if (!state) break
+            clearPending(state)
+            if (!state.active) break
+            state.active = false
             // Use sync variant: `opencode run` exits on the same idle event,
             // so an async hook would be killed before completing.
             callHookSync("turn-end", {
               session_id: sessionID,
-              model: state?.model ?? "",
+              model: state.model,
             })
             break
           }
@@ -830,7 +860,7 @@ async function entireSetup(ctx: any) {
   const { parentOf, topLevelSession, trackChild } = sessionTree()
   // Per subagent call, keyed by callKey(calling session, callID). A callID is
   // unique only within its session.
-  const taskCalls = new Map<string, { startedAt: number; input: any }>()
+  const taskCalls = new Map<string, { startedAt: number; input: any; messageID?: string }>()
   // Call key -> its subagent-start, which every stop of the call awaits; it
   // also marks the call announced, so a late progress update cannot announce
   // it again. Cleared when a new call reuses the key.
@@ -1010,6 +1040,13 @@ async function entireSetup(ctx: any) {
     return started
   }
 
+  async function stopForegroundTask(key: string, payload: Record<string, unknown>) {
+    const started = taskStarts.get(key)
+    if (started) await within(started, v2HookTimeoutMs)
+    else stoppedBeforeStart.add(key)
+    await runHook("subagent-stop", payload)
+  }
+
   // A held stop runs detached (the child can end as OpenCode exits), after
   // its call's start and the session's earlier detached hooks.
   function stopHeldTask(held: { key: string; payload: Record<string, unknown> }) {
@@ -1156,7 +1193,7 @@ async function entireSetup(ctx: any) {
       // this call's.
       const resumed = e.input?.sessionID ?? e.input?.task_id
       if (typeof resumed === "string") endedUnheld.delete(resumed)
-      taskCalls.set(key, { startedAt: Date.now(), input: e.input ?? {} })
+      taskCalls.set(key, { startedAt: Date.now(), input: e.input ?? {}, messageID: e.messageID })
     } catch {
       // Silently ignore — plugin failures must not crash OpenCode
     }
@@ -1186,8 +1223,10 @@ async function entireSetup(ctx: any) {
       if (!tracked(e.sessionID) || !e.id) return
       const key = callKey(e.sessionID, e.id)
       const call = taskCalls.get(key)
+      if (call?.messageID && e.messageID && call.messageID !== e.messageID) return
       taskCalls.delete(key)
       const announced = liveTasks.get(key)
+      if (!call && !announced && taskStarts.has(key)) return
       liveTasks.delete(key)
       const output = e?.result?.output
       const childID: string | undefined = output?.sessionID ?? (announced?.subagent_id as string | undefined)
@@ -1205,10 +1244,7 @@ async function entireSetup(ctx: any) {
         await started
         return
       }
-      if (!taskStarts.has(key)) stoppedBeforeStart.add(key)
-      const started = taskStarts.get(key)
-      if (started) await within(started, v2HookTimeoutMs)
-      await runHook("subagent-stop", payload)
+      await stopForegroundTask(key, payload)
     } catch {
       // Silently ignore — plugin failures must not crash OpenCode
     }
@@ -1264,14 +1300,29 @@ async function entireSetup(ctx: any) {
         const childID = data.metadata?.sessionID
         if (!tracked(sessionID) || !data.id || typeof childID !== "string" || data.metadata?.status !== "running") return
         const key = callKey(sessionID, data.id)
+        const call = taskCalls.get(key)
+        if (call?.messageID && data.assistantMessageID && call.messageID !== data.assistantMessageID) return
         trackChild(childID, sessionID)
         if (taskStarts.has(key)) return
         if (stoppedBeforeStart.delete(key)) return
-        const call = taskCalls.get(key)
         if (!call) return // a call this instance never saw begin
         const payload = taskPayload(sessionID, data.id, childID, call)
         liveTasks.set(key, payload)
         await announceTask(key, payload)
+        return
+      }
+      case "session.tool.failed": {
+        // Interrupts can skip execute.after. Claim just this caller's task,
+        // leaving other calls on the same child and held background stops alone.
+        if (!tracked(sessionID) || !data.id) return
+        const key = callKey(sessionID, data.id)
+        const call = taskCalls.get(key)
+        if (!call || (call.messageID && data.assistantMessageID && call.messageID !== data.assistantMessageID)) return
+        taskCalls.delete(key)
+        const payload = liveTasks.get(key)
+        if (!payload) return
+        liveTasks.delete(key)
+        await stopForegroundTask(key, payload)
         return
       }
       case "session.execution.started": {
