@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01JWHKwpvmtRdd3v61yfMvZP",
+  "agent_id": "a32fde822824e719a",
+  "subagent_type": "general-purpose",
+  "task_description": "Review error handling and privacy",
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 174239,
+    "cache_read_tokens": 1077961,
+    "output_tokens": 20787,
+    "api_call_count": 9
+  },
+  "started_at": "2026-12-31T12:38:14.061075-10:00",
+  "completed_at": "2026-12-31T12:45:10.724516-10:00"
+}

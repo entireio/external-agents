@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01EvfgAAnsGepgsgAY3fYTa9",
+  "agent_id": "ade6a62eeb2e48fa4",
+  "subagent_type": "codex:codex-rescue",
+  "task_description": "Codex review of the change",
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 27879,
+    "cache_read_tokens": 10809,
+    "output_tokens": 3681,
+    "api_call_count": 2
+  },
+  "started_at": "2026-12-31T12:38:14.196846-10:00",
+  "completed_at": "2026-12-31T12:39:38.908559-10:00"
+}

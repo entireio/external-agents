@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01GtJG6DjM6cAU8YGz1zsj38",
+  "agent_id": "ac29f44caaa8a5c57",
+  "subagent_type": "general-purpose",
+  "task_description": "Review turn and concurrency logic",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 220816,
+    "cache_read_tokens": 1592603,
+    "output_tokens": 23051,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-31T12:38:14.061525-10:00",
+  "completed_at": "2026-12-31T12:46:07.876268-10:00"
+}
