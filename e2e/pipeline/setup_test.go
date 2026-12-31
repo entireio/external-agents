@@ -312,3 +312,46 @@ func TestPipeline_WithoutBrainOrGraph(t *testing.T) {
 	c := w.commit("no plugins").session(t, id)
 	wantIn(t, "compact", c.Compact, "NO-PLUGINS-PROMPT", "NO-PLUGINS-REPLY")
 }
+
+// The guide's steps, where only Devin's plugin has the hooks.
+func TestPipeline_GuideRemovesPluginOnlyRepository(t *testing.T) {
+	t.Parallel()
+	for _, saved := range []string{"commit", "attach"} {
+		t.Run(saved, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			must(t, os.Remove(filepath.Join(w.repo, ".devin", "hooks.v1.json")))
+			w.git("add", "-A")
+			w.git("commit", "-q", "-m", "enable entire")
+			s := w.session(id)
+			s.PluginHooks = pluginHooks(t)
+			must(t, s.Start("startup"))
+			turn(t, s, "LAST-PROMPT", "a.txt", "LAST-REPLY")
+			must(t, s.End())
+
+			enable := []string{"enable", "--agent", "devin", "--telemetry=false"}
+			w.entire(enable...)
+			if out, err := w.agentRemove(); err == nil || !strings.Contains(out, id) {
+				t.Fatalf("removal didn't stop and name the session (error: %v):\n%s", err, out)
+			}
+			w.git("add", "a.txt")
+			if saved == "commit" {
+				w.git("commit", "-q", "-m", "work")
+				w.entire(enable...)
+			} else {
+				w.git("commit", "-q", "--no-verify", "-m", "work")
+				w.entire("session", "attach", id, "--agent", "devin", "--force")
+				must(t, os.RemoveAll(filepath.Join(w.repo, ".git", "entire-devin")))
+			}
+			wantIn(t, "saved", w.checkpointOf("HEAD").session(t, id).Compact, "LAST-PROMPT", "LAST-REPLY")
+			if out, err := w.agentRemove(); err != nil {
+				t.Fatalf("removal refused a saved session: %v\n%s", err, out)
+			}
+			w.entire("disable", "--uninstall", "--force")
+			if _, err := os.Stat(filepath.Join(w.repo, ".git", "entire-devin")); err == nil {
+				t.Error("working files are left")
+			}
+			t.Logf("left in the working tree:\n%s", w.git("status", "--short"))
+		})
+	}
+}
