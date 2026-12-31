@@ -39,6 +39,10 @@ the file can be committed; `entire` must be on the `PATH` Devin runs with.
 - `session_id` is a word pair and survives `devin -r <id>`.
 - Hook processes get both `DEVIN_PROJECT_DIR` and `CLAUDE_PROJECT_DIR`.
 - `SessionEnd` and `SessionTitle` do not fire in cloud sessions (per docs).
+- In a cloud session (seen live 2026-12-30) hooks run in `~/repos`, above the
+  repositories, and `prompt` is wrapped in a `<received_chat_message …>` tag with the
+  sender's name, GitHub username and email address. Only the text in it is kept
+  (`chat_message.go`).
 - An interrupted turn fires no `Stop`. If the session is then closed, `SessionEnd` is
   reported as the end of the turn (TurnEnd): Entire looks for changed files only then,
   and links a later commit by them. The session stays idle in Entire.

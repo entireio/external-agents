@@ -64,6 +64,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	if err := json.Unmarshal(input, &raw); err != nil {
 		return nil, fmt.Errorf("failed to parse hook input: %w", err)
 	}
+	raw.Prompt = promptText(raw.Prompt)
 	if raw.SessionID == "" {
 		return nil, nil // No session — nothing to track
 	}
