@@ -294,6 +294,14 @@ func restoreLegacyTurns(records []record) {
 	}
 }
 
+// A cleared index retains IDs but no longer records the original role.
+func (r record) isHookPrompt() bool {
+	if r.Role == roleCleared {
+		return strings.HasPrefix(r.ID, "hook-prompt-") || strings.HasPrefix(r.ID, latePromptPrefix)
+	}
+	return r.Role == roleUser
+}
+
 func isHookRecord(r record) bool {
 	return r.HookTurn != "" || strings.HasPrefix(r.ID, hookRecordPrefix)
 }

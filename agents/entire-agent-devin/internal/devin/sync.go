@@ -115,6 +115,11 @@ func claimPath(ref, id string) string {
 	return sibling(ref, "."+hashText(id)+claimExt)
 }
 
+func confirmedTurn(ref, id string) bool {
+	info, err := os.Lstat(claimPath(ref, id))
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
 func confirmTurn(ref, id string) {
 	if id != "" {
 		_ = atomicWriteFile(claimPath(ref, id), []byte("seen"), 0o600)

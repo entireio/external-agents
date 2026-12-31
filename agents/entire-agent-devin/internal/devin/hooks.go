@@ -84,15 +84,6 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		return nil, err
 	}
 	t := readTurn(ref)
-	history, err := lookupHook(ref, t, raw.PromptID)
-	if err != nil && hookName == HookNameUserPromptSubmit {
-		return nil, err
-	}
-	if t == nil && history.seen && (hookName == HookNamePostToolUse || hookName == HookNameStop) {
-		if hookName == HookNameStop && raw.LastAssistantMessage == "" || duplicateEvent(history.records, hookName, raw, input) {
-			return nil, nil
-		}
-	}
 	event := &protocol.EventJSON{
 		Type:       eventType,
 		SessionID:  raw.SessionID,
@@ -105,63 +96,8 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		sweepSessions(ref, true)
 		_ = syncBeforeTurn(ref, "")
 		_ = expireTurns(ref, false)
-	case HookNamePostToolUse, HookNameUserPromptSubmit:
-		tool := hookName == HookNamePostToolUse
-		if tool {
-			if !locked || err != nil || !history.canStartFromTool(raw) {
-				return modelUpdate(ref, raw.SessionID, locked, t), noteEvent(ref, eventTool, raw, input)
-			}
-		} else if history.seen {
-			if history.prompted {
-				return nil, nil
-			}
-			// A delayed prompt adds text but never reopens a turn.
-			if err := noteEvent(ref, eventLatePrompt, raw, input); err != nil {
-				return nil, err
-			}
-			if t != nil && t.Open && t.PromptID == raw.PromptID {
-				t.Prompt = hashPrompt(raw.Prompt)
-				return nil, writeTurn(ref, *t)
-			}
-			return nil, syncOpenTurn(ref)
-		}
-		if !claimPrompt(ref, raw.PromptID) {
-			if tool {
-				return nil, noteEvent(ref, eventTool, raw, input)
-			}
-			return nil, nil
-		}
-		_ = os.Remove(sibling(ref, closedExt))
-		event.Type, event.Model = eventTurnStart, latestModel(raw.SessionID)
-		next := turn{PromptID: raw.PromptID, ModelReported: tool && event.Model != ""}
-		if !tool {
-			event.Prompt, next.Prompt = raw.Prompt, hashPrompt(raw.Prompt)
-		}
-		_ = startTurn(ref, next, event.Prompt, history.records)
-		_ = expireTurns(ref, true)
-		if tool {
-			// Entire takes the transcript position at TurnStart. Establish the
-			// hook source now but keep the first call after that boundary.
-			_ = noteEvent(ref, eventNoPrompt, raw, input)
-			_ = syncOpenTurn(ref)
-			if err := noteEvent(ref, eventTool, raw, input); err != nil {
-				_ = reportProblem(ref, "a tool call could not be recorded: "+err.Error())
-			}
-		} else {
-			_ = noteEvent(ref, eventPrompt, raw, input)
-		}
-		sweepSessions(ref, false)
-	case HookNameStop:
-		event.Model = latestModel(raw.SessionID)
-		_ = noteEvent(ref, eventReply, raw, input)
-		if history.seen && t != nil && raw.PromptID != t.PromptID && raw.PromptID != t.EndID {
-			return nil, nil // a late reply cannot close a newer turn
-		}
-		if !endTurn(ref, raw.PromptID) {
-			return nil, nil // another copy of this hook reported it
-		}
-		_ = expireTurns(ref, false)
-		sweepSessions(ref, false)
+	case HookNamePostToolUse, HookNameUserPromptSubmit, HookNameStop:
+		return handleTurnHook(event, hookName, raw, input, t, locked)
 	case HookNameSessionEnd:
 		// A turn still open was interrupted: it fires no Stop. Entire looks for
 		// changed files only at the end of a turn, and a commit after the session
@@ -182,56 +118,134 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	return event, nil
 }
 
-// hookHistory is the evidence for one prompt ID before a hook is applied.
-// The common case (another tool in the current turn) needs no transcript read.
-type hookHistory struct {
-	records        []record
-	seen, prompted bool
+// One lookup decides whether to start a turn, fill in its prompt or
+// ignore a duplicate. In particular, Stop alone never starts a turn.
+func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, input []byte, current *turn, locked bool) (*protocol.EventJSON, error) {
+	ref, id := event.SessionRef, raw.PromptID
+	state, records, err := lookupHook(ref, current, id)
+	if err != nil && name == HookNameUserPromptSubmit {
+		return nil, err
+	}
+	if current == nil && state != unseen && name != HookNameUserPromptSubmit {
+		// SessionEnd removed the claims. A different payload may still
+		// carry new content even if its turn is already on file.
+		if (name == HookNameStop && raw.LastAssistantMessage == "") || duplicateEvent(records, name, raw, input) {
+			return nil, nil
+		}
+	}
+	switch name {
+	case HookNameStop:
+		_ = noteEvent(ref, eventReply, raw, input)
+		if state != unseen && current != nil && id != current.PromptID && id != current.EndID {
+			return nil, nil // a late reply cannot close a newer turn
+		}
+		if !endTurn(ref, id) {
+			return nil, nil
+		}
+		event.Model = latestModel(raw.SessionID)
+		_ = expireTurns(ref, false)
+		sweepSessions(ref, false)
+		return event, nil
+	case HookNameUserPromptSubmit:
+		switch state {
+		case prompted:
+			return nil, nil
+		case missingPrompt:
+			if err := noteEvent(ref, eventLatePrompt, raw, input); err != nil {
+				return nil, err
+			}
+			if current != nil && current.Open && current.PromptID == id {
+				current.Prompt = hashPrompt(raw.Prompt)
+				return nil, writeTurn(ref, *current)
+			}
+			return nil, syncOpenTurn(ref)
+		case unseen:
+			if !claimPrompt(ref, id) {
+				return nil, nil
+			}
+			event.Prompt = raw.Prompt
+		}
+	case HookNamePostToolUse:
+		canStart := locked && err == nil && state == unseen && id != ""
+		if !canStart || !useHooks(records, raw.SessionID) || !claimPrompt(ref, id) {
+			return modelUpdate(ref, raw.SessionID, locked, current), noteEvent(ref, eventTool, raw, input)
+		}
+	}
+
+	_ = os.Remove(sibling(ref, closedExt))
+	event.Type, event.Model = eventTurnStart, latestModel(raw.SessionID)
+	next := turn{PromptID: id}
+	if name == HookNameUserPromptSubmit {
+		next.Prompt = hashPrompt(raw.Prompt)
+	} else {
+		next.ModelReported = event.Model != ""
+	}
+	_ = startTurn(ref, next, event.Prompt, records)
+	_ = expireTurns(ref, true)
+	if name == HookNameUserPromptSubmit {
+		_ = noteEvent(ref, eventPrompt, raw, input)
+	} else {
+		// Establish the hook source now, but put the first call after
+		// the transcript position Entire takes at TurnStart.
+		_ = noteEvent(ref, eventNoPrompt, raw, input)
+		_ = syncOpenTurn(ref)
+		if err := noteEvent(ref, eventTool, raw, input); err != nil {
+			_ = reportProblem(ref, "a tool call could not be recorded: "+err.Error())
+		}
+	}
+	sweepSessions(ref, false)
+	return event, nil
 }
 
-func lookupHook(ref string, current *turn, id string) (hookHistory, error) {
+type promptState uint8
+
+const (
+	unseen promptState = iota
+	missingPrompt
+	prompted
+)
+
+// The current turn needs no transcript read. Otherwise hook metadata
+// survives SessionEnd in the transcript or index. Store-backed sessions
+// keep confirmed claims instead, since the store supplies the prompt.
+func lookupHook(ref string, current *turn, id string) (promptState, []record, error) {
 	if id == "" {
-		return hookHistory{}, nil
+		return unseen, nil, nil
 	}
-	if current != nil && current.PromptID == id {
-		return hookHistory{seen: true, prompted: current.Prompt != ""}, nil
+	if current != nil && current.PromptID == id && current.Open {
+		if current.Prompt == "" {
+			return missingPrompt, nil, nil
+		}
+		return prompted, nil, nil
 	}
 	records, _, err := knownRecords(ref)
 	if err != nil {
-		return hookHistory{}, err
+		return unseen, nil, err
 	}
-	h := hookHistory{records: records}
 	key := hashText(id)
+	state := unseen
 	for _, r := range records {
 		if r.HookTurn != key {
 			continue
 		}
-		h.seen = true
-		if r.Role == roleUser || strings.HasPrefix(r.ID, "hook-prompt-") || strings.HasPrefix(r.ID, latePromptPrefix) {
-			h.prompted = true
-			break
+		if r.isHookPrompt() {
+			return prompted, records, nil
 		}
+		state = missingPrompt
 	}
-	if !h.seen {
-		if info, err := os.Lstat(claimPath(ref, id)); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			// The store supplies the prompt for these turns.
-			h.seen, h.prompted = true, true
-		}
+	if state == unseen && confirmedTurn(ref, id) {
+		state = prompted
 	}
-	return h, nil
+	return state, records, nil
 }
 
-// Only hook-backed sessions need a tool to stand in for a missing prompt.
 // A temporarily missing store must not switch an existing transcript to hooks.
-func (h hookHistory) canStartFromTool(raw hookPayload) bool {
-	if raw.PromptID == "" || h.seen {
-		return false
-	}
-	fromHooks, fromStore := recordSources(h.records)
+func useHooks(records []record, sessionID string) bool {
+	fromHooks, fromStore := recordSources(records)
 	if fromHooks || fromStore {
 		return fromHooks
 	}
-	stored, err := sessionIsStored(raw.SessionID)
+	stored, err := sessionIsStored(sessionID)
 	return !stored && err == nil
 }
 

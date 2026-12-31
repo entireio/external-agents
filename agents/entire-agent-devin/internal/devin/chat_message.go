@@ -12,50 +12,54 @@ const (
 	chatMessageClose = "</received_chat_message>"
 )
 
-// Values can be quoted (including literal >), bare, or absent.
-var chatHeader = regexp.MustCompile(`^<received_chat_message(?:[ \t]+[^\s=<>"]+(?:="[^"]*"|=[^\s">]*)?)*[ \t]*>`)
+// The cloud header consists of an optional display name followed by
+// attributes. Values may be quoted (including >), bare, or absent.
+const attributes = `(?:[ \t]+[^\s=<>"]+(?:="[^"\n]*"|=[^\s">]*)?)*`
+
+var (
+	headerEnd = regexp.MustCompile(`^` + attributes + `[ \t]*(?:>|\r?\n|$)`)
+	// A name can contain unescaped quotes and newlines. Its last quote
+	// is the one followed by attributes and a terminator, or a line end
+	// when the header was truncated.
+	nameEnd = regexp.MustCompile(`"` + attributes + `[ \t]*(?:>|\r?\n|$)`)
+)
 
 func hasSender(tag string) bool {
 	return strings.Contains(tag, "git_username=") || strings.Contains(tag, "git_author_email=")
 }
 
-// A display name can contain an unescaped "> followed by the rest of
-// the name and a Git attribute. Never search an already complete sender
-// header's body for attributes.
 func openingTag(text string) string {
 	attrs, ok := strings.CutPrefix(text, chatMessageName)
 	if !ok || attrs == "" || !strings.ContainsRune(" >\t\r\n", rune(attrs[0])) {
 		return ""
 	}
-	if tag := chatHeader.FindString(text); tag != "" {
-		if !strings.HasPrefix(tag, chatMessageName+` from="`) || !strings.HasSuffix(tag, `">`) || strings.Count(tag, `"`) != 2 {
-			return tag
-		}
-		tail, fields, quoted := strings.Cut(text[len(tag):], `"`)
-		if !quoted || strings.ContainsAny(tail, "<>\n") || !strings.HasPrefix(fields, " git_") {
-			return tag
+	if name, ok := strings.CutPrefix(attrs, ` from="`); ok {
+		if end := nameEnd.FindStringIndex(name); end != nil {
+			tail := name[end[1]:]
+			if strings.TrimSpace(name[end[0]+1:end[1]]) == ">" {
+				tail = afterFalseEnd(tail)
+			}
+			return text[:len(text)-len(tail)]
 		}
 	}
-	return brokenHeader(attrs)
+	if tag := headerEnd.FindString(attrs); tag != "" {
+		return text[:len(chatMessageName)+len(tag)]
+	}
+	line, _, _ := strings.Cut(text, "\n")
+	return line
 }
 
-// A broken header ends on its first line, or on the sender's line for
-// multiline names. Bound recovery to this message.
-func brokenHeader(attrs string) string {
-	header, _, _ := strings.Cut(attrs, chatMessageName)
-	header, _, _ = strings.Cut(header, chatMessageClose)
-	start := 0
-	for _, field := range []string{"git_author_email=", "git_username="} {
-		if i := strings.Index(header, field); i >= 0 {
-			start = i
-			break
-		}
+// A literal "> in an unescaped display name can look like a complete
+// header. Only extend it when the next quote introduces sender attributes.
+func afterFalseEnd(body string) string {
+	tail, fields, ok := strings.Cut(body, `"`)
+	if !ok || strings.Contains(tail, chatMessageName) || strings.Contains(tail, chatMessageClose) {
+		return body
 	}
-	line, _, _ := strings.Cut(header[start:], "\n")
-	if end := strings.IndexByte(line, '>'); end >= 0 && (start > 0 || strings.HasSuffix(strings.TrimSpace(line[:end]), `"`)) {
-		line = line[:end+1]
+	if !strings.HasPrefix(fields, ` git_username="`) && !strings.HasPrefix(fields, ` git_author_email="`) {
+		return body
 	}
-	return chatMessageName + header[:start+len(line)]
+	return strings.TrimPrefix(fields, headerEnd.FindString(fields))
 }
 
 // promptText unwraps batched messages. Preserve literal tags quoted
