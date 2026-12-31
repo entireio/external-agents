@@ -224,7 +224,7 @@ func (s cloudSession) whyNot(repo gitRepo) string {
 func (m cloudMessage) toRecord() record {
 	r := record{ID: m.EventID, Role: roleAssistant, Text: m.Message}
 	if m.Source == "user" {
-		r.Role = roleUser
+		r.Role, r.Text = roleUser, promptText(m.Message)
 	}
 	r.Timestamp = cloudTime(m.CreatedAt)
 	if at, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil {

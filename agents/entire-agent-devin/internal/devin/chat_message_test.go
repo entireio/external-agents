@@ -22,7 +22,13 @@ func TestPromptText(t *testing.T) {
 		"nothing in it":         {testChatTag + chatMessageClose, ""},
 		"only mentioned":        {"what is " + testChatTag + "x" + chatMessageClose, "what is " + testChatTag + "x" + chatMessageClose},
 		"another tag":           {"<received_chat_messages>x", "<received_chat_messages>x"},
-		"tag quoted in it":      {testChatTag + "strip " + chatMessageClose + " please" + chatMessageClose, "strip " + chatMessageClose + " please"},
+		"text between two":      {testChatTag + "one" + chatMessageClose + "\nnote\n" + testChatTag + "two" + chatMessageClose, "one\nnote\n\ntwo"},
+		"quotes in the name":    {`<received_chat_message from="Ada "Countess" L" git_author_email="ada@example.com">fix it` + chatMessageClose, "fix it"},
+		"unusual attribute":     {`<received_chat_message git:email.address="ada@example.com">fix it` + chatMessageClose, "fix it"},
+		"unquoted attribute":    {`<received_chat_message email=ada@example.com>fix it` + chatMessageClose, "fix it"},
+		"tag without an end":    {"<received_chat_message email=\"ada@example.com\"\nfix it", "fix it"},
+		"later unusual one":     {testChatTag + "one" + chatMessageClose + `<received_chat_message from="A "B" C" e="ada@example.com">two` + chatMessageClose, "one\n\ntwo"},
+		"html in the text":      {testChatTag + "add <a href=\"x\">y</a>" + chatMessageClose, "add <a href=\"x\">y</a>"},
 	} {
 		if got := promptText(tc.in); got != tc.want {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
@@ -70,4 +76,26 @@ func quoteJSON(t *testing.T, s string) string {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// Devin's store and its API may keep a message as the hook reports it.
+func TestToRecord_WithoutTheSender(t *testing.T) {
+	t.Parallel()
+	wrapped := testChatTag + "add ten" + chatMessageClose
+	stored := func(role string) string {
+		r, _ := messageNode{ChatMessage: `{"message_id":"m1","role":"` + role + `","content":` + quoteJSON(t, wrapped) + `,"metadata":{"is_user_input":true}}`}.toRecord()
+		return r.Text
+	}
+	if got := stored(roleUser); got != "add ten" {
+		t.Errorf("stored prompt = %q", got)
+	}
+	if got := stored(roleAssistant); got != wrapped {
+		t.Errorf("stored reply = %q", got)
+	}
+	if got := (cloudMessage{Source: "user", Message: wrapped}).toRecord().Text; got != "add ten" {
+		t.Errorf("cloud prompt = %q", got)
+	}
+	if got := (cloudMessage{Source: "devin", Message: wrapped}).toRecord().Text; got != wrapped {
+		t.Errorf("cloud reply = %q", got)
+	}
 }

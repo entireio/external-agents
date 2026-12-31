@@ -532,6 +532,7 @@ func (n messageNode) toRecord() (r record, keep bool) {
 	switch msg.Role {
 	case roleUser:
 		r.Synthetic = !msg.Metadata.IsUserInput
+		r.Text = promptText(r.Text) // as the prompt's hook reports it
 	case roleAssistant:
 		r.Model = msg.Metadata.GenerationModel
 		if msg.Thinking != nil {
