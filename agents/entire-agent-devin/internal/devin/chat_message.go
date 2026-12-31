@@ -15,7 +15,7 @@ import (
 //
 // The format may change, and what goes in unescaped is unknown. So a tag whose
 // attributes cannot be read, as with quotes in a name, still counts. It ends
-// after the email address, or at the first quote before a ">" on its line, or
+// after the email address or username, or at the first quote before a ">" on its line, or
 // else with its line.
 const (
 	chatMessageName  = `<received_chat_message`
@@ -26,6 +26,7 @@ const (
 var (
 	chatMessageOpen = regexp.MustCompile(`^\s*` + chatMessageName + `(?:(?:` + chatMessageAttr + `)*\s*>` +
 		`|\s[^<]*?\sgit_author_email="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
+		`|\s[^<]*?\sgit_username="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
 		`|\s[^\n]*?"\s*>` +
 		`|\s[^\n]*)`)
 	chatMessageSender = regexp.MustCompile(`\s(?:git_author_email|git_username)=`)
@@ -51,11 +52,11 @@ func promptText(prompt string) string {
 		tag := chatMessageOpen.FindString(text[next:])
 		// A tag starts another message if it follows the end of one, or comes
 		// later than that and names a sender. Any other is part of what the user
-		// wrote, except right at the start.
+		// wrote, except right at the start or if no message has an end.
 		before := strings.TrimSpace(text[:next])
 		message, ended := strings.CutSuffix(before, chatMessageClose)
 		sender := chatMessageSender.MatchString(tag)
-		if tag == "" || !ended && (!sender || before != "" && !strings.Contains(before, chatMessageClose)) {
+		if tag == "" || !ended && (!sender || before != "" && !strings.Contains(before, chatMessageClose) && strings.Contains(text, chatMessageClose)) {
 			continue
 		}
 		messages = append(messages, strings.TrimSpace(message))

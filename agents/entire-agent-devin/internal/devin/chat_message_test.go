@@ -43,6 +43,8 @@ func TestPromptText(t *testing.T) {
 		"line break in name":        {"<received_chat_message from=\"Ada\nL\" git_author_email=\"ada@example.com\">fix it" + chatMessageClose, "fix it"},
 		"later line break in name":  {testChatTag + "one" + chatMessageClose + "<received_chat_message from=\"Ada\nL\" git_author_email=\"ada@example.com\">two" + chatMessageClose, "one\n\ntwo"},
 		"multiline cut short":       {testChatTag + "one" + chatMessageClose + "<received_chat_message from=\"Ada\nL\" git_author_email=\"ada@example.com\"\ntwo", "one\n\ntwo"},
+		"line break, no email":      {"<received_chat_message from=\"Ada\nL\" git_username=\"ada\">fix it" + chatMessageClose, "fix it"},
+		"both cut short":            {testChatTag + "one\n" + testChatTag + "two", "one\n\ntwo"},
 		"html in the text":          {testChatTag + "add <a href=\"x\">y</a>" + chatMessageClose, "add <a href=\"x\">y</a>"},
 	} {
 		if got := promptText(tc.in); got != tc.want {
