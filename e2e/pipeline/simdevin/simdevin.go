@@ -68,6 +68,10 @@ type Session struct {
 	// PluginHooks is the hooks file of an installed Devin plugin, if any.
 	PluginHooks string
 
+	// HookDir is where hooks run and what they are told is the project. Empty means
+	// Repo. Devin's cloud uses the folder that it clones repositories into.
+	HookDir string
+
 	// Before runs just before the hooks of an event, and what it returns runs after
 	// them. Something that is broken only for a moment is broken here.
 	Before func(event string) (after func())
@@ -491,12 +495,13 @@ func (s *Session) runHooks(event string, stdin []byte) error {
 	if s.ClaudeFirst {
 		slices.Reverse(sources)
 	}
+	dir := cmp.Or(s.HookDir, s.Repo)
 	for _, src := range sources {
 		for _, m := range src.hooks[event] {
 			for _, h := range m.Hooks {
 				cmd := exec.Command(cmp.Or(s.Shell, "sh"), "-c", h.Command)
-				cmd.Dir = s.Repo
-				cmd.Env = append(append([]string{}, s.Env...), "DEVIN_PROJECT_DIR="+s.Repo, "CLAUDE_PROJECT_DIR="+s.Repo)
+				cmd.Dir = dir
+				cmd.Env = append(append([]string{}, s.Env...), "DEVIN_PROJECT_DIR="+dir, "CLAUDE_PROJECT_DIR="+dir)
 				cmd.Stdin = bytes.NewReader(stdin)
 				out, err := cmd.CombinedOutput()
 				s.mu.Lock()
