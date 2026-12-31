@@ -174,15 +174,17 @@
     }
     $env:APPDATA = $appData0
 
+    $manifest = (Invoke-WebRequest -Uri 'https://static.devin.ai/cli/current/manifest.json' -UseBasicParsing).Content | ConvertFrom-Json
+    $bundle = $manifest.platforms.$target
+    Download $bundle.url (Join-Path $root "devin-$($manifest.version).zip") $bundle.sha256
+    Unpack (Join-Path $root "devin-$($manifest.version).zip") (Join-Path $root "devin-$($manifest.version)")
+    $devin = Join-Path $root "devin-$($manifest.version)\bin\devin.exe"
     if ($simulated) {
+      # The real one starts here, but has no login. The sessions use the stand-in.
+      Note "real Devin: $(MustRun $devin @('version'))"
+      Note "real Devin: $(Run $devin @('auth', 'status'))"
       $devin = Join-Path $root 'devin.exe'
       $env:APPDATA = Join-Path $root 'appdata-standin'
-    } else {
-      $manifest = (Invoke-WebRequest -Uri 'https://static.devin.ai/cli/current/manifest.json' -UseBasicParsing).Content | ConvertFrom-Json
-      $bundle = $manifest.platforms.$target
-      Download $bundle.url (Join-Path $root "devin-$($manifest.version).zip") $bundle.sha256
-      Unpack (Join-Path $root "devin-$($manifest.version).zip") (Join-Path $root "devin-$($manifest.version)")
-      $devin = Join-Path $root "devin-$($manifest.version)\bin\devin.exe"
     }
 
     # Entire's own settings stay in the folder too. PATH changes only in this window.
@@ -220,7 +222,7 @@
     CheckCommit 'Session 1' $prompt
 
     Say 'Session 2 of 4: in Devin''s own window. This one needs you'
-    Write-Host 'Devin opens here with a prompt already typed in.'
+    Write-Host 'Devin opens here and starts on a prompt by itself.'
     Write-Host '  1. If it asks about trust, press Enter.'
     Write-Host '  2. Each time it asks to run something, press Enter.'
     Write-Host '  3. When it says it is done, type /exit and press Enter.'

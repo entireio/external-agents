@@ -18,7 +18,8 @@
   if (-not $before.appData) { $folders += Join-Path $env:APPDATA 'devin' }
   if (-not $before.localAppData) { $folders += Join-Path $env:LOCALAPPDATA 'devin' }
   foreach ($folder in $folders) {
-    if (Test-Path -LiteralPath $folder) { cmd.exe /d /c "rd /s /q `"$folder`"" }
+    if (-not (Test-Path -LiteralPath $folder)) { continue }
+    cmd.exe /d /c "rd /s /q `"$folder`""
     if (Test-Path -LiteralPath $folder) { Write-Host "Could not remove $folder. Restart the PC and run this again." -ForegroundColor Red }
     else { Write-Host "Removed $folder" }
   }
