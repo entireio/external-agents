@@ -45,6 +45,8 @@ const (
 	eventTool   = "tool"
 	eventReply  = "reply"
 	eventBroken = "broken"
+	// eventNoPrompt starts a turn whose prompt was not reported.
+	eventNoPrompt = "no-prompt"
 )
 
 type hookEvent struct {
@@ -307,6 +309,9 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 		switch e.Kind {
 		case eventPrompt:
 			records = append(records, record{ID: id, Timestamp: at, Role: roleUser, Text: e.Text})
+			mark()
+		case eventNoPrompt:
+			records = append(records, notice(id, "The prompt of this turn is missing: Devin did not report it."))
 			mark()
 		case eventTool:
 			mark()

@@ -1153,3 +1153,43 @@ func TestDropEvents_KeepsAPromptFromJustNow(t *testing.T) {
 		}
 	}
 }
+
+// Seen in a cloud session: the hook for a prompt did not arrive, the ones after it did.
+func TestHookCapture_PromptNeverReported(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.prompt("s1", "p1", "first")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done one"))
+
+	tool := func(promptID, text string) *protocol.EventJSON {
+		t.Helper()
+		event, err := New().ParseHook(HookNamePostToolUse, []byte(toolPayload("s1", promptID, "exec", `{"command":"`+text+`"}`, `{"success":true,"output":"`+text+`"}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event
+	}
+	if event := tool("p1", "late"); event != nil {
+		t.Errorf("a late tool call of a finished turn gave %+v", event)
+	}
+	event := tool("p2", "one")
+	if event == nil || event.Type != eventTurnStart || event.SessionID != "s1" || event.SessionRef != ref || event.Prompt != "" {
+		t.Fatalf("event = %+v, want a turn start", event)
+	}
+	if event := tool("p2", "two"); event != nil {
+		t.Errorf("the turn was started again: %+v", event)
+	}
+	stop, err := New().ParseHook(HookNameStop, []byte(stopPayload("s1", "p2", "done two")))
+	if err != nil || stop == nil || stop.Type != eventTurnEnd {
+		t.Fatalf("stop = %+v, %v", stop, err)
+	}
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	got := visible(t, readString(t, ref))
+	wantText(t, got, []string{"first", "done one", "late", "one", "two", "done two"}, nil)
+	if n := strings.Count(got, "The prompt of this turn is missing"); n != 1 {
+		t.Errorf("the missing prompt is noted %d times:\n%s", n, got)
+	}
+}
