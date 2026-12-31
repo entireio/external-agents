@@ -1393,6 +1393,23 @@ func TestHookCapture_LateCopyOfAStopLeavesTheNextTurnOpen(t *testing.T) {
 	}
 }
 
+// A hook killed while it started a turn leaves only the claim. The end of that
+// turn is no late copy.
+func TestHookCapture_StopOfATurnThatWasNotWritten(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "first")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done one"))
+	if !claimPrompt(ref, "p2") {
+		t.Fatal("not claimed")
+	}
+	event, err := New().ParseHook(HookNameStop, []byte(stopPayload("s1", "p2", "done two")))
+	if err != nil || event == nil || event.Type != eventTurnEnd {
+		t.Errorf("event = %+v, %v", event, err)
+	}
+	wantText(t, visible(t, readString(t, ref)), []string{"done one", "done two"}, nil)
+}
+
 // A turn known only from its end is not reported as started. So Entire next
 // finishes the checkpoints of the turn before, which must still have its content.
 func TestHookCapture_TurnWithoutToolsKeepsUnfinishedCheckpoints(t *testing.T) {
@@ -1469,8 +1486,8 @@ func TestHookCapture_StoreLosesSession(t *testing.T) {
 			mustExec(t, db, "DELETE FROM sessions WHERE id = 's1'")
 			payload := toolPayload("s1", "p2", "exec", `{"command":"x"}`, `"OUT"`)
 			event, err := New().ParseHook(HookNamePostToolUse, []byte(payload))
-			if err != nil || event != nil || promptClaimed(ref, "p2") {
-				t.Fatalf("tool hook claimed a store-backed turn: event = %+v, err = %v", event, err)
+			if err != nil || event != nil {
+				t.Fatalf("tool hook started a store-backed turn: event = %+v, err = %v", event, err)
 			}
 			putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "done"))
 			c.prompt("s1", "p2", "next")

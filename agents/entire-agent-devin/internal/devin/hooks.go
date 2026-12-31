@@ -129,8 +129,8 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 			_ = noteEvent(ref, eventNoPrompt, raw, input)
 		}
 		_ = noteEvent(ref, eventReply, raw, input)
-		if t := readTurn(ref); t != nil && t.PromptID != raw.PromptID && promptClaimed(ref, raw.PromptID) {
-			return nil, nil // a late copy, for a turn before the current one
+		if t := readTurn(ref); t != nil && raw.PromptID != "" && t.PromptID != raw.PromptID && t.PreviousID == raw.PromptID {
+			return nil, nil // a late copy, for the turn before the current one
 		}
 		if !endTurn(ref, raw.PromptID) {
 			return nil, nil // another copy of this hook reported it

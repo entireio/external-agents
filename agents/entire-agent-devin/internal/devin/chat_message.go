@@ -15,8 +15,8 @@ import (
 //
 // The format may change, and what goes in unescaped is unknown. So a tag whose
 // attributes cannot be read, as with quotes in a name, still counts. It ends
-// after the email address or username, or at the first quote before a ">" on its line, or
-// else with its line.
+// after the email address or username, or at the first quote before a ">" on its
+// line, or else with its line.
 const (
 	chatMessageName  = `<received_chat_message`
 	chatMessageAttr  = `\s+[^\s=<>"]+(?:="[^"\n]*"|=[^\s">]*)?`

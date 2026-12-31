@@ -44,6 +44,8 @@ type turn struct {
 	Prompt string `json:"prompt,omitempty"`
 	// PromptID is Devin's ID for that prompt.
 	PromptID string `json:"prompt_id,omitempty"`
+	// PreviousID is the PromptID of the turn before.
+	PreviousID string `json:"previous_id,omitempty"`
 	// Unprompted is true while the turn's prompt was not reported (see
 	// beginUnprompted).
 	Unprompted bool `json:"unprompted,omitempty"`
@@ -103,6 +105,9 @@ func startTurn(sessionRef string, t turn, prompt string) error {
 	existing, _, _ := knownRecords(sessionRef)
 	left, err := settle(sessionRef, prompt)
 	t.LeftPrompt = left
+	if previous := readTurn(sessionRef); previous != nil {
+		t.PreviousID = previous.PromptID
+	}
 	t.Started, t.Prompt, t.Open = time.Now().UTC().Format(time.RFC3339Nano), hashPrompt(prompt), true
 	t.Settled = err == nil || len(existing) == 0 && errors.Is(err, errSessionNotFound)
 	return writeTurn(sessionRef, t)
@@ -118,22 +123,12 @@ func claimPrompt(sessionRef, promptID string) bool {
 	if t := readTurn(sessionRef); t != nil && t.PromptID == promptID {
 		return false
 	}
-	claim, err := os.OpenFile(claimPath(sessionRef, promptID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	claim, err := os.OpenFile(sibling(sessionRef, "."+hashText(promptID)+claimExt), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return !errors.Is(err, os.ErrExist)
 	}
 	_ = claim.Close()
 	return true
-}
-
-func claimPath(sessionRef, promptID string) string {
-	return sibling(sessionRef, "."+hashText(promptID)+claimExt)
-}
-
-// promptClaimed reports whether a turn has started with this prompt.
-func promptClaimed(sessionRef, promptID string) bool {
-	_, err := os.Lstat(claimPath(sessionRef, promptID))
-	return promptID != "" && err == nil
 }
 
 // knownRecords returns the lines already recorded for the session, from the
