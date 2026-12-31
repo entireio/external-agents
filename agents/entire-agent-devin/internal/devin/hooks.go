@@ -160,11 +160,12 @@ func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bo
 		t.ModelReported = model != ""
 		_ = writeTurn(sessionRef, *t)
 	}
-	noted := noteEvent(sessionRef, eventTool, raw, input)
 	// This settles that the session is recorded from hooks. If its messages came
 	// from a store that is only late, nothing would tell which of them are this
-	// turn's.
+	// turn's. The call itself is noted after that: Entire takes what is in the
+	// transcript at the start of a turn for older.
 	_ = syncOpenTurn(sessionRef)
+	noted := noteEvent(sessionRef, eventTool, raw, input)
 	return &protocol.EventJSON{
 		Type: eventTurnStart, SessionID: raw.SessionID, SessionRef: sessionRef, Model: model,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),

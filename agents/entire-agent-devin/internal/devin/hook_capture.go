@@ -254,7 +254,7 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 func madeFromHooks(sessionRef string) bool {
 	return slices.ContainsFunc([]string{transcriptExt, indexExt}, func(ext string) bool {
 		data, err := os.ReadFile(sibling(sessionRef, ext))
-		return err == nil && bytes.Contains(data, []byte(`"`+hookRecordPrefix)) && slices.ContainsFunc(decodeRecords(data), isHookRecord)
+		return err == nil && bytes.Contains(data, []byte(hookRecordPrefix)) && slices.ContainsFunc(decodeRecords(data), isHookRecord)
 	})
 }
 
@@ -263,11 +263,17 @@ const hookRecordPrefix = "hook-"
 // startsTurn reports whether a turn begins with r: with its prompt, or with the
 // notice that it was not reported.
 func startsTurn(r record) bool {
-	return r.Role == roleUser || strings.HasPrefix(r.ID, notice(hookRecordPrefix+eventNoPrompt, "").ID)
+	return r.Role == roleUser || isNoPromptNotice(r)
 }
 
+func isNoPromptNotice(r record) bool {
+	return strings.HasPrefix(r.ID, notice(hookRecordPrefix+eventNoPrompt, "").ID)
+}
+
+// isHookRecord reports whether r was made from a hook event. A session with such
+// a record is recorded from hooks for good.
 func isHookRecord(r record) bool {
-	return strings.HasPrefix(r.ID, hookRecordPrefix)
+	return strings.HasPrefix(r.ID, hookRecordPrefix) || isNoPromptNotice(r)
 }
 
 // recordID names the record of an event. onFile has what is already in the

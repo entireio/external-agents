@@ -1337,3 +1337,23 @@ func TestHookCapture_UnpromptedTurnGoesOnAfterStop(t *testing.T) {
 		t.Errorf("the start of the turn is marked %d times:\n%s", n, got)
 	}
 }
+
+// Entire takes what is in the transcript when a turn starts for older. The tool
+// call that starts a turn is part of it, and so is the file it changed.
+func TestHookCapture_FirstCallOfAnUnpromptedTurnComesAfterItsStart(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	event, err := New().ParseHook(HookNamePostToolUse, []byte(toolPayload("s1", "p1", "write", `{"file_path":"new.txt","content":"x"}`, `{"success":true,"output":"ok"}`)))
+	if err != nil || event == nil || event.Type != eventTurnStart {
+		t.Fatalf("event = %+v, %v", event, err)
+	}
+	start, err := New().GetTranscriptPosition(event.SessionRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	files, _, err := New().ExtractModifiedFiles(event.SessionRef, start)
+	if err != nil || len(files) != 1 || files[0] != "new.txt" {
+		t.Errorf("files changed in the turn = %v, %v", files, err)
+	}
+}
