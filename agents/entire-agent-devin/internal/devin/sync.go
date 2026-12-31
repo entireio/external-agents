@@ -57,8 +57,8 @@ type turn struct {
 	// LeftPrompt is the ID of a message that was left undecided when the turn
 	// started, because it could be the turn's prompt (see leaveForLater).
 	LeftPrompt string `json:"left_prompt,omitempty"`
-	// Ended is when the turn's last hook ran, and EndID the prompt ID it carried,
-	// if the turn could not be recorded then.
+	// EndID identifies the last Stop, even when its prompt never arrived.
+	// Ended records its time if the turn still needs to be synced.
 	Ended string `json:"ended,omitempty"`
 	EndID string `json:"end_id,omitempty"`
 	// ModelReported is true once Entire was told the turn's model.

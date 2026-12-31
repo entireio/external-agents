@@ -24,7 +24,11 @@ const (
 )
 
 var (
-	chatMessageOpen = regexp.MustCompile(`^\s*` + chatMessageName + `(?:(?:` + chatMessageAttr + `)*\s*>` +
+	// A name can contain a false end (a quote followed by >). Prefer
+	// the sender fields that follow it, without crossing into a quoted tag.
+	chatMessageOpen = regexp.MustCompile(`^\s*` + chatMessageName +
+		`(?:\s[^<\n]*?"[ \t]*>[^<\n]*?"\s+git_(?:author_email|username)="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
+		`|(?:` + chatMessageAttr + `)*\s*>` +
 		`|\s[^<]*?\sgit_author_email="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
 		`|\s[^<]*?\sgit_username="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
 		`|\s[^\n]*?"\s*>` +

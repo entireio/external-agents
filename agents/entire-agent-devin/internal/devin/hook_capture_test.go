@@ -1237,6 +1237,7 @@ func TestHookCapture_TurnBeforeAnUnpromptedOneExpires(t *testing.T) {
 		c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"ran"}`))
 	}
 	for name, start := range map[string]func(c *capture){
+		"no tools":       func(*capture) {},
 		"never reported": tool,
 		"reported late": func(c *capture) {
 			tool(c)
@@ -1525,5 +1526,50 @@ func TestHookCapture_DelayedHooksAfterSessionEnd(t *testing.T) {
 				t.Fatalf("resumed session: %+v, %v", event, err)
 			}
 		})
+	}
+}
+
+func TestHookCapture_InterruptedTwiceWithoutSessionStart(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	c.prompt("s1", "p1", "first")
+	for _, step := range []struct {
+		hook, payload string
+		want          int
+	}{
+		{HookNameSessionEnd, `{"session_id":"s1"}`, eventTurnEnd},
+		{HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{}`, `"OUT"`), eventTurnStart},
+		{HookNameSessionEnd, `{"session_id":"s1"}`, eventTurnEnd},
+	} {
+		event, err := New().ParseHook(step.hook, []byte(step.payload))
+		if err != nil || event == nil || event.Type != step.want {
+			t.Fatalf("%s: %+v, %v", step.hook, event, err)
+		}
+	}
+}
+
+func TestHookCapture_StopOnlyTurnLateHooks(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "first")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	stop := stopPayload("s1", "p2", "second")
+	c.send(HookNameStop, stop)
+	late := func(hook, payload string) {
+		t.Helper()
+		event, err := New().ParseHook(hook, []byte(payload))
+		if err != nil || event != nil {
+			t.Errorf("late %s: %+v, %v", hook, event, err)
+		}
+	}
+	late(HookNameStop, stop)
+	late(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{}`, `"OUT"`))
+	for _, id := range []string{"p3", "p4"} {
+		c.prompt("s1", id, "next")
+		late(HookNameStop, stop)
+		if turn := readTurn(ref); turn == nil || !turn.Open || turn.PromptID != id {
+			t.Errorf("late Stop closed %s: %+v", id, turn)
+		}
+		c.send(HookNameStop, stopPayload("s1", id, "done"))
 	}
 }

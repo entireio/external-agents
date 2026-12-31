@@ -254,11 +254,22 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 func madeFromHooks(sessionRef string) bool {
 	return slices.ContainsFunc([]string{transcriptExt, indexExt}, func(ext string) bool {
 		data, err := os.ReadFile(sibling(sessionRef, ext))
-		return err == nil && bytes.Contains(data, []byte(hookRecordPrefix)) && slices.ContainsFunc(decodeRecords(data), isHookRecord)
+		return err == nil && bytes.Contains(data, []byte("hook")) && slices.ContainsFunc(decodeRecords(data), isHookRecord)
 	})
 }
 
 const hookRecordPrefix = "hook-"
+
+// Even when only Stop arrived, the hook notice identifies the turn.
+func seenHookTurn(records []record, promptID string) bool {
+	id := notice("hooks-"+hashText(promptID), "").ID
+	return slices.ContainsFunc(records, func(r record) bool { return r.ID == id })
+}
+
+func isHookTurnNotice(r record) bool {
+	suffix, ok := strings.CutPrefix(r.ID, notice("hooks-", "").ID)
+	return ok && len(suffix) == 16 // hashText, unlike the saved and expired notices
+}
 
 // startsTurn reports whether a turn begins with r: with its prompt, or with the
 // notice that it was not reported.
@@ -273,7 +284,7 @@ func isNoPromptNotice(r record) bool {
 // isHookRecord reports whether r was made from a hook event. A session with such
 // a record is recorded from hooks for good.
 func isHookRecord(r record) bool {
-	return strings.HasPrefix(r.ID, hookRecordPrefix) || isNoPromptNotice(r)
+	return strings.HasPrefix(r.ID, hookRecordPrefix) || isNoPromptNotice(r) || isHookTurnNotice(r)
 }
 
 // recordID names the record of an event. onFile has what is already in the

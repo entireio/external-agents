@@ -129,8 +129,13 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		// the turn its checkpoint.
 		event.Model = latestModel(raw.SessionID)
 		_ = noteEvent(ref, eventReply, raw, input)
-		if t := readTurn(ref); t != nil && raw.PromptID != "" && t.PromptID != raw.PromptID && t.PreviousID == raw.PromptID {
-			return nil, nil // a late copy, for the turn before the current one
+		if t := readTurn(ref); t != nil && raw.PromptID != "" && t.PromptID != raw.PromptID && t.EndID != raw.PromptID {
+			// A late Stop can be several turns old, including one for
+			// which only Stop arrived. Keep its reply but leave this turn alone.
+			records, _, _ := knownRecords(ref)
+			if t.PreviousID == raw.PromptID || seenHookTurn(records, raw.PromptID) {
+				return nil, nil
+			}
 		}
 		if !endTurn(ref, raw.PromptID) {
 			return nil, nil // another copy of this hook reported it
@@ -166,6 +171,7 @@ func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bo
 	if !locked || !missesPrompt(sessionRef, raw) || !claimPrompt(sessionRef, raw.PromptID) {
 		return nil
 	}
+	_ = os.Remove(sibling(sessionRef, closedExt))
 	_ = startTurn(sessionRef, turn{Unprompted: true, PromptID: raw.PromptID}, "")
 	_ = expireTurns(sessionRef, true)
 	_ = noteEvent(sessionRef, eventNoPrompt, raw, input)
@@ -206,7 +212,7 @@ func missesPrompt(sessionRef string, raw hookPayload) bool {
 	}
 	fromHooks, fromStore := recordSources(records)
 	if fromHooks || fromStore {
-		return fromHooks
+		return fromHooks && !seenHookTurn(records, raw.PromptID)
 	}
 	stored, err := sessionIsStored(raw.SessionID)
 	return !stored && err == nil
@@ -242,14 +248,14 @@ func modelUpdate(sessionRef, sessionID string, locked bool) *protocol.EventJSON 
 // turn can end twice: another hook may send Devin back to work.
 func endTurn(sessionRef, promptID string) (ended bool) {
 	t := readTurn(sessionRef)
-	endedBefore := t != nil && t.PromptID == promptID && (!t.Open || t.Ended != "" && t.EndID == promptID)
+	endedBefore := t != nil && (t.PromptID == promptID || t.EndID == promptID) && (!t.Open || t.Ended != "" && t.EndID == promptID)
 	before, beforeErr := os.ReadFile(sessionRef)
 	if t == nil {
 		t = &turn{Started: time.Now().UTC().Format(time.RFC3339Nano)}
 		_ = writeTurn(sessionRef, *t)
 	}
 	if syncEndedTurn(sessionRef, promptID) == nil {
-		t.Open = false
+		t.Open, t.EndID = false, promptID
 	} else {
 		t.Open, t.Ended, t.EndID = true, time.Now().UTC().Format(time.RFC3339Nano), promptID
 	}

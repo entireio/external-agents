@@ -40,6 +40,8 @@ func TestPromptText(t *testing.T) {
 		"later one without an end":  {testChatTag + "one" + chatMessageClose + "\n<received_chat_message from=\"Bob\" git_author_email=\"bob@example.com\"\ntwo", "one\n\ntwo"},
 		"first one without an end":  {"<received_chat_message from=\"Ada\" git_author_email=\"ada@example.com\"\nfix it" + chatMessageClose, "fix it"},
 		"quote and bracket in name": {`<received_chat_message from="Ada "x" > y" git_author_email="ada@example.com" id="1">fix it` + chatMessageClose, "fix it"},
+		"false end in name":         {`<received_chat_message from="a">b" git_author_email="x@y.com">fix`, "fix"},
+		"false end, username":       {`<received_chat_message from="a">b" git_username="alice">fix`, "fix"},
 		"line break in name":        {"<received_chat_message from=\"Ada\nL\" git_author_email=\"ada@example.com\">fix it" + chatMessageClose, "fix it"},
 		"later line break in name":  {testChatTag + "one" + chatMessageClose + "<received_chat_message from=\"Ada\nL\" git_author_email=\"ada@example.com\">two" + chatMessageClose, "one\n\ntwo"},
 		"multiline cut short":       {testChatTag + "one" + chatMessageClose + "<received_chat_message from=\"Ada\nL\" git_author_email=\"ada@example.com\"\ntwo", "one\n\ntwo"},

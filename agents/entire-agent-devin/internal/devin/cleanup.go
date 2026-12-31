@@ -250,7 +250,9 @@ func expireTurns(sessionRef string, prompted bool) error {
 		turn, ended = nil, time.Time{}
 	}
 	for i, r := range records {
-		if startsTurn(r) {
+		// A Stop alone has no prompt. Its hook notice starts a turn unless
+		// the prompt or missing-prompt notice already did so.
+		if startsTurn(r) || isHookTurnNotice(r) && (i == 0 || !startsTurn(records[i-1])) {
 			end()
 		}
 		if hasContent(records[i : i+1]) {
