@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.14.2-nightly.202612240615.360fff117",
+  "checkpoint_id": "01MB76X2YC3480Y8WF9K5ZN83D",
+  "strategy": "manual-commit",
+  "branch": "peyton/devin-cloud-prompt",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "agents/entire-agent-devin/internal/devin/chat_message.go",
+    "agents/entire-agent-devin/internal/devin/chat_message_test.go",
+    "agents/entire-agent-devin/internal/devin/hook_capture_test.go",
+    "agents/entire-agent-devin/internal/devin/hooks.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 2820,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 712358,
+    "output_tokens": 1326,
+    "api_call_count": 6
+  },
+  "redaction": {
+    "replacements": 26,
+    "layers": {
+      "betterleaks": 48,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 1,
+      "credentialed_uri": 12,
+      "entropy": 19,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "09254b01c48b44604d166a37a443ce9a417fed4b"
+  ]
+}
