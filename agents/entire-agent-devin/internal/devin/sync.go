@@ -46,6 +46,9 @@ type turn struct {
 	PromptID string `json:"prompt_id,omitempty"`
 	// PreviousID is the PromptID of the turn before.
 	PreviousID string `json:"previous_id,omitempty"`
+	// PreviousEndID identifies a Stop whose prompt hook never arrived.
+	// Store-backed sessions have no hook notice to identify a late copy.
+	PreviousEndID string `json:"previous_end_id,omitempty"`
 	// Unprompted is true while the turn's prompt was not reported (see
 	// startMissedTurn).
 	Unprompted bool `json:"unprompted,omitempty"`
@@ -107,6 +110,9 @@ func startTurn(sessionRef string, t turn, prompt string) error {
 	t.LeftPrompt = left
 	if previous := readTurn(sessionRef); previous != nil {
 		t.PreviousID = previous.PromptID
+		if previous.EndID != previous.PromptID {
+			t.PreviousEndID = previous.EndID
+		}
 	}
 	t.Started, t.Prompt, t.Open = time.Now().UTC().Format(time.RFC3339Nano), hashPrompt(prompt), true
 	t.Settled = err == nil || len(existing) == 0 && errors.Is(err, errSessionNotFound)

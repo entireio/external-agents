@@ -136,7 +136,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 			// A late Stop can be several turns old, including one for
 			// which only Stop arrived. Keep its reply but leave this turn alone.
 			records, _, _ := knownRecords(ref)
-			if t.PreviousID == raw.PromptID || seenHookTurn(records, raw.PromptID) {
+			if t.PreviousID == raw.PromptID || t.PreviousEndID == raw.PromptID || seenHookTurn(records, raw.PromptID) {
 				return nil, nil
 			}
 		}

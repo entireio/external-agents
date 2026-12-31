@@ -1672,3 +1672,26 @@ func TestHookCapture_PromptAfterNextTurnExpiresSeparately(t *testing.T) {
 	c.prompt("s1", "p3", "next")
 	wantText(t, visible(t, readString(t, ref)), []string{"SECOND", "YOUNGER"}, []string{"OUT", "LATE"})
 }
+
+func TestHookCapture_StoreBackedLateStopAfterMissedPrompt(t *testing.T) {
+	dir := dataDir(t)
+	c := newRepo(t)
+	db := newStore(t, dir, "cli")
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.prompt("s1", "p1", "first")
+	first := []string{userMsg("u1", "first"), assistantMsg("a1", "one")}
+	putChain(t, db, "s1", first...)
+	c.send(HookNameStop, stopPayload("s1", "p1", "one"))
+	putChain(t, db, "s1", append(first, userMsg("u2", "second"), assistantMsg("a2", "two"))...)
+	c.send(HookNameStop, stopPayload("s1", "p2", "two"))
+	c.prompt("s1", "p3", "third")
+	for _, payload := range []string{stopPayload("s1", "p1", "one"), stopPayload("s1", "p2", "two")} {
+		event, err := New().ParseHook(HookNameStop, []byte(payload))
+		if err != nil || event != nil {
+			t.Errorf("late stop: %+v, %v", event, err)
+		}
+		if turn := readTurn(ref); turn == nil || !turn.Open || turn.PromptID != "p3" {
+			t.Fatalf("late stop closed third turn: %+v", turn)
+		}
+	}
+}
