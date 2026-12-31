@@ -816,6 +816,7 @@ func TestNoteEvent_RefusesALink(t *testing.T) {
 	if err := os.Symlink(other, sibling(ref, eventsExt)); err != nil {
 		t.Skip(err)
 	}
+	c.prompt("s1", "p1", "ask")
 	_, err := New().ParseHook(HookNamePostToolUse, []byte(toolPayload("s1", "p1", "exec", `{}`, `"OUT"`)))
 	if data := readString(t, other); err == nil || data != "" {
 		t.Errorf("wrote %q through a link: %v", data, err)
@@ -1355,5 +1356,95 @@ func TestHookCapture_FirstCallOfAnUnpromptedTurnComesAfterItsStart(t *testing.T)
 	files, _, err := New().ExtractModifiedFiles(event.SessionRef, start)
 	if err != nil || len(files) != 1 || files[0] != "new.txt" {
 		t.Errorf("files changed in the turn = %v, %v", files, err)
+	}
+}
+
+// Entire's hooks can be installed twice, and the second copy of one can be late.
+// It must not close the turn that started since: Entire links commits only
+// during a turn.
+func TestHookCapture_LateCopyOfAStopLeavesTheNextTurnOpen(t *testing.T) {
+	for name, start := range map[string]func(c *capture){
+		"prompted": func(c *capture) { c.prompt("s1", "p2", "next") },
+		"unprompted": func(c *capture) {
+			c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `"OUT"`))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "first")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done one"))
+			start(c)
+			event, err := New().ParseHook(HookNameStop, []byte(stopPayload("s1", "p1", "done one")))
+			if err != nil || event != nil {
+				t.Errorf("late copy: event = %+v, %v", event, err)
+			}
+			if turn := readTurn(ref); turn == nil || !turn.Open || turn.PromptID != "p2" {
+				t.Errorf("turn = %+v", turn)
+			}
+			event, err = New().ParseHook(HookNameStop, []byte(stopPayload("s1", "p2", "done two")))
+			if err != nil || event == nil || event.Type != eventTurnEnd {
+				t.Errorf("end of the turn: event = %+v, %v", event, err)
+			}
+			if n := strings.Count(visible(t, readString(t, ref)), "done one"); n != 1 {
+				t.Errorf("the reply is there %d times", n)
+			}
+		})
+	}
+}
+
+// A turn known only from its end is not reported as started. So Entire next
+// finishes the checkpoints of the turn before, which must still have its content.
+func TestHookCapture_TurnWithoutToolsKeepsUnfinishedCheckpoints(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "OLD")
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(c.repo, ".git", "entire-sessions", "s1.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"turn_checkpoint_ids":["a"],"checkpoint_transcript_start":4}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backdate(t, ref, 25*time.Hour)
+	c.send(HookNameStop, stopPayload("s1", "p2", "NEW"))
+	wantText(t, visible(t, readString(t, ref)), []string{"OLD", "NEW"}, []string{"missing here"})
+}
+
+// A hook that cannot note its event must not cost the turn or the prompt.
+func TestHookCapture_UnpromptedTurnWhoseEventsCannotBeNoted(t *testing.T) {
+	dataDir(t)
+	newRepo(t)
+	ref, err := sessionRefForID("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := sibling(ref, eventsExt)
+	if err := os.MkdirAll(events, 0o700); err != nil { // in the way of the file
+		t.Fatal(err)
+	}
+	event, err := New().ParseHook(HookNamePostToolUse, []byte(toolPayload("s1", "p1", "exec", `{"command":"x"}`, `"OUT"`)))
+	if err != nil || event == nil || event.Type != eventTurnStart {
+		t.Fatalf("event = %+v, %v; Entire is told only without an error", event, err)
+	}
+	if problem := readString(t, filepath.Join(filepath.Dir(ref), problemFile)); !strings.Contains(problem, "tool call") {
+		t.Errorf("problem = %s", problem)
+	}
+
+	late := []byte(`{"session_id":"s1","prompt_id":"p1","prompt":"LATE"}`)
+	if _, err := New().ParseHook(HookNameUserPromptSubmit, late); err == nil {
+		t.Error("the prompt is lost without an error")
+	}
+	if err := os.Remove(events); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New().ParseHook(HookNameUserPromptSubmit, late); err != nil {
+		t.Fatal(err)
+	}
+	if got := readString(t, events); !strings.Contains(got, "LATE") {
+		t.Errorf("the second copy did not recover the prompt: %s", got)
 	}
 }

@@ -98,15 +98,14 @@ func writeTurn(sessionRef string, t turn) error {
 	return atomicWriteFile(sibling(sessionRef, turnExt), data, 0o600)
 }
 
-// startTurn settles what came before the turn that prompt starts, and opens it.
-func startTurn(sessionRef, prompt, promptID string) error {
+// startTurn settles what came before turn t, which prompt starts, and opens it.
+func startTurn(sessionRef string, t turn, prompt string) error {
 	existing, _, _ := knownRecords(sessionRef)
 	left, err := settle(sessionRef, prompt)
-	return writeTurn(sessionRef, turn{
-		LeftPrompt: left,
-		Started:    time.Now().UTC().Format(time.RFC3339Nano), Prompt: hashPrompt(prompt), PromptID: promptID, Open: true,
-		Settled: err == nil || len(existing) == 0 && errors.Is(err, errSessionNotFound),
-	})
+	t.LeftPrompt = left
+	t.Started, t.Prompt, t.Open = time.Now().UTC().Format(time.RFC3339Nano), hashPrompt(prompt), true
+	t.Settled = err == nil || len(existing) == 0 && errors.Is(err, errSessionNotFound)
+	return writeTurn(sessionRef, t)
 }
 
 // claimPrompt reports whether this is the first hook to report a prompt. Entire's
@@ -119,12 +118,22 @@ func claimPrompt(sessionRef, promptID string) bool {
 	if t := readTurn(sessionRef); t != nil && t.PromptID == promptID {
 		return false
 	}
-	claim, err := os.OpenFile(sibling(sessionRef, "."+hashText(promptID)+claimExt), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	claim, err := os.OpenFile(claimPath(sessionRef, promptID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return !errors.Is(err, os.ErrExist)
 	}
 	_ = claim.Close()
 	return true
+}
+
+func claimPath(sessionRef, promptID string) string {
+	return sibling(sessionRef, "."+hashText(promptID)+claimExt)
+}
+
+// promptClaimed reports whether a turn has started with this prompt.
+func promptClaimed(sessionRef, promptID string) bool {
+	_, err := os.Lstat(claimPath(sessionRef, promptID))
+	return promptID != "" && err == nil
 }
 
 // knownRecords returns the lines already recorded for the session, from the

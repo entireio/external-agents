@@ -84,8 +84,8 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		return nil, err
 	}
 	if hookName == HookNamePostToolUse {
-		if event, err := startMissedTurn(ref, raw, input, locked); event != nil {
-			return event, err
+		if event := startMissedTurn(ref, raw, input, locked); event != nil {
+			return event, nil
 		}
 		return modelUpdate(ref, raw.SessionID, locked), noteEvent(ref, eventTool, raw, input)
 	}
@@ -106,15 +106,18 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 			// Another copy of this hook reported it, or it comes after the tool call
 			// that started its turn. Then only the transcript lacks it.
 			if t := readTurn(ref); t != nil && t.Unprompted && t.PromptID == raw.PromptID {
+				if err := noteEvent(ref, eventPrompt, raw, input); err != nil {
+					return nil, err // the turn still lacks it, so another copy can report it
+				}
 				t.Unprompted, t.Prompt = false, hashPrompt(raw.Prompt)
-				return nil, errors.Join(writeTurn(ref, *t), noteEvent(ref, eventPrompt, raw, input))
+				return nil, writeTurn(ref, *t)
 			}
 			return nil, nil
 		}
 		_ = os.Remove(sibling(ref, closedExt))
 		event.Prompt = raw.Prompt
 		event.Model = latestModel(raw.SessionID)
-		_ = startTurn(ref, raw.Prompt, raw.PromptID)
+		_ = startTurn(ref, turn{PromptID: raw.PromptID}, raw.Prompt)
 		_ = expireTurns(ref, true)
 		_ = noteEvent(ref, eventPrompt, raw, input)
 		sweepSessions(ref, false)
@@ -122,8 +125,13 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		// Devin's payloads do not name the model. A missing model must not cost
 		// the turn its checkpoint.
 		event.Model = latestModel(raw.SessionID)
-		_ = beginUnprompted(ref, raw, input, locked) // if the turn ran no tools
+		if beginUnprompted(ref, raw, locked) { // the turn ran no tools
+			_ = noteEvent(ref, eventNoPrompt, raw, input)
+		}
 		_ = noteEvent(ref, eventReply, raw, input)
+		if t := readTurn(ref); t != nil && t.PromptID != raw.PromptID && promptClaimed(ref, raw.PromptID) {
+			return nil, nil // a late copy, for a turn before the current one
+		}
 		if !endTurn(ref, raw.PromptID) {
 			return nil, nil // another copy of this hook reported it
 		}
@@ -151,10 +159,12 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 
 // startMissedTurn starts the turn a tool call belongs to if its prompt was never
 // reported, and notes the call.
-func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bool) (*protocol.EventJSON, error) {
-	if !beginUnprompted(sessionRef, raw, input, locked) {
-		return nil, nil
+func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bool) *protocol.EventJSON {
+	if !beginUnprompted(sessionRef, raw, locked) {
+		return nil
 	}
+	_ = expireTurns(sessionRef, true)
+	_ = noteEvent(sessionRef, eventNoPrompt, raw, input)
 	model := latestModel(raw.SessionID)
 	if t := readTurn(sessionRef); t != nil {
 		t.ModelReported = model != ""
@@ -165,11 +175,14 @@ func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bo
 	// turn's. The call itself is noted after that: Entire takes what is in the
 	// transcript at the start of a turn for older.
 	_ = syncOpenTurn(sessionRef)
-	noted := noteEvent(sessionRef, eventTool, raw, input)
+	if err := noteEvent(sessionRef, eventTool, raw, input); err != nil {
+		// An error would keep the event from Entire, and nothing reports it again.
+		_ = reportProblem(sessionRef, "a tool call could not be recorded: "+err.Error())
+	}
 	return &protocol.EventJSON{
 		Type: eventTurnStart, SessionID: raw.SessionID, SessionRef: sessionRef, Model: model,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
-	}, noted
+	}
 }
 
 // beginUnprompted begins the turn of a hook if no hook reported its prompt, and
@@ -178,7 +191,10 @@ func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bo
 // so the turn is worth having without its prompt. A transcript made from Devin's
 // store has the prompt, and a hook can come from a turn that began before Entire
 // was set up, so this is only for sessions recorded from hooks.
-func beginUnprompted(sessionRef string, raw hookPayload, input []byte, locked bool) bool {
+//
+// Old turns may expire only if Entire is told that the turn starts. Else it
+// finishes the last turn's checkpoints next, from what is in the transcript.
+func beginUnprompted(sessionRef string, raw hookPayload, locked bool) bool {
 	if raw.PromptID == "" || !locked {
 		return false
 	}
@@ -191,13 +207,7 @@ func beginUnprompted(sessionRef string, raw hookPayload, input []byte, locked bo
 	if !claimPrompt(sessionRef, raw.PromptID) {
 		return false
 	}
-	_ = startTurn(sessionRef, "", raw.PromptID)
-	if t := readTurn(sessionRef); t != nil {
-		t.Unprompted = true
-		_ = writeTurn(sessionRef, *t)
-	}
-	_ = expireTurns(sessionRef, true)
-	_ = noteEvent(sessionRef, eventNoPrompt, raw, input)
+	_ = startTurn(sessionRef, turn{Unprompted: true, PromptID: raw.PromptID}, "")
 	return true
 }
 

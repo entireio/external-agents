@@ -14,18 +14,20 @@ import (
 // address into checkpoints.
 //
 // The format may change, and what goes in unescaped is unknown. So a tag whose
-// attributes cannot be read, as with quotes in a name, still counts: it ends at
-// the first quote before a ">" on its line.
+// attributes cannot be read, as with quotes in a name, still counts. It ends
+// after the email address, or at the first quote before a ">" on its line, or
+// else with its line.
 const (
-	chatMessageAttr  = `\s+[^\s=>"]+(?:="[^"\n]*"|=[^\s">]*)?`
-	chatMessageOpen  = `<received_chat_message(?:(?:` + chatMessageAttr + `)*\s*>|\s[^\n]*?"\s*>)`
+	chatMessageName  = `<received_chat_message`
+	chatMessageAttr  = `\s+[^\s=<>"]+(?:="[^"\n]*"|=[^\s">]*)?`
 	chatMessageClose = `</received_chat_message>`
 )
 
 var (
-	// The first tag may even have no end. Its line then goes with it.
-	chatMessageStart  = regexp.MustCompile(`^\s*(?:` + chatMessageOpen + `|<received_chat_message\s[^\n]*)`)
-	chatMessageNext   = regexp.MustCompile(`\s*(?:` + chatMessageClose + `\s*)?` + chatMessageOpen + `\s*`)
+	chatMessageOpen = regexp.MustCompile(`^\s*` + chatMessageName + `(?:(?:` + chatMessageAttr + `)*\s*>` +
+		`|\s[^<]*?\sgit_author_email="[^"\n]*"[^\n<]*?>` +
+		`|\s[^\n]*?"\s*>` +
+		`|\s[^\n]*)`)
 	chatMessageSender = regexp.MustCompile(`\s(?:git_author_email|git_username)=`)
 )
 
@@ -33,17 +35,32 @@ var (
 // Messages sent together are separated by an empty line. A prompt that does not
 // start with a tag is returned as it is, even if it mentions one.
 func promptText(prompt string) string {
-	start := chatMessageStart.FindStringIndex(prompt)
-	if start == nil {
+	tag := chatMessageOpen.FindString(prompt)
+	if tag == "" {
 		return prompt
 	}
-	// A later tag starts another message if it follows the end of one or names a
-	// sender. Any other is part of what the user wrote.
-	text := chatMessageNext.ReplaceAllStringFunc(prompt[start[1]:], func(tag string) string {
-		if strings.Contains(tag, chatMessageClose) || chatMessageSender.MatchString(tag) {
-			return "\n\n"
+	var messages []string
+	text := prompt[len(tag):]
+	for from := 0; ; {
+		next := strings.Index(text[from:], chatMessageName)
+		if next < 0 {
+			break
 		}
-		return tag
-	})
-	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), chatMessageClose))
+		next += from
+		from = next + len(chatMessageName)
+		tag := chatMessageOpen.FindString(text[next:])
+		// A tag starts another message if it follows the end of one, or comes
+		// later than that and names a sender. Any other is part of what the user
+		// wrote, except right at the start.
+		before := strings.TrimSpace(text[:next])
+		message, ended := strings.CutSuffix(before, chatMessageClose)
+		sender := chatMessageSender.MatchString(tag)
+		if tag == "" || !ended && (!sender || before != "" && !strings.Contains(before, chatMessageClose)) {
+			continue
+		}
+		messages = append(messages, strings.TrimSpace(message))
+		text, from = text[next+len(tag):], 0
+	}
+	messages = append(messages, strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), chatMessageClose)))
+	return strings.TrimSpace(strings.Join(messages, "\n\n"))
 }

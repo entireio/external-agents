@@ -34,6 +34,14 @@ func TestPromptText(t *testing.T) {
 		"unquoted attribute":        {`<received_chat_message email=ada@example.com>fix it` + chatMessageClose, "fix it"},
 		"tag without an end":        {"<received_chat_message email=\"ada@example.com\"\nfix it", "fix it"},
 		"later unusual one":         {testChatTag + "one" + chatMessageClose + `<received_chat_message from="A "B" C" e="ada@example.com">two` + chatMessageClose, "one\n\ntwo"},
+		"whole tag quoted":          {testChatTag + "how do I parse " + testChatTag + "hi" + chatMessageClose + " in Go?" + chatMessageClose, "how do I parse " + testChatTag + "hi" + chatMessageClose + " in Go?"},
+		"start of a tag quoted":     {testChatTag + `why is <received_chat_message git_username="y"> in my log?` + chatMessageClose, `why is <received_chat_message git_username="y"> in my log?`},
+		"tag in a tag":              {testChatTag + testChatTag + "fix it" + chatMessageClose, "fix it"},
+		"later one without an end":  {testChatTag + "one" + chatMessageClose + "\n<received_chat_message from=\"Bob\" git_author_email=\"bob@example.com\"\ntwo", "one\n\ntwo"},
+		"first one without an end":  {"<received_chat_message from=\"Ada\" git_author_email=\"ada@example.com\"\nfix it" + chatMessageClose, "fix it"},
+		"quote and bracket in name": {`<received_chat_message from="Ada "x" > y" git_author_email="ada@example.com" id="1">fix it` + chatMessageClose, "fix it"},
+		"line break in name":        {"<received_chat_message from=\"Ada\nL\" git_author_email=\"ada@example.com\">fix it" + chatMessageClose, "fix it"},
+		"later line break in name":  {testChatTag + "one" + chatMessageClose + "<received_chat_message from=\"Ada\nL\" git_author_email=\"ada@example.com\">two" + chatMessageClose, "one\n\ntwo"},
 		"html in the text":          {testChatTag + "add <a href=\"x\">y</a>" + chatMessageClose, "add <a href=\"x\">y</a>"},
 	} {
 		if got := promptText(tc.in); got != tc.want {
