@@ -42,6 +42,7 @@ func TestPromptText(t *testing.T) {
 		"quote and bracket in name": {`<received_chat_message from="Ada "x" > y" git_author_email="ada@example.com" id="1">fix it` + chatMessageClose, "fix it"},
 		"brackets in name":          {`<received_chat_message from="a <"x"> b" git_author_email="ada@example.com">hi` + chatMessageClose, "hi"},
 		"logs after bot":            {"<received_chat_message from=\"Bot\" source=\"slack\">Please fix this:\ngit log shows git_author_email=\"x@y.z\"\nthanks" + chatMessageClose, "Please fix this:\ngit log shows git_author_email=\"x@y.z\"\nthanks"},
+		"quoted Git key":            {`<received_chat_message from="Ann">unset "git_author_email=" please` + chatMessageClose, `unset "git_author_email=" please`},
 		"logs after name":           {testChatTag + "one" + chatMessageClose + `<received_chat_message from="Bot">set "a" git_username="bob" > out` + chatMessageClose, "one\n\n" + `set "a" git_username="bob" > out`},
 		"sender in body":            {testChatTag + "set \"a\" git_username=\"bob\"\nthen run it" + chatMessageClose, "set \"a\" git_username=\"bob\"\nthen run it"},
 		"sender in second body":     {testChatTag + "one" + chatMessageClose + testChatTag + `add "x" git_username="y" > out.txt` + chatMessageClose, "one\n\n" + `add "x" git_username="y" > out.txt`},

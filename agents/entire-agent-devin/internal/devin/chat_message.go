@@ -28,11 +28,11 @@ func openingTag(text string) string {
 		return ""
 	}
 	if tag := chatHeader.FindString(text); tag != "" {
-		if !strings.HasPrefix(tag, chatMessageName+` from="`) || strings.Count(tag, `"`) != 2 {
+		if !strings.HasPrefix(tag, chatMessageName+` from="`) || !strings.HasSuffix(tag, `">`) || strings.Count(tag, `"`) != 2 {
 			return tag
 		}
 		tail, fields, quoted := strings.Cut(text[len(tag):], `"`)
-		if !quoted || strings.ContainsAny(tail, "<>\n") || !strings.HasPrefix(strings.TrimSpace(fields), "git_") {
+		if !quoted || strings.ContainsAny(tail, "<>\n") || !strings.HasPrefix(fields, " git_") {
 			return tag
 		}
 	}
