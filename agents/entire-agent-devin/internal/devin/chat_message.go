@@ -30,6 +30,11 @@ var (
 		`|\s(?s:.*?)\sgit_username="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
 		`|\s[^\n]*?"\s*>` +
 		`|\s[^\n]*)`)
+	// Only a final from attribute can be cut short by an unescaped ">.
+	// Its continuation must finish the name and lead straight into sender
+	// fields, not cross a line, another tag or a quoted string in the body.
+	finalName         = regexp.MustCompile(`\sfrom="[^"\n]*"\s*>$`)
+	nameTail          = regexp.MustCompile(`^[^"<>\n]*"[ \t]+git_(?:author_email|username)="`)
 	chatMessageSender = regexp.MustCompile(`\s(?:git_author_email|git_username)=`)
 )
 
@@ -37,7 +42,7 @@ var (
 // recovery to this message so quoted tags cannot supply sender attributes.
 func openingTag(text string) string {
 	tag := chatMessageOpen.FindString(text)
-	if tag != "" && (chatMessageSender.MatchString(tag) || !strings.Contains(tag, ` from="`)) {
+	if tag != "" && (!finalName.MatchString(tag) || !nameTail.MatchString(text[len(tag):])) {
 		return tag
 	}
 	start := strings.Index(text, chatMessageName)

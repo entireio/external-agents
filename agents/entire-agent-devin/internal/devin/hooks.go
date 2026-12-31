@@ -172,7 +172,8 @@ func recordEarlierPrompt(ref string, raw hookPayload, input []byte) (bool, error
 	if raw.PromptID == "" {
 		return false, nil
 	}
-	if t := readTurn(ref); t != nil && t.Open && t.PromptID == raw.PromptID {
+	t := readTurn(ref)
+	if t != nil && t.Open && t.PromptID == raw.PromptID {
 		return false, nil // claimPrompt handles the current turn
 	}
 	records, _, err := knownRecords(ref)
@@ -194,7 +195,10 @@ func recordEarlierPrompt(ref string, raw hookPayload, input []byte) (bool, error
 		}
 	}
 	if !seen {
-		return false, nil
+		// Store-backed turns have no hook notice. The database supplies
+		// the text, and a Stop already recorded for this ID ends the turn.
+		ended := t != nil && (t.EndID == raw.PromptID || t.PreviousEndID == raw.PromptID)
+		return ended, nil
 	}
 	if err := noteEvent(ref, eventLatePrompt, raw, input); err != nil {
 		return true, err

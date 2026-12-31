@@ -1684,7 +1684,19 @@ func TestHookCapture_StoreBackedLateStopAfterMissedPrompt(t *testing.T) {
 	c.send(HookNameStop, stopPayload("s1", "p1", "one"))
 	putChain(t, db, "s1", append(first, userMsg("u2", "second"), assistantMsg("a2", "two"))...)
 	c.send(HookNameStop, stopPayload("s1", "p2", "two"))
+	latePrompt := func() {
+		t.Helper()
+		event, err := New().ParseHook(HookNameUserPromptSubmit, []byte(`{"session_id":"s1","prompt_id":"p2","prompt":"second"}`))
+		if err != nil || event != nil {
+			t.Fatalf("reopened the second turn: %+v, %v", event, err)
+		}
+	}
+	latePrompt()
+	if turn := readTurn(ref); turn == nil || turn.Open {
+		t.Fatalf("expected a closed turn: %+v", turn)
+	}
 	c.prompt("s1", "p3", "third")
+	latePrompt()
 	for _, payload := range []string{stopPayload("s1", "p1", "one"), stopPayload("s1", "p2", "two")} {
 		event, err := New().ParseHook(HookNameStop, []byte(payload))
 		if err != nil || event != nil {
