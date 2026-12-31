@@ -317,7 +317,7 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 			records = append(records, record{ID: id, Timestamp: at, Role: roleUser, Text: e.Text})
 			mark()
 		case eventNoPrompt:
-			records = append(records, notice(id, "This turn's prompt was not reported before its first tool ran. If Devin reported it later, it follows below."))
+			records = append(records, notice(id, "This turn's prompt was not reported when it started. If Devin reported it later, it follows below."))
 			mark()
 		case eventTool:
 			mark()

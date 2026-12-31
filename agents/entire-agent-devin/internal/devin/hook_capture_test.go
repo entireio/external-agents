@@ -1189,7 +1189,7 @@ func TestHookCapture_PromptNeverReported(t *testing.T) {
 	}
 	got := visible(t, readString(t, ref))
 	wantText(t, got, []string{"first", "done one", "late", "one", "two", "done two"}, nil)
-	if n := strings.Count(got, "prompt was not reported before its first tool ran"); n != 1 {
+	if n := strings.Count(got, "prompt was not reported when it started"); n != 1 {
 		t.Errorf("the missing prompt is noted %d times:\n%s", n, got)
 	}
 }
@@ -1222,28 +1222,35 @@ func TestHookCapture_PromptReportedLate(t *testing.T) {
 			if n := strings.Count(got, "LATE"); n != 1 {
 				t.Errorf("the prompt is there %d times:\n%s", n, got)
 			}
-			if n := strings.Count(got, "prompt was not reported before its first tool ran"); n != 1 {
+			if n := strings.Count(got, "prompt was not reported when it started"); n != 1 {
 				t.Errorf("the start of the turn is marked %d times:\n%s", n, got)
 			}
 		})
 	}
 }
 
-// A turn whose prompt was not reported before its first tool ran must not keep
+// A turn whose prompt was not reported when it started must not keep
 // the one before it from expiring, whether or not the prompt came later.
 func TestHookCapture_TurnBeforeAnUnpromptedOneExpires(t *testing.T) {
-	for name, late := range map[string]bool{"never reported": false, "reported late": true} {
+	tool := func(c *capture) {
+		c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"ran"}`))
+	}
+	for name, start := range map[string]func(c *capture){
+		"never reported": tool,
+		"reported late": func(c *capture) {
+			tool(c)
+			c.send(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`)
+		},
+		"no tools": func(*capture) {},
+	} {
 		t.Run(name, func(t *testing.T) {
 			dataDir(t)
 			c := newRepo(t)
 			ref := c.prompt("s1", "p1", "OLD")
 			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
 			backdate(t, ref, 13*time.Hour)
-			c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"YOUNGER"}`))
-			if late {
-				c.send(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`)
-			}
-			c.send(HookNameStop, stopPayload("s1", "p2", "done"))
+			start(c)
+			c.send(HookNameStop, stopPayload("s1", "p2", "YOUNGER"))
 			backdate(t, ref, 12*time.Hour)
 			c.prompt("s1", "p3", "NEW")
 			if left := c.copies("OLD"); len(left) != 0 {
@@ -1276,4 +1283,22 @@ func TestHookCapture_PromptNeverReportedWithALateStore(t *testing.T) {
 			t.Errorf("model = %q", event.Model)
 		}
 	}
+}
+
+// A store that has the session only after such a turn started must not cost the
+// turn its tool calls: nothing tells which of the messages are the turn's.
+func TestHookCapture_StoreAppearsDuringAnUnpromptedTurn(t *testing.T) {
+	dir := dataDir(t)
+	c := newRepo(t)
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{"command":"x"}`, `{"success":true,"output":"RAN"}`))
+	db := newStore(t, dir, "cli")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "STORED"))
+	ref, err := sessionRefForID("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := New().PrepareTranscript(ref); err != nil { // a commit during the turn
+		t.Fatal(err)
+	}
+	wantText(t, visible(t, readString(t, ref)), []string{"RAN"}, []string{"STORED"})
 }
