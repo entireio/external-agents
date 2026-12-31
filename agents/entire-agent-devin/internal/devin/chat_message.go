@@ -24,23 +24,41 @@ const (
 )
 
 var (
-	// A name can contain a false end (a quote followed by >). Prefer
-	// the sender fields that follow it, without crossing into a quoted tag.
-	chatMessageOpen = regexp.MustCompile(`^\s*` + chatMessageName +
-		`(?:\s[^<\n]*?"[ \t]*>[^<\n]*?"\s+git_(?:author_email|username)="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
-		`|(?:` + chatMessageAttr + `)*\s*>` +
-		`|\s[^<]*?\sgit_author_email="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
-		`|\s[^<]*?\sgit_username="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
+	chatMessageOpen   = regexp.MustCompile(`^\s*` + chatMessageName + `(?:` + chatMessageAttr + `)*\s*>`)
+	brokenChatMessage = regexp.MustCompile(`^\s*` + chatMessageName +
+		`(?:\s(?s:.*?)\sgit_author_email="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
+		`|\s(?s:.*?)\sgit_username="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
 		`|\s[^\n]*?"\s*>` +
 		`|\s[^\n]*)`)
 	chatMessageSender = regexp.MustCompile(`\s(?:git_author_email|git_username)=`)
 )
 
+// Trust a complete sender tag before considering malformed names. Limit
+// recovery to this message so quoted tags cannot supply sender attributes.
+func openingTag(text string) string {
+	tag := chatMessageOpen.FindString(text)
+	if tag != "" && (chatMessageSender.MatchString(tag) || !strings.Contains(tag, ` from="`)) {
+		return tag
+	}
+	start := strings.Index(text, chatMessageName)
+	if start < 0 {
+		return ""
+	}
+	offset := start + len(chatMessageName)
+	rest, _, _ := strings.Cut(text[offset:], chatMessageClose)
+	rest, _, _ = strings.Cut(rest, chatMessageName)
+	recovered := brokenChatMessage.FindString(text[:offset+len(rest)])
+	if tag != "" && !chatMessageSender.MatchString(recovered) {
+		return tag
+	}
+	return recovered
+}
+
 // promptText returns what the user wrote, without the tags of a cloud session.
 // Messages sent together are separated by an empty line. A prompt that does not
 // start with a tag is returned as it is, even if it mentions one.
 func promptText(prompt string) string {
-	tag := chatMessageOpen.FindString(prompt)
+	tag := openingTag(prompt)
 	if tag == "" {
 		return prompt
 	}
@@ -53,7 +71,7 @@ func promptText(prompt string) string {
 		}
 		next += from
 		from = next + len(chatMessageName)
-		tag := chatMessageOpen.FindString(text[next:])
+		tag := openingTag(text[next:])
 		// A tag starts another message if it follows the end of one, or comes
 		// later than that and names a sender. Any other is part of what the user
 		// wrote, except right at the start or if no message has an end.

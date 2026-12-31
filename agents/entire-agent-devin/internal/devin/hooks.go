@@ -105,6 +105,9 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		_ = syncBeforeTurn(ref, "")
 		_ = expireTurns(ref, false)
 	case HookNameUserPromptSubmit:
+		if handled, err := recordEarlierPrompt(ref, raw, input); handled || err != nil {
+			return nil, err
+		}
 		if !claimPrompt(ref, raw.PromptID) {
 			// Another copy of this hook reported it, or it comes after the tool call
 			// that started its turn. Then only the transcript lacks it.
@@ -160,6 +163,44 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		endSession(ref, locked)
 	}
 	return event, nil
+}
+
+// An earlier turn can outlive both its claim and the current turn file.
+// Its hook notice survives SessionEnd, including in the transcript index.
+// A late prompt supplies missing text without starting another turn.
+func recordEarlierPrompt(ref string, raw hookPayload, input []byte) (bool, error) {
+	if raw.PromptID == "" {
+		return false, nil
+	}
+	if t := readTurn(ref); t != nil && t.Open && t.PromptID == raw.PromptID {
+		return false, nil // claimPrompt handles the current turn
+	}
+	records, _, err := knownRecords(ref)
+	if err != nil {
+		return false, err
+	}
+	key := hashText(raw.PromptID)
+	mark := notice("hooks-"+key, "").ID
+	seen := false
+	for i, r := range records {
+		if r.ID == latePromptPrefix+key {
+			return true, nil
+		}
+		if r.ID == mark {
+			if i > 0 && strings.HasPrefix(records[i-1].ID, hookRecordPrefix+eventPrompt+"-") {
+				return true, nil // the original prompt, possibly cleared
+			}
+			seen = true
+		}
+	}
+	if !seen {
+		return false, nil
+	}
+	if err := noteEvent(ref, eventLatePrompt, raw, input); err != nil {
+		return true, err
+	}
+	// No further hook may arrive to flush the prompt.
+	return true, syncOpenTurn(ref)
 }
 
 // startMissedTurn starts the turn a tool call belongs to if its prompt was never

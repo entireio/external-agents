@@ -1304,8 +1304,8 @@ func TestHookCapture_StoreAppearsDuringAnUnpromptedTurn(t *testing.T) {
 	wantText(t, visible(t, readString(t, ref)), []string{"RAN"}, []string{"STORED"})
 }
 
-// Such a turn can end without a tool call. That records the reply but starts no
-// turn, so a prompt that comes later still can.
+// Such a turn can end without a tool call. A late prompt adds the missing
+// text without reopening the ended turn.
 func TestHookCapture_LatePromptAfterATurnWithoutTools(t *testing.T) {
 	dataDir(t)
 	c := newRepo(t)
@@ -1316,7 +1316,7 @@ func TestHookCapture_LatePromptAfterATurnWithoutTools(t *testing.T) {
 		want          int // the event's type, or 0 for none
 	}{
 		{HookNameStop, stopPayload("s1", "p2", "done two"), eventTurnEnd},
-		{HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`, eventTurnStart},
+		{HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`, 0},
 		{HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"ran"}`), 0},
 		{HookNameStop, stopPayload("s1", "p2", "done three"), eventTurnEnd},
 	} {
@@ -1614,4 +1614,61 @@ func TestHookCapture_ToolsBeforeLatePromptSurviveUntilTurnExpires(t *testing.T) 
 	c.send(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p1","prompt":"LATE"}`)
 	c.send(HookNameStop, stopPayload("s1", "p1", "REPLY"))
 	wantText(t, visible(t, readString(t, ref)), []string{"EARLY", "LATE", "REPLY"}, nil)
+}
+
+func TestHookCapture_PromptAfterLaterTurnOrSessionEnd(t *testing.T) {
+	for _, scenario := range []string{"next turn", "ended", "duplicate", "index"} {
+		t.Run(scenario, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "first")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+			if scenario == "duplicate" {
+				c.prompt("s1", "p2", "LATE")
+			} else {
+				c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{}`, `"OUT"`))
+			}
+			c.send(HookNameStop, stopPayload("s1", "p2", "end"))
+			if scenario == "next turn" {
+				c.prompt("s1", "p3", "third")
+			} else {
+				c.send(HookNameSessionEnd, `{"session_id":"s1"}`)
+				if scenario == "index" {
+					if err := removeTranscript(ref); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for range 2 {
+				event, err := New().ParseHook(HookNameUserPromptSubmit, []byte(`{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`))
+				if err != nil || event != nil {
+					t.Fatalf("late prompt: %+v, %v", event, err)
+				}
+			}
+			if turn := readTurn(ref); scenario == "next turn" {
+				if turn == nil || !turn.Open || turn.PromptID != "p3" {
+					t.Fatalf("changed current turn: %+v", turn)
+				}
+			} else if turn != nil {
+				t.Fatalf("revived turn: %+v", turn)
+			}
+			if got := visible(t, readString(t, ref)); strings.Count(got, "LATE") != 1 {
+				t.Fatalf("want one prompt: %s", got)
+			}
+		})
+	}
+}
+
+func TestHookCapture_PromptAfterNextTurnExpiresSeparately(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{}`, `"OUT"`))
+	c.send(HookNameStop, stopPayload("s1", "p1", "finished"))
+	ref := c.prompt("s1", "p2", "SECOND")
+	c.send(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p1","prompt":"LATE"}`)
+	backdate(t, ref, 13*time.Hour)
+	c.send(HookNameStop, stopPayload("s1", "p2", "YOUNGER"))
+	backdate(t, ref, 12*time.Hour)
+	c.prompt("s1", "p3", "next")
+	wantText(t, visible(t, readString(t, ref)), []string{"SECOND", "YOUNGER"}, []string{"OUT", "LATE"})
 }

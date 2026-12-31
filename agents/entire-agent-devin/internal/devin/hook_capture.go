@@ -260,6 +260,7 @@ func madeFromHooks(sessionRef string) bool {
 }
 
 const hookRecordPrefix = "hook-"
+const latePromptPrefix = hookRecordPrefix + eventLatePrompt + "-"
 
 // Even when only Stop arrived, the hook notice identifies the turn.
 func seenHookTurn(records []record, promptID string) bool {
@@ -277,7 +278,7 @@ func isHookTurnNotice(r record) bool {
 func startsTurn(r record) bool {
 	// A late prompt belongs to the turn that the missing-prompt notice
 	// already started, even when the next record starts another turn.
-	return isNoPromptNotice(r) || r.Role == roleUser && !strings.HasPrefix(r.ID, hookRecordPrefix+eventLatePrompt+"-")
+	return isNoPromptNotice(r) || r.Role == roleUser && !strings.HasPrefix(r.ID, latePromptPrefix)
 }
 
 func isNoPromptNotice(r record) bool {
@@ -294,6 +295,9 @@ func isHookRecord(r record) bool {
 // transcript, and used the IDs given out in this run. An event that is on file
 // gets the same ID again. A tool call that merely looks the same gets another.
 func (e hookEvent) recordID(onFile map[string]record, used map[string]bool) string {
+	if e.Kind == eventLatePrompt {
+		return latePromptPrefix + hashText(e.PromptID)
+	}
 	if e.CallID != "" {
 		return hookRecordPrefix + e.Kind + "-" + hashText(e.CallID+"\x00"+e.Hash)
 	}

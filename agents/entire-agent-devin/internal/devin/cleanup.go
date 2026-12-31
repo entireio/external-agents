@@ -249,18 +249,39 @@ func expireTurns(sessionRef string, prompted bool) error {
 		}
 		turn, ended = nil, time.Time{}
 	}
+	// A late prompt can follow a newer turn. Count it with its own hook
+	// notice without changing the transcript order or checkpoint offsets.
+	late := make(map[string]int)
+	for i, r := range records {
+		if key, ok := strings.CutPrefix(r.ID, latePromptPrefix); ok && r.Role == roleUser {
+			late[notice("hooks-"+key, "").ID] = i
+		}
+	}
+	add := func(i int) {
+		if hasContent(records[i : i+1]) {
+			turn = append(turn, i)
+			if at, err := time.Parse(time.RFC3339Nano, records[i].Timestamp); err == nil && at.After(ended) {
+				ended = at
+			}
+		}
+	}
 	for i, r := range records {
 		// A Stop alone has no prompt. Its hook notice starts a turn unless
 		// the prompt or missing-prompt notice already did so.
 		if startsTurn(r) || isHookTurnNotice(r) && (i == 0 || !startsTurn(records[i-1])) {
 			end()
 		}
-		if hasContent(records[i : i+1]) {
-			turn = append(turn, i)
-			if at, err := time.Parse(time.RFC3339Nano, r.Timestamp); err == nil && at.After(ended) {
-				ended = at
+		if j, ok := late[r.ID]; ok {
+			add(j)
+			delete(late, r.ID)
+		}
+		if key, ok := strings.CutPrefix(r.ID, latePromptPrefix); ok {
+			// A prompt from an older version has no matching key.
+			if _, unmatched := late[notice("hooks-"+key, "").ID]; !unmatched {
+				continue
 			}
 		}
+		add(i)
 	}
 	end()
 	// A Stop without a prompt or reply leaves only notices. Use the latest
@@ -274,7 +295,7 @@ func expireTurns(sessionRef string, prompted bool) error {
 	for _, i := range expired {
 		records[i] = records[i].clear()
 	}
-	if expired[len(expired)-1] < state.CheckpointTranscriptStart && len(state.TurnCheckpointIDs) == 0 {
+	if slices.Max(expired) < state.CheckpointTranscriptStart && len(state.TurnCheckpointIDs) == 0 {
 		records = append(records, savedNotice())
 	} else {
 		records = append(records, expiredNotice())
