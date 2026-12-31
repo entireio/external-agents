@@ -109,7 +109,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 			// Another copy of this hook reported it, or it comes after the tool call
 			// that started its turn. Then only the transcript lacks it.
 			if t := readTurn(ref); t != nil && t.Unprompted && t.PromptID == raw.PromptID {
-				if err := noteEvent(ref, eventPrompt, raw, input); err != nil {
+				if err := noteEvent(ref, eventLatePrompt, raw, input); err != nil {
 					return nil, err // the turn still lacks it, so another copy can report it
 				}
 				t.Unprompted, t.Prompt = false, hashPrompt(raw.Prompt)

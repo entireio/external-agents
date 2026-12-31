@@ -1573,3 +1573,45 @@ func TestHookCapture_StopOnlyTurnLateHooks(t *testing.T) {
 		c.send(HookNameStop, stopPayload("s1", id, "done"))
 	}
 }
+
+func TestHookCapture_LatePromptExpiresWithItsTools(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{}`, `"EARLY"`))
+	ref, err := sessionRefForID("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	backdate(t, ref, 13*time.Hour)
+	c.send(HookNameStop, stopPayload("s1", "p1", "REPLY"))
+	c.send(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p1","prompt":"LATE"}`)
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	backdate(t, ref, 12*time.Hour)
+	c.send(HookNameStop, stopPayload("s1", "p2", "YOUNGER"))
+	wantText(t, visible(t, readString(t, ref)), []string{"EARLY", "REPLY", "LATE", "YOUNGER"}, nil)
+	backdate(t, ref, 13*time.Hour)
+	c.prompt("s1", "p3", "next")
+	wantText(t, visible(t, readString(t, ref)), []string{"YOUNGER"}, []string{"EARLY", "REPLY", "LATE"})
+}
+
+func TestHookCapture_ToolsBeforeLatePromptSurviveUntilTurnExpires(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "exec", `{}`, `"EARLY"`))
+	ref, err := sessionRefForID("s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := New().PrepareTranscript(ref); err != nil {
+		t.Fatal(err)
+	}
+	backdate(t, ref, 25*time.Hour)
+	c.send(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p1","prompt":"LATE"}`)
+	c.send(HookNameStop, stopPayload("s1", "p1", "REPLY"))
+	wantText(t, visible(t, readString(t, ref)), []string{"EARLY", "LATE", "REPLY"}, nil)
+}

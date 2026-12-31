@@ -41,10 +41,11 @@ const maxEventText = 256 << 10
 const repeatWindow = 2 * time.Second
 
 const (
-	eventPrompt = "prompt"
-	eventTool   = "tool"
-	eventReply  = "reply"
-	eventBroken = "broken"
+	eventPrompt     = "prompt"
+	eventLatePrompt = "late-prompt"
+	eventTool       = "tool"
+	eventReply      = "reply"
+	eventBroken     = "broken"
 	// eventNoPrompt starts a turn whose prompt was not reported.
 	eventNoPrompt = "no-prompt"
 )
@@ -80,7 +81,7 @@ func noteEvent(sessionRef, kind string, raw hookPayload, payload []byte) error {
 		e.PromptID = t.Started
 	}
 	switch kind {
-	case eventPrompt:
+	case eventPrompt, eventLatePrompt:
 		e.Text = raw.Prompt
 	case eventReply:
 		e.Text = raw.LastAssistantMessage
@@ -274,7 +275,9 @@ func isHookTurnNotice(r record) bool {
 // startsTurn reports whether a turn begins with r: with its prompt, or with the
 // notice that it was not reported.
 func startsTurn(r record) bool {
-	return r.Role == roleUser || isNoPromptNotice(r)
+	// A late prompt belongs to the turn that the missing-prompt notice
+	// already started, even when the next record starts another turn.
+	return isNoPromptNotice(r) || r.Role == roleUser && !strings.HasPrefix(r.ID, hookRecordPrefix+eventLatePrompt+"-")
 }
 
 func isNoPromptNotice(r record) bool {
@@ -330,7 +333,7 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 			}
 		}
 		switch e.Kind {
-		case eventPrompt:
+		case eventPrompt, eventLatePrompt:
 			records = append(records, record{ID: id, Timestamp: at, Role: roleUser, Text: e.Text})
 			mark()
 		case eventNoPrompt:
