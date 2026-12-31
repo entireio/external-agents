@@ -25,8 +25,7 @@ import (
 // The transcript is then the only record of the session. It is only added to, and
 // loses a turn only once checkpoints have it or it is a day old (see cleanup.go).
 //
-// The payload fields are from Devin's documentation. No cloud session has been
-// recorded.
+// See AGENT.md for the observed cloud hook ordering and payloads.
 
 // eventsExt holds the noted events, one JSON object per line. Like the
 // transcript it is unredacted. It is removed once the transcript has them.
@@ -411,6 +410,13 @@ func writeFromEvents(sessionRef string, existing []record, events []hookEvent) e
 	records := slices.Concat(existing, newRecords(existing, events))
 	if err := writeRecords(sessionRef, records); err != nil {
 		return err
+	}
+	// The transcript and its index now identify these turns. Cloud
+	// sessions may never send SessionEnd, so don't accumulate claims.
+	for _, e := range events {
+		if e.PromptID != "" && (e.Kind == eventPrompt || e.Kind == eventReply || e.Kind == eventNoPrompt) {
+			_ = os.Remove(claimPath(sessionRef, e.PromptID))
+		}
 	}
 	if err := dropEvents(sessionRef, records); err != nil {
 		return err

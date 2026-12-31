@@ -1743,3 +1743,24 @@ func TestHookTurnRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestHookCapture_ClaimsEndWithPersistedTurns(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "first")
+	c.send(HookNameStop, stopPayload("s1", "p1", "one"))
+	c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{}`, `"ran"`))
+	c.send(HookNameStop, stopPayload("s1", "p2", "two"))
+	c.send(HookNameStop, stopPayload("s1", "p3", "three"))
+	for _, id := range []string{"p1", "p2", "p3"} {
+		if _, err := os.Stat(claimPath(ref, id)); !os.IsNotExist(err) {
+			t.Errorf("%s: claim left behind, stat error %v", id, err)
+		}
+	}
+	// No SessionEnd. The transcript alone still identifies a delayed copy.
+	c.prompt("s1", "p4", "fourth")
+	event, err := New().ParseHook(HookNameStop, []byte(stopPayload("s1", "p1", "one")))
+	if err != nil || event != nil {
+		t.Fatalf("late Stop: %+v, %v", event, err)
+	}
+}

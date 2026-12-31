@@ -133,7 +133,14 @@ with no new message in the user's name.
 `<id>.events` until the store turns out to have the session. If it never does, the
 transcript is made from them. Two equal events with the
 same `tool_use_id` are one tool call. Without that ID, two equal events within two
-seconds count as one. Once events are in the transcript, their notes are removed. *(Payload fields as documented. No cloud session has been recorded.)*
+seconds count as one. Once the transcript contains the events, the agent removes
+their notes and claims. The transcript and its index keep a hash of the prompt ID
+in `devin.hook_turn` so that late events expire with their original turn.
+
+If the cloud skips `UserPromptSubmit`, the first `PostToolUse` starts the turn.
+A commit made by that call can precede the hook and miss its checkpoint. A late
+prompt fills in the text without starting a second turn. A lone `Stop` records
+the reply and never starts a turn.
 
 **Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
 removed once Entire's own copy or a checkpoint has all of it (`cleanup.go`), or after

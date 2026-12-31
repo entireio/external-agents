@@ -284,13 +284,13 @@ func endTurn(sessionRef, promptID string) (ended bool) {
 		t = &turn{Started: time.Now().UTC().Format(time.RFC3339Nano)}
 		_ = writeTurn(sessionRef, *t)
 	}
+	confirmTurn(sessionRef, promptID)
 	if syncEndedTurn(sessionRef, promptID) == nil {
 		t.Open, t.EndID = false, promptID
 	} else {
 		t.Open, t.Ended, t.EndID = true, time.Now().UTC().Format(time.RFC3339Nano), promptID
 	}
 	_ = writeTurn(sessionRef, *t)
-	confirmTurn(sessionRef, promptID)
 	after, err := os.ReadFile(sessionRef)
 	unchanged := err == nil && beforeErr == nil && bytes.Equal(before, after)
 	return !endedBefore || !unchanged
