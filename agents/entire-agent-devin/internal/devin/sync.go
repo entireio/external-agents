@@ -45,7 +45,7 @@ type turn struct {
 	// PromptID is Devin's ID for that prompt.
 	PromptID string `json:"prompt_id,omitempty"`
 	// Unprompted is true while the turn's prompt was not reported (see
-	// startMissedTurn).
+	// beginUnprompted).
 	Unprompted bool `json:"unprompted,omitempty"`
 	// PromptMessage is the ID of the prompt's message once it is on file.
 	PromptMessage string `json:"prompt_message,omitempty"`
@@ -109,19 +109,6 @@ func startTurn(sessionRef, prompt, promptID string) error {
 	})
 }
 
-// promptClaimed reports whether a hook started the turn of promptID.
-func promptClaimed(sessionRef, promptID string) bool {
-	if t := readTurn(sessionRef); t != nil && t.PromptID == promptID {
-		return true
-	}
-	_, err := os.Lstat(claimPath(sessionRef, promptID))
-	return err == nil
-}
-
-func claimPath(sessionRef, promptID string) string {
-	return sibling(sessionRef, "."+hashText(promptID)+claimExt)
-}
-
 // claimPrompt reports whether this is the first hook to report a prompt. Entire's
 // hooks can be installed twice, in the repository and in a plugin, and may run
 // at the same time.
@@ -132,7 +119,7 @@ func claimPrompt(sessionRef, promptID string) bool {
 	if t := readTurn(sessionRef); t != nil && t.PromptID == promptID {
 		return false
 	}
-	claim, err := os.OpenFile(claimPath(sessionRef, promptID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	claim, err := os.OpenFile(sibling(sessionRef, "."+hashText(promptID)+claimExt), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return !errors.Is(err, os.ErrExist)
 	}

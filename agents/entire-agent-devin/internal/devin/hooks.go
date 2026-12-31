@@ -122,9 +122,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		// Devin's payloads do not name the model. A missing model must not cost
 		// the turn its checkpoint.
 		event.Model = latestModel(raw.SessionID)
-		if raw.PromptID != "" && !promptClaimed(ref, raw.PromptID) {
-			_ = noteEvent(ref, eventNoPrompt, raw, input) // the turn ran no tools
-		}
+		_ = beginUnprompted(ref, raw, input, locked) // if the turn ran no tools
 		_ = noteEvent(ref, eventReply, raw, input)
 		if !endTurn(ref, raw.PromptID) {
 			return nil, nil // another copy of this hook reported it
@@ -152,32 +150,17 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 }
 
 // startMissedTurn starts the turn a tool call belongs to if its prompt was never
-// reported, and notes the call. That was seen in a cloud session: the hook for a
-// prompt did not arrive, the ones after it did. Entire links a commit only during
-// a turn, so the turn is worth having without its prompt. A transcript made from Devin's store has the
-// prompt, and tool calls can come from a turn that began before Entire was set up,
-// so this is only for sessions recorded from hooks.
+// reported, and notes the call.
 func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bool) (*protocol.EventJSON, error) {
-	if raw.PromptID == "" || !locked {
+	if !beginUnprompted(sessionRef, raw, input, locked) {
 		return nil, nil
 	}
-	if t := readTurn(sessionRef); t != nil && t.PromptID == raw.PromptID {
-		return nil, nil
-	}
-	if stored, err := sessionIsStored(raw.SessionID); (stored || err != nil) && !madeFromHooks(sessionRef) {
-		return nil, nil
-	}
-	if !claimPrompt(sessionRef, raw.PromptID) {
-		return nil, nil
-	}
-	_ = startTurn(sessionRef, "", raw.PromptID)
 	model := latestModel(raw.SessionID)
 	if t := readTurn(sessionRef); t != nil {
-		t.Unprompted, t.ModelReported = true, model != ""
+		t.ModelReported = model != ""
 		_ = writeTurn(sessionRef, *t)
 	}
-	_ = expireTurns(sessionRef, true)
-	noted := errors.Join(noteEvent(sessionRef, eventNoPrompt, raw, input), noteEvent(sessionRef, eventTool, raw, input))
+	noted := noteEvent(sessionRef, eventTool, raw, input)
 	// This settles that the session is recorded from hooks. If its messages came
 	// from a store that is only late, nothing would tell which of them are this
 	// turn's.
@@ -186,6 +169,35 @@ func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bo
 		Type: eventTurnStart, SessionID: raw.SessionID, SessionRef: sessionRef, Model: model,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	}, noted
+}
+
+// beginUnprompted begins the turn of a hook if no hook reported its prompt, and
+// reports whether it did. That was seen in a cloud session: the hook for a prompt
+// did not arrive, the ones after it did. Entire links a commit only during a turn,
+// so the turn is worth having without its prompt. A transcript made from Devin's
+// store has the prompt, and a hook can come from a turn that began before Entire
+// was set up, so this is only for sessions recorded from hooks.
+func beginUnprompted(sessionRef string, raw hookPayload, input []byte, locked bool) bool {
+	if raw.PromptID == "" || !locked {
+		return false
+	}
+	if t := readTurn(sessionRef); t != nil && t.PromptID == raw.PromptID {
+		return false
+	}
+	if stored, err := sessionIsStored(raw.SessionID); (stored || err != nil) && !madeFromHooks(sessionRef) {
+		return false
+	}
+	if !claimPrompt(sessionRef, raw.PromptID) {
+		return false
+	}
+	_ = startTurn(sessionRef, "", raw.PromptID)
+	if t := readTurn(sessionRef); t != nil {
+		t.Unprompted = true
+		_ = writeTurn(sessionRef, *t)
+	}
+	_ = expireTurns(sessionRef, true)
+	_ = noteEvent(sessionRef, eventNoPrompt, raw, input)
+	return true
 }
 
 // modelUpdate reports the model once per turn, at the first tool call. A commit

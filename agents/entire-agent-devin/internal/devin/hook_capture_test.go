@@ -1302,3 +1302,38 @@ func TestHookCapture_StoreAppearsDuringAnUnpromptedTurn(t *testing.T) {
 	}
 	wantText(t, visible(t, readString(t, ref)), []string{"RAN"}, []string{"STORED"})
 }
+
+// Such a turn can end without a tool call. The hooks after that belong to it.
+func TestHookCapture_UnpromptedTurnGoesOnAfterStop(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "first")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done one"))
+	for i, hook := range []struct {
+		name, payload string
+		want          int // the event's type, or 0 for none
+	}{
+		{HookNameStop, stopPayload("s1", "p2", "done two"), eventTurnEnd},
+		{HookNameStop, stopPayload("s1", "p2", "done two"), 0}, // the other copy of the hook
+		{HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`, 0},
+		{HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"ran"}`), 0},
+		{HookNameStop, stopPayload("s1", "p2", "done three"), eventTurnEnd},
+	} {
+		event, err := New().ParseHook(hook.name, []byte(hook.payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := 0
+		if event != nil {
+			got = event.Type
+		}
+		if got != hook.want {
+			t.Errorf("hook %d (%s): event type %d, want %d", i, hook.name, got, hook.want)
+		}
+	}
+	got := visible(t, readString(t, ref))
+	wantText(t, got, []string{"done two", "LATE", "ran", "done three"}, nil)
+	if n := strings.Count(got, "prompt was not reported when it started"); n != 1 {
+		t.Errorf("the start of the turn is marked %d times:\n%s", n, got)
+	}
+}
