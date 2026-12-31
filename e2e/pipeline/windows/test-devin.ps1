@@ -47,6 +47,8 @@
     if ($script:code -ne 0) { throw "$exe $($with -join ' ') failed ($($script:code)):`n$out" }
     $out
   }
+  # SignedIn minds the case: Devin also says "Not logged in".
+  function SignedIn { (Run $devin @('auth', 'status')) -cmatch '(?m)^Logged in' }
   function Download($url, $file, $sum) {
     if (-not (Test-Path -LiteralPath $file)) {
       Invoke-WebRequest -Uri $url -OutFile "$file.part" -UseBasicParsing
@@ -182,7 +184,7 @@
     if ($simulated) {
       # The real one starts here, but has no login. The sessions use the stand-in.
       Note "real Devin: $(MustRun $devin @('version'))"
-      Note "real Devin: $(Run $devin @('auth', 'status'))"
+      if (SignedIn) { throw 'The real Devin counts as signed in, without a login.' }
       $devin = Join-Path $root 'devin.exe'
       $env:APPDATA = Join-Path $root 'appdata-standin'
     }
@@ -205,10 +207,10 @@
     Note "cli $cli, agent $agents, skills $skills"
 
     Say 'Signing in to Devin'
-    if ((Run $devin @('auth', 'status')) -notmatch 'Logged in') {
+    if (-not (SignedIn)) {
       Write-Host 'Your browser opens. Choose your free Devin account.'
       & $devin auth login
-      if ((Run $devin @('auth', 'status')) -notmatch 'Logged in') { throw 'Devin is not signed in. Run the same line again.' }
+      if (-not (SignedIn)) { throw 'Devin is not signed in. Run the same line again.' }
     }
     if ((Run $devin @('models')) -notmatch [regex]::Escape($model)) { throw "Devin doesn't offer the free model $model here, so nothing was started. Tell Claude." }
 
