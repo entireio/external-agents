@@ -395,3 +395,26 @@ func dropEvents(sessionRef string, records []record) error {
 	}
 	return removeIfPresent(sibling(sessionRef, eventsExt))
 }
+
+// SessionEnd removes the turn and prompt claims. A late copy of a tool or
+// reply must not start a new turn. A different payload for the same prompt
+// can still carry new content, so check the record ID in the transcript or index.
+func alreadyRecorded(ref, hookName string, raw hookPayload, input []byte) bool {
+	if raw.PromptID == "" || readTurn(ref) != nil {
+		return false
+	}
+	records, _, err := knownRecords(ref)
+	if err != nil || len(records) == 0 {
+		return false
+	}
+	e := hookEvent{Kind: eventReply, PromptID: raw.PromptID, Hash: hashText(string(input))}
+	if hookName == HookNamePostToolUse {
+		e.Kind, e.CallID = eventTool, raw.ToolUseID
+	}
+	id := e.recordID(nil, map[string]bool{})
+	if hookName == HookNameStop && raw.LastAssistantMessage == "" {
+		// An empty reply leaves only the turn's hook notice.
+		id = notice("hooks-"+hashText(raw.PromptID), "").ID
+	}
+	return slices.ContainsFunc(records, func(r record) bool { return r.ID == id })
+}

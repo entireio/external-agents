@@ -239,8 +239,11 @@ func expireTurns(sessionRef string, prompted bool) error {
 	state := readEntireState(sessionRef)
 	var expired []int
 	var turn []int // the content of one turn
-	var ended time.Time
+	var ended, latest time.Time
 	end := func() {
+		if ended.After(latest) {
+			latest = ended
+		}
 		if !ended.IsZero() && olderThan(ended, unsavedTranscriptAge) {
 			expired = append(expired, turn...)
 		}
@@ -257,10 +260,12 @@ func expireTurns(sessionRef string, prompted bool) error {
 			}
 		}
 	}
-	if len(state.TurnCheckpointIDs) > 0 && !prompted && !olderThan(ended, unfinishedTurnAge) {
+	end()
+	// A Stop without a prompt or reply leaves only notices. Use the latest
+	// content, even when it belongs to the preceding turn.
+	if len(state.TurnCheckpointIDs) > 0 && !prompted && !olderThan(latest, unfinishedTurnAge) {
 		return nil
 	}
-	end()
 	if len(expired) == 0 {
 		return nil
 	}

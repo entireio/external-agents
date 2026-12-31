@@ -80,6 +80,9 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	}
 	unlock, locked := lockSession(ref, lockWait)
 	defer unlock()
+	if (hookName == HookNamePostToolUse || hookName == HookNameStop) && alreadyRecorded(ref, hookName, raw, input) {
+		return nil, nil
+	}
 	if err := withdrawFetched(ref); err != nil {
 		return nil, err
 	}

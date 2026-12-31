@@ -1413,22 +1413,26 @@ func TestHookCapture_StopOfATurnThatWasNotWritten(t *testing.T) {
 // A turn known only from its end is not reported as started. So Entire next
 // finishes the checkpoints of the turn before, which must still have its content.
 func TestHookCapture_TurnWithoutToolsKeepsUnfinishedCheckpoints(t *testing.T) {
-	dataDir(t)
-	c := newRepo(t)
-	ref := c.prompt("s1", "p1", "OLD")
-	if err := New().PrepareTranscript(ref); err != nil {
-		t.Fatal(err)
+	for _, reply := range []string{"NEW", ""} {
+		t.Run("reply="+reply, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "OLD")
+			if err := New().PrepareTranscript(ref); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(c.repo, ".git", "entire-sessions", "s1.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(`{"turn_checkpoint_ids":["a"],"checkpoint_transcript_start":4}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			backdate(t, ref, 25*time.Hour)
+			c.send(HookNameStop, stopPayload("s1", "p2", reply))
+			wantText(t, visible(t, readString(t, ref)), []string{"OLD", reply}, []string{"missing here"})
+		})
 	}
-	path := filepath.Join(c.repo, ".git", "entire-sessions", "s1.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`{"turn_checkpoint_ids":["a"],"checkpoint_transcript_start":4}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	backdate(t, ref, 25*time.Hour)
-	c.send(HookNameStop, stopPayload("s1", "p2", "NEW"))
-	wantText(t, visible(t, readString(t, ref)), []string{"OLD", "NEW"}, []string{"missing here"})
 }
 
 // A hook that cannot note its event must not cost the turn or the prompt.
@@ -1491,6 +1495,39 @@ func TestHookCapture_StoreLosesSession(t *testing.T) {
 			}
 			putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "done"))
 			c.prompt("s1", "p2", "next")
+		})
+	}
+}
+
+func TestHookCapture_DelayedHooksAfterSessionEnd(t *testing.T) {
+	for _, tc := range []struct{ hook, reply string }{
+		{HookNameStop, "done"},
+		{HookNameStop, ""},
+		{HookNamePostToolUse, "done"},
+	} {
+		t.Run(tc.hook+"/"+tc.reply, func(t *testing.T) {
+			hook := tc.hook
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "ask")
+			tool := toolPayload("s1", "p1", "exec", `{"command":"x"}`, `"OUT"`)
+			stop := stopPayload("s1", "p1", tc.reply)
+			c.send(HookNamePostToolUse, tool)
+			c.send(HookNameStop, stop)
+			c.send(HookNameSessionEnd, `{"session_id":"s1"}`)
+			payload := stop
+			if hook == HookNamePostToolUse {
+				payload = tool
+			}
+			event, err := New().ParseHook(hook, []byte(payload))
+			if err != nil || event != nil || readTurn(ref) != nil || hasEvents(ref) {
+				t.Fatalf("delayed hook revived session: %+v, %v", event, err)
+			}
+			c.hook(HookNameSessionStart, "s1", "")
+			event, err = New().ParseHook(HookNamePostToolUse, []byte(toolPayload("s1", "p2", "exec", `{}`, `"NEW"`)))
+			if err != nil || event == nil || event.Type != eventTurnStart {
+				t.Fatalf("resumed session: %+v, %v", event, err)
+			}
 		})
 	}
 }
