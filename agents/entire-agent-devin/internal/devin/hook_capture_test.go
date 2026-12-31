@@ -1245,3 +1245,24 @@ func TestHookCapture_TurnBeforeAnUnpromptedOneExpires(t *testing.T) {
 	}
 	wantText(t, visible(t, readString(t, ref)), []string{"YOUNGER"}, []string{"OLD"})
 }
+
+// A session recorded from hooks stays so when Devin's store has it later. A
+// prompt that is not reported then must not cost its turn either.
+func TestHookCapture_PromptNeverReportedWithALateStore(t *testing.T) {
+	dir := dataDir(t)
+	c := newRepo(t)
+	c.prompt("s1", "p1", "ONE")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	db := newStore(t, dir, "cli")
+	putChain(t, db, "s1", userMsg("u1", "ONE"), assistantMsg("a1", "done"))
+	putChain(t, db, "s2", userMsg("u1", "other"))
+	for id, want := range map[string]bool{"s1": true, "s2": false} {
+		event, err := New().ParseHook(HookNamePostToolUse, []byte(toolPayload(id, "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"ran"}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if started := event != nil && event.Type == eventTurnStart; started != want {
+			t.Errorf("%s: turn started: %t, want %t", id, started, want)
+		}
+	}
+}

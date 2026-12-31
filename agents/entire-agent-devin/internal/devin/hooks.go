@@ -151,9 +151,9 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 // startMissedTurn starts the turn a tool call belongs to if its prompt was never
 // reported. That was seen in a cloud session: the hook for a prompt did not arrive,
 // the ones after it did. Entire links a commit only during a turn, so the turn is
-// worth having without its prompt. With Devin's store the transcript has the
+// worth having without its prompt. A transcript made from Devin's store has the
 // prompt, and tool calls can come from a turn that began before Entire was set up,
-// so this is only for sessions without it.
+// so this is only for sessions recorded from hooks.
 func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bool) *protocol.EventJSON {
 	if raw.PromptID == "" || !locked {
 		return nil
@@ -161,7 +161,10 @@ func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bo
 	if t := readTurn(sessionRef); t != nil && t.PromptID == raw.PromptID {
 		return nil
 	}
-	if stored, err := sessionIsStored(raw.SessionID); stored || err != nil || !claimPrompt(sessionRef, raw.PromptID) {
+	if stored, err := sessionIsStored(raw.SessionID); (stored || err != nil) && !madeFromHooks(sessionRef) {
+		return nil
+	}
+	if !claimPrompt(sessionRef, raw.PromptID) {
 		return nil
 	}
 	_ = startTurn(sessionRef, "", raw.PromptID)
