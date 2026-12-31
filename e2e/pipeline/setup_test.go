@@ -316,7 +316,7 @@ func TestPipeline_WithoutBrainOrGraph(t *testing.T) {
 // The guide's steps, where only Devin's plugin has the hooks.
 func TestPipeline_GuideRemovesPluginOnlyRepository(t *testing.T) {
 	t.Parallel()
-	for _, saved := range []string{"commit", "attach"} {
+	for _, saved := range []string{"commit", "attach", "attach after a killed turn"} {
 		t.Run(saved, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
@@ -326,8 +326,15 @@ func TestPipeline_GuideRemovesPluginOnlyRepository(t *testing.T) {
 			s := w.session(id)
 			s.PluginHooks = pluginHooks(t)
 			must(t, s.Start("startup"))
-			turn(t, s, "LAST-PROMPT", "a.txt", "LAST-REPLY")
-			must(t, s.End())
+			if strings.HasSuffix(saved, "killed turn") {
+				turn(t, s, "FIRST-PROMPT", "b.txt", "FIRST-REPLY")
+				w.git("add", "b.txt")
+				w.git("commit", "-q", "-m", "first")
+				must(t, s.Prompt("LAST-PROMPT"), s.Write("a.txt", "a\n"), s.Reply("LAST-REPLY"))
+			} else {
+				turn(t, s, "LAST-PROMPT", "a.txt", "LAST-REPLY")
+				must(t, s.End())
+			}
 
 			enable := []string{"enable", "--agent", "devin", "--telemetry=false"}
 			w.entire(enable...)
@@ -339,11 +346,18 @@ func TestPipeline_GuideRemovesPluginOnlyRepository(t *testing.T) {
 				w.git("commit", "-q", "-m", "work")
 				w.entire(enable...)
 			} else {
-				w.git("commit", "-q", "--no-verify", "-m", "work")
+				w.git("commit", "-q", "-m", "work")
+				w.git("commit", "-q", "--allow-empty", "-m", "Save Devin session")
 				w.entire("session", "attach", id, "--agent", "devin", "--force")
 				must(t, os.RemoveAll(filepath.Join(w.repo, ".git", "entire-devin")))
 			}
-			wantIn(t, "saved", w.checkpointOf("HEAD").session(t, id).Compact, "LAST-PROMPT", "LAST-REPLY")
+			kept := ""
+			for _, rev := range strings.Fields(w.git("log", "--format=%H", "-3")) {
+				if w.trailer(rev) != "" {
+					kept += w.checkpointOf(rev).session(t, id).Compact
+				}
+			}
+			wantIn(t, "saved", kept, "LAST-PROMPT", "LAST-REPLY")
 			if out, err := w.agentRemove(); err != nil {
 				t.Fatalf("removal refused a saved session: %v\n%s", err, out)
 			}
