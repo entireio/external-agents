@@ -103,7 +103,13 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		_ = expireTurns(ref, false)
 	case HookNameUserPromptSubmit:
 		if !claimPrompt(ref, raw.PromptID) {
-			return nil, nil // another copy of this hook reported it
+			// Another copy of this hook reported it, or it comes after the tool call
+			// that started its turn. Then only the transcript lacks it.
+			if t := readTurn(ref); t != nil && t.Unprompted && t.PromptID == raw.PromptID {
+				t.Unprompted, t.Prompt = false, hashPrompt(raw.Prompt)
+				return nil, errors.Join(writeTurn(ref, *t), noteEvent(ref, eventPrompt, raw, input))
+			}
+			return nil, nil
 		}
 		_ = os.Remove(sibling(ref, closedExt))
 		event.Prompt = raw.Prompt
@@ -159,6 +165,10 @@ func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bo
 		return nil
 	}
 	_ = startTurn(sessionRef, "", raw.PromptID)
+	if t := readTurn(sessionRef); t != nil {
+		t.Unprompted = true
+		_ = writeTurn(sessionRef, *t)
+	}
 	_ = expireTurns(sessionRef, true)
 	_ = noteEvent(sessionRef, eventNoPrompt, raw, input)
 	return &protocol.EventJSON{

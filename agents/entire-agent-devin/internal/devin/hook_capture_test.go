@@ -1193,3 +1193,55 @@ func TestHookCapture_PromptNeverReported(t *testing.T) {
 		t.Errorf("the missing prompt is noted %d times:\n%s", n, got)
 	}
 }
+
+// The hook for a prompt can also come after the tool call that started its turn.
+func TestHookCapture_PromptReportedLate(t *testing.T) {
+	for name, midTurn := range map[string]bool{"before the transcript is written": false, "after": true} {
+		t.Run(name, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "first")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done one"))
+			c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"ran"}`))
+			if midTurn {
+				if err := New().PrepareTranscript(ref); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 { // both copies of the hook
+				event, err := New().ParseHook(HookNameUserPromptSubmit, []byte(`{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`))
+				if err != nil || event != nil {
+					t.Fatalf("event = %+v, %v; the turn has started already", event, err)
+				}
+			}
+			c.send(HookNameStop, stopPayload("s1", "p2", "done two"))
+			if err := New().PrepareTranscript(ref); err != nil {
+				t.Fatal(err)
+			}
+			got := visible(t, readString(t, ref))
+			if n := strings.Count(got, "LATE"); n != 1 {
+				t.Errorf("the prompt is there %d times:\n%s", n, got)
+			}
+			if said := strings.Contains(got, "The prompt of this turn is missing"); said != midTurn {
+				t.Errorf("said to be missing: %t, want %t", said, midTurn)
+			}
+		})
+	}
+}
+
+// A turn without its prompt must not keep the one before it from expiring.
+func TestHookCapture_TurnBeforeAnUnpromptedOneExpires(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "OLD")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	backdate(t, ref, 13*time.Hour)
+	c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"YOUNGER"}`))
+	c.send(HookNameStop, stopPayload("s1", "p2", "done"))
+	backdate(t, ref, 12*time.Hour)
+	c.prompt("s1", "p3", "NEW")
+	if left := c.copies("OLD"); len(left) != 0 {
+		t.Errorf("raw content is left in %v", left)
+	}
+	wantText(t, visible(t, readString(t, ref)), []string{"YOUNGER"}, []string{"OLD"})
+}

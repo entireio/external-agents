@@ -260,6 +260,12 @@ func madeFromHooks(sessionRef string) bool {
 
 const hookRecordPrefix = "hook-"
 
+// startsTurn reports whether a turn begins with r: with its prompt, or with the
+// notice that it was not reported.
+func startsTurn(r record) bool {
+	return r.Role == roleUser || strings.HasPrefix(r.ID, notice(hookRecordPrefix+eventNoPrompt, "").ID)
+}
+
 func isHookRecord(r record) bool {
 	return strings.HasPrefix(r.ID, hookRecordPrefix)
 }
@@ -311,8 +317,11 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 			records = append(records, record{ID: id, Timestamp: at, Role: roleUser, Text: e.Text})
 			mark()
 		case eventNoPrompt:
-			records = append(records, notice(id, "The prompt of this turn is missing: Devin did not report it."))
-			mark()
+			late := func(p hookEvent) bool { return p.Kind == eventPrompt && p.PromptID == e.PromptID }
+			if !slices.ContainsFunc(events, late) {
+				records = append(records, notice(id, "The prompt of this turn is missing: Devin had not reported it when the turn's first tool ran."))
+				mark()
+			}
 		case eventTool:
 			mark()
 			result := record{ID: id + "-result", Timestamp: at, Role: roleTool, ToolCallID: id, Text: e.Text, Failed: e.Failed}

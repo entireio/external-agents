@@ -247,7 +247,7 @@ func expireTurns(sessionRef string, prompted bool) error {
 		turn, ended = nil, time.Time{}
 	}
 	for i, r := range records {
-		if r.Role == roleUser {
+		if startsTurn(r) {
 			end()
 		}
 		if hasContent(records[i : i+1]) {

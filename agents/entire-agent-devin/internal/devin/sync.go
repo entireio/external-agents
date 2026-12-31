@@ -44,6 +44,9 @@ type turn struct {
 	Prompt string `json:"prompt,omitempty"`
 	// PromptID is Devin's ID for that prompt.
 	PromptID string `json:"prompt_id,omitempty"`
+	// Unprompted is true while the turn's prompt was not reported (see
+	// startMissedTurn).
+	Unprompted bool `json:"unprompted,omitempty"`
 	// PromptMessage is the ID of the prompt's message once it is on file.
 	PromptMessage string `json:"prompt_message,omitempty"`
 	// Settled is true if everything stored before the turn was dealt with when it
