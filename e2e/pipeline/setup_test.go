@@ -316,7 +316,7 @@ func TestPipeline_WithoutBrainOrGraph(t *testing.T) {
 // The guide's steps, where only Devin's plugin has the hooks.
 func TestPipeline_GuideRemovesPluginOnlyRepository(t *testing.T) {
 	t.Parallel()
-	for _, saved := range []string{"commit", "attach", "attach after a killed turn"} {
+	for _, saved := range []string{"commit", "attach", "attach after a killed turn", "attach after a killed turn that committed"} {
 		t.Run(saved, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
@@ -326,7 +326,10 @@ func TestPipeline_GuideRemovesPluginOnlyRepository(t *testing.T) {
 			s := w.session(id)
 			s.PluginHooks = pluginHooks(t)
 			must(t, s.Start("startup"))
-			if strings.HasSuffix(saved, "killed turn") {
+			if strings.HasSuffix(saved, "that committed") {
+				must(t, s.Prompt("LAST-PROMPT"), s.Write("b.txt", "b\n"), s.Exec("git add b.txt && git commit -q -m first"),
+					s.Write("a.txt", "a\n"), s.Reply("LAST-REPLY"))
+			} else if strings.HasSuffix(saved, "killed turn") {
 				turn(t, s, "FIRST-PROMPT", "b.txt", "FIRST-REPLY")
 				w.git("add", "b.txt")
 				w.git("commit", "-q", "-m", "first")

@@ -522,6 +522,38 @@ func TestPipeline_GitHistoryEdits(t *testing.T) {
 	}
 }
 
+// Devin commits, and then amends that commit, before its turn is over.
+func TestPipeline_AmendInTheSameTurn(t *testing.T) {
+	t.Parallel()
+	for _, first := range []bool{true, false} { // whether it is the session's first turn
+		t.Run(fmt.Sprintf("first=%t", first), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.git("add", "-A")
+			w.git("commit", "-q", "-m", "enable entire")
+			s := w.session(id)
+			must(t, s.Start("startup"))
+			if !first {
+				turn(t, s, "EARLIER-PROMPT", "earlier.txt", "EARLIER-REPLY")
+				w.commit("earlier")
+			}
+			must(t, s.Prompt("AMEND-PROMPT"), s.Write("a.txt", "a\n"), s.Exec("git add a.txt && git commit -q -m work"))
+			sha := w.git("rev-parse", "HEAD")
+			must(t, s.Write("b.txt", "b\n"), s.Exec("git add b.txt && git commit -q --amend --no-edit"), s.Reply("AMEND-REPLY"), s.Stop())
+			if w.git("rev-parse", "HEAD") == sha {
+				t.Fatal("nothing was amended, so this test proves nothing")
+			}
+			c := w.checkpointOf("HEAD").session(t, id)
+			wantIn(t, "prompts", c.Prompts, "AMEND-PROMPT")
+			wantIn(t, "transcript", c.Compact, "AMEND-PROMPT", "AMEND-REPLY")
+			// Entire writes the checkpoint anew for the amended commit. For every agent,
+			// its own part then starts after the first commit.
+			wantIn(t, "this checkpoint's part", c.scoped(t), "AMEND-REPLY")
+			wantNotIn(t, "this checkpoint's part", c.scoped(t), "EARLIER-PROMPT")
+		})
+	}
+}
+
 func TestPipeline_WorktreeAndDetachedHead(t *testing.T) {
 	t.Parallel()
 	for name, args := range map[string][]string{

@@ -58,25 +58,36 @@ func TestPipeline_RemovalCountsLinkedWorktrees(t *testing.T) {
 }
 
 // Tools leave files that nobody commits. The conversation is saved all the same.
+// A file that Devin made itself can be work that the user forgot to commit.
 func TestPipeline_GeneratedFileDoesNotBlockRemoval(t *testing.T) {
 	t.Parallel()
-	for _, ended := range []bool{true, false} {
-		t.Run(fmt.Sprintf("ended=%t", ended), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		ended, blocks bool
+	}{
+		{"generated", "sh build.sh", true, false},
+		{"generated, session open", "sh build.sh", false, false},
+		{"named in a command", "echo x > report.md", true, true},
+		{"named, then deleted", "echo x > report.md && rm report.md", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
+			must(t, os.WriteFile(filepath.Join(w.repo, "build.sh"), []byte("mkdir __pycache__ && echo x > __pycache__/a.pyc\n"), 0o644))
 			w.git("add", "-A")
 			w.git("commit", "-q", "-m", "enable entire")
 			s := w.session(id)
 			must(t, s.Start("startup"), s.Prompt("SAVED-PROMPT"), s.Write("a.py", "a = 1\n"),
-				s.Exec("mkdir __pycache__ && echo compiled > __pycache__/a.pyc"), s.Reply("SAVED-REPLY"), s.Stop())
-			if ended {
+				s.Exec(tc.command), s.Reply("SAVED-REPLY"), s.Stop())
+			if tc.ended {
 				must(t, s.End())
 			}
 			w.git("add", "a.py")
 			w.git("commit", "-q", "-m", "work")
 			wantIn(t, "checkpoint", w.checkpointOf("HEAD").session(t, id).Compact, "SAVED-PROMPT", "SAVED-REPLY")
-			if out, err := w.agentRemove(); err != nil {
-				t.Errorf("all turns are saved, but removal stops:\n%s", out)
+			out, err := w.agentRemove()
+			if (err != nil) != tc.blocks {
+				t.Errorf("removal stops: %t, want %t:\n%s", err != nil, tc.blocks, out)
 			}
 		})
 	}
@@ -372,7 +383,16 @@ func TestPipeline_SlowSignInKeepsThePrompt(t *testing.T) {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		t.Error("Devin ended the hook at its time limit")
 	}
-	if _, err := os.Stat(filepath.Join(w.root, "asked")); err != nil {
+	// The set-up has to be one where Entire does sign in, whether or not a hook does.
+	asked := func() bool { _, err := os.Stat(filepath.Join(w.root, "asked")); return err == nil }
+	if !asked() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		other := exec.CommandContext(ctx, filepath.Join(prefix, "bin", "entire"), "auth", "status")
+		other.Dir, other.Env, other.WaitDelay = w.repo, cmd.Env, time.Second
+		_ = other.Run()
+	}
+	if !asked() {
 		t.Error("nothing asked for a sign-in, so this test proves nothing")
 	}
 	if _, err := os.Stat(filepath.Join(w.repo, ".git", "entire-sessions", id+".json")); err != nil {
@@ -431,5 +451,29 @@ func TestPipeline_SessionMovesToAnotherWorktree(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// Turns often end with the same words. The last reply can reach Devin's store after
+// the hook that names it, and an earlier turn's must not be taken for it.
+func TestPipeline_LateReplyWithTheWordsOfAnEarlierOne(t *testing.T) {
+	t.Parallel()
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late=%t", late), func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.git("add", "-A")
+			w.git("commit", "-q", "-m", "enable entire")
+			s := w.session(id)
+			must(t, s.Start("startup"))
+			turn(t, s, "FIRST-PROMPT", "a.txt", "Done.")
+			must(t, s.Prompt("SECOND-PROMPT"), s.Write("b.txt", "b\n"), s.Exec("echo SECOND-OUTPUT"))
+			if late {
+				must(t, s.Note("Done."), s.Stop())
+			} else {
+				must(t, s.Reply("Done."), s.Stop())
+			}
+			wantIn(t, "checkpoint", w.commit("work").session(t, id).Compact, "FIRST-PROMPT", "SECOND-PROMPT", "SECOND-OUTPUT")
+		})
 	}
 }
