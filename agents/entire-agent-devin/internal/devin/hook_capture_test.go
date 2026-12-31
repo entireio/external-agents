@@ -1448,3 +1448,32 @@ func TestHookCapture_UnpromptedTurnWhoseEventsCannotBeNoted(t *testing.T) {
 		t.Errorf("the second copy did not recover the prompt: %s", got)
 	}
 }
+
+// A session missing from the store can come back. Its next prompt must
+// still be able to start the turn, even if a tool hook arrived first.
+func TestHookCapture_StoreLosesSession(t *testing.T) {
+	for _, source := range []string{"transcript", "index"} {
+		t.Run(source, func(t *testing.T) {
+			dir := dataDir(t)
+			c := newRepo(t)
+			db := newStore(t, dir, "cli")
+			c.hook(HookNameSessionStart, "s1", "")
+			ref := c.prompt("s1", "p1", "first")
+			putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "done"))
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+			if source == "index" {
+				if err := removeTranscript(ref); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustExec(t, db, "DELETE FROM sessions WHERE id = 's1'")
+			payload := toolPayload("s1", "p2", "exec", `{"command":"x"}`, `"OUT"`)
+			event, err := New().ParseHook(HookNamePostToolUse, []byte(payload))
+			if err != nil || event != nil || promptClaimed(ref, "p2") {
+				t.Fatalf("tool hook claimed a store-backed turn: event = %+v, err = %v", event, err)
+			}
+			putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "done"))
+			c.prompt("s1", "p2", "next")
+		})
+	}
+}

@@ -25,7 +25,7 @@ const (
 
 var (
 	chatMessageOpen = regexp.MustCompile(`^\s*` + chatMessageName + `(?:(?:` + chatMessageAttr + `)*\s*>` +
-		`|\s[^<]*?\sgit_author_email="[^"\n]*"[^\n<]*?>` +
+		`|\s[^<]*?\sgit_author_email="[^"\n]*"[^\n<>]*(?:>|\n|$)` +
 		`|\s[^\n]*?"\s*>` +
 		`|\s[^\n]*)`)
 	chatMessageSender = regexp.MustCompile(`\s(?:git_author_email|git_username)=`)

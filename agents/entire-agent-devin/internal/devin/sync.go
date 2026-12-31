@@ -322,6 +322,13 @@ type boundary struct {
 	ended time.Time
 }
 
+// A store that had the session and lost it may come back. Keep using
+// the source of the existing transcript, even when only its index remains.
+func recordSources(records []record) (fromHooks, fromStore bool) {
+	return slices.ContainsFunc(records, isHookRecord),
+		slices.ContainsFunc(records, func(r record) bool { return r.Role != roleNotice && !isHookRecord(r) })
+}
+
 // syncRecords brings the transcript up to date with Devin's store. ours says
 // which of the messages not yet on file (fresh) belong to this repository:
 // fresh[:head] and fresh[tail:].
@@ -334,9 +341,7 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 		return err
 	}
 	s, loadErr := loadSession(sessionIDFromRef(sessionRef))
-	fromHooks := slices.ContainsFunc(existing, isHookRecord)
-	// A store that had the session and lost it may come back.
-	fromStore := slices.ContainsFunc(existing, func(r record) bool { return r.Role != roleNotice && !isHookRecord(r) })
+	fromHooks, fromStore := recordSources(existing)
 	if fromHooks || !fromStore && errors.Is(loadErr, errSessionNotFound) {
 		events, err := readEvents(sessionRef)
 		if err != nil {

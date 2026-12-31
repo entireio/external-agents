@@ -201,8 +201,17 @@ func beginUnprompted(sessionRef string, raw hookPayload, locked bool) bool {
 	if t := readTurn(sessionRef); t != nil && t.PromptID == raw.PromptID {
 		return false
 	}
-	if stored, err := sessionIsStored(raw.SessionID); (stored || err != nil) && !madeFromHooks(sessionRef) {
+	records, _, err := knownRecords(sessionRef)
+	if err != nil {
 		return false
+	}
+	if fromHooks, fromStore := recordSources(records); !fromHooks {
+		if fromStore {
+			return false
+		}
+		if stored, err := sessionIsStored(raw.SessionID); stored || err != nil {
+			return false
+		}
 	}
 	if !claimPrompt(sessionRef, raw.PromptID) {
 		return false
