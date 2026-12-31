@@ -44,14 +44,6 @@ type turn struct {
 	Prompt string `json:"prompt,omitempty"`
 	// PromptID is Devin's ID for that prompt.
 	PromptID string `json:"prompt_id,omitempty"`
-	// PreviousID is the PromptID of the turn before.
-	PreviousID string `json:"previous_id,omitempty"`
-	// PreviousEndID identifies a Stop whose prompt hook never arrived.
-	// Store-backed sessions have no hook notice to identify a late copy.
-	PreviousEndID string `json:"previous_end_id,omitempty"`
-	// Unprompted is true while the turn's prompt was not reported (see
-	// startMissedTurn).
-	Unprompted bool `json:"unprompted,omitempty"`
 	// PromptMessage is the ID of the prompt's message once it is on file.
 	PromptMessage string `json:"prompt_message,omitempty"`
 	// Settled is true if everything stored before the turn was dealt with when it
@@ -104,19 +96,29 @@ func writeTurn(sessionRef string, t turn) error {
 }
 
 // startTurn settles what came before turn t, which prompt starts, and opens it.
-func startTurn(sessionRef string, t turn, prompt string) error {
-	existing, _, _ := knownRecords(sessionRef)
+func startTurn(sessionRef string, t turn, prompt string, existing []record) error {
 	left, err := settle(sessionRef, prompt)
 	t.LeftPrompt = left
-	if previous := readTurn(sessionRef); previous != nil {
-		t.PreviousID = previous.PromptID
-		if previous.EndID != previous.PromptID {
-			t.PreviousEndID = previous.EndID
-		}
-	}
-	t.Started, t.Prompt, t.Open = time.Now().UTC().Format(time.RFC3339Nano), hashPrompt(prompt), true
+	t.Started, t.Open = time.Now().UTC().Format(time.RFC3339Nano), true
 	t.Settled = err == nil || len(existing) == 0 && errors.Is(err, errSessionNotFound)
-	return writeTurn(sessionRef, t)
+	if err := writeTurn(sessionRef, t); err != nil {
+		return err
+	}
+	confirmTurn(sessionRef, t.PromptID)
+	return nil
+}
+
+// A claim starts empty. Only a confirmed claim identifies an earlier turn:
+// a hook can die between claiming a prompt and writing the turn. Store-backed
+// sessions have no hook records, so retain this evidence until SessionEnd.
+func claimPath(ref, id string) string {
+	return sibling(ref, "."+hashText(id)+claimExt)
+}
+
+func confirmTurn(ref, id string) {
+	if id != "" {
+		_ = atomicWriteFile(claimPath(ref, id), []byte("seen"), 0o600)
+	}
 }
 
 // claimPrompt reports whether this is the first hook to report a prompt. Entire's
@@ -129,7 +131,7 @@ func claimPrompt(sessionRef, promptID string) bool {
 	if t := readTurn(sessionRef); t != nil && t.PromptID == promptID {
 		return false
 	}
-	claim, err := os.OpenFile(sibling(sessionRef, "."+hashText(promptID)+claimExt), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	claim, err := os.OpenFile(claimPath(sessionRef, promptID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return !errors.Is(err, os.ErrExist)
 	}

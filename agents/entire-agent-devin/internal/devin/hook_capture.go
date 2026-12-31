@@ -77,8 +77,10 @@ func noteEvent(sessionRef, kind string, raw hookPayload, payload []byte) error {
 	}
 	sum := sha256.Sum256(payload)
 	e := hookEvent{Time: time.Now().UTC(), Kind: kind, PromptID: raw.PromptID, Hash: hex.EncodeToString(sum[:8])}
-	if t := readTurn(sessionRef); e.PromptID == "" && t != nil {
-		e.PromptID = t.Started
+	if e.PromptID == "" {
+		if t := readTurn(sessionRef); t != nil {
+			e.PromptID = t.Started
+		}
 	}
 	switch kind {
 	case eventPrompt, eventLatePrompt:
@@ -255,40 +257,45 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 func madeFromHooks(sessionRef string) bool {
 	return slices.ContainsFunc([]string{transcriptExt, indexExt}, func(ext string) bool {
 		data, err := os.ReadFile(sibling(sessionRef, ext))
-		return err == nil && bytes.Contains(data, []byte("hook")) && slices.ContainsFunc(decodeRecords(data), isHookRecord)
+		if err != nil {
+			return false
+		}
+		if !bytes.Contains(data, []byte(`"hook_turn"`)) && !bytes.Contains(data, []byte(`"hook-`)) && !bytes.Contains(data, []byte(`"entire-notice-hook`)) {
+			return false
+		}
+		return slices.ContainsFunc(decodeRecords(data), isHookRecord)
 	})
 }
 
 const hookRecordPrefix = "hook-"
 const latePromptPrefix = hookRecordPrefix + eventLatePrompt + "-"
 
-// Even when only Stop arrived, the hook notice identifies the turn.
-func seenHookTurn(records []record, promptID string) bool {
-	id := notice("hooks-"+hashText(promptID), "").ID
-	return slices.ContainsFunc(records, func(r record) bool { return r.ID == id })
+// Older transcripts have the turn key only in the per-turn notice.
+// Recover it once on read so all consumers can use the same metadata.
+func restoreLegacyTurns(records []record) {
+	var key string
+	for i := range records {
+		r := &records[i]
+		if r.HookTurn != "" {
+			key = r.HookTurn
+			continue
+		}
+		if id, ok := strings.CutPrefix(r.ID, "entire-notice-hooks-"); ok && !strings.Contains(id, "-") {
+			key, r.HookTurn = id, id
+			// Ordinary prompts precede their notice.
+			if i > 0 && strings.HasPrefix(records[i-1].ID, "hook-prompt-") {
+				records[i-1].HookTurn = key
+			}
+		} else if id, ok := strings.CutPrefix(r.ID, latePromptPrefix); ok {
+			r.HookTurn = id
+		} else if strings.HasPrefix(r.ID, hookRecordPrefix) {
+			r.HookTurn = key
+		}
+	}
 }
 
-func isHookTurnNotice(r record) bool {
-	suffix, ok := strings.CutPrefix(r.ID, notice("hooks-", "").ID)
-	return ok && len(suffix) == 16 // hashText, unlike the saved and expired notices
-}
-
-// startsTurn reports whether a turn begins with r: with its prompt, or with the
-// notice that it was not reported.
-func startsTurn(r record) bool {
-	// A late prompt belongs to the turn that the missing-prompt notice
-	// already started, even when the next record starts another turn.
-	return isNoPromptNotice(r) || r.Role == roleUser && !strings.HasPrefix(r.ID, latePromptPrefix)
-}
-
-func isNoPromptNotice(r record) bool {
-	return strings.HasPrefix(r.ID, notice(hookRecordPrefix+eventNoPrompt, "").ID)
-}
-
-// isHookRecord reports whether r was made from a hook event. A session with such
-// a record is recorded from hooks for good.
 func isHookRecord(r record) bool {
-	return strings.HasPrefix(r.ID, hookRecordPrefix) || isNoPromptNotice(r) || isHookTurnNotice(r)
+	return r.HookTurn != "" || strings.HasPrefix(r.ID, hookRecordPrefix)
 }
 
 // recordID names the record of an event. onFile has what is already in the
@@ -327,12 +334,14 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 	used := map[string]bool{}
 	marked := map[string]bool{}
 	for _, e := range events {
+		first := len(records)
+		key := hashText(e.PromptID)
 		id := e.recordID(onFile, used)
 		at := e.Time.Format(time.RFC3339Nano)
 		mark := func() {
 			if !marked[e.PromptID] {
 				marked[e.PromptID] = true
-				records = append(records, notice("hooks-"+hashText(e.PromptID),
+				records = append(records, notice("hooks-"+key,
 					"This turn is incomplete: Devin's session database was not available, so it was recorded from Devin's hooks. What Devin wrote before its last reply, its thinking, the model and the token counts are missing. If no tool calls are shown, the PostToolUse hook may not have been installed: `entire enable --agent devin` adds it."))
 			}
 		}
@@ -358,6 +367,9 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 			}
 		case eventBroken:
 			records = append(records, notice(id, "Incomplete: one event here could not be read."))
+		}
+		for i := first; i < len(records); i++ {
+			records[i].HookTurn = key
 		}
 	}
 	return records
@@ -414,25 +426,13 @@ func dropEvents(sessionRef string, records []record) error {
 	return removeIfPresent(sibling(sessionRef, eventsExt))
 }
 
-// SessionEnd removes the turn and prompt claims. A late copy of a tool or
-// reply must not start a new turn. A different payload for the same prompt
-// can still carry new content, so check the record ID in the transcript or index.
-func alreadyRecorded(ref, hookName string, raw hookPayload, input []byte) bool {
-	if raw.PromptID == "" || readTurn(ref) != nil {
-		return false
-	}
-	records, _, err := knownRecords(ref)
-	if err != nil || len(records) == 0 {
-		return false
-	}
+// Duplicate hooks can arrive after SessionEnd removed the claims. Compare
+// the exact event, since a different payload may still carry new content.
+func duplicateEvent(records []record, hookName string, raw hookPayload, input []byte) bool {
 	e := hookEvent{Kind: eventReply, PromptID: raw.PromptID, Hash: hashText(string(input))}
 	if hookName == HookNamePostToolUse {
 		e.Kind, e.CallID = eventTool, raw.ToolUseID
 	}
 	id := e.recordID(nil, map[string]bool{})
-	if hookName == HookNameStop && raw.LastAssistantMessage == "" {
-		// An empty reply leaves only the turn's hook notice.
-		id = notice("hooks-"+hashText(raw.PromptID), "").ID
-	}
 	return slices.ContainsFunc(records, func(r record) bool { return r.ID == id })
 }

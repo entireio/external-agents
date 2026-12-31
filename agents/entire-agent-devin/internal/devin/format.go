@@ -46,6 +46,7 @@ type toolResult struct {
 }
 
 type nativeMetadata struct {
+	HookTurn   string       `json:"hook_turn,omitempty"`
 	Role       string       `json:"role"`
 	Text       string       `json:"text,omitempty"` // only when not in content
 	Synthetic  bool         `json:"synthetic,omitempty"`
@@ -74,7 +75,7 @@ func toLines(records []record) []transcriptLine {
 			V: 1, Agent: AgentName, CLIVersion: "unknown", Type: roleAssistant,
 			TS: r.Timestamp, ID: r.ID, Content: []contentBlock{},
 			Devin: &nativeMetadata{
-				Role: r.Role, Synthetic: r.Synthetic, Thinking: r.Thinking, Model: r.Model,
+				HookTurn: r.HookTurn, Role: r.Role, Synthetic: r.Synthetic, Thinking: r.Thinking, Model: r.Model,
 				Usage: r.Usage, ToolCallID: r.ToolCallID, Failed: r.Failed, Files: r.Files,
 			},
 		}
@@ -138,7 +139,7 @@ func decodeRecords(data []byte) []record {
 		}
 		n := line.Devin
 		r := record{
-			ID: line.ID, Timestamp: line.TS, Role: n.Role, Text: n.Text, Synthetic: n.Synthetic,
+			HookTurn: n.HookTurn, ID: line.ID, Timestamp: line.TS, Role: n.Role, Text: n.Text, Synthetic: n.Synthetic,
 			Thinking: n.Thinking, Model: n.Model, Usage: n.Usage,
 			ToolCallID: n.ToolCallID, Failed: n.Failed, Files: n.Files,
 		}
@@ -151,6 +152,7 @@ func decodeRecords(data []byte) []record {
 		}
 		records = append(records, r)
 	}
+	restoreLegacyTurns(records)
 	// A result nested in its call moves back to its own record.
 	for pos, answer := range toolAnswers(records) {
 		call := &records[pos.record].ToolCalls[pos.call]

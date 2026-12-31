@@ -34,6 +34,9 @@ const (
 // life of the file: records are identified by Devin's message_id, updated in
 // place, and otherwise only appended (see sync.go).
 type record struct {
+	// HookTurn is a hash of Devin's prompt ID. A delayed event still belongs
+	// to that turn even if another turn has started in the meantime.
+	HookTurn  string
 	ID        string
 	Timestamp string
 	// Created is when Devin says it wrote the message. It is not in the

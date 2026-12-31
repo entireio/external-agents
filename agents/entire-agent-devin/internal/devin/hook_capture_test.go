@@ -1707,3 +1707,39 @@ func TestHookCapture_StoreBackedLateStopAfterMissedPrompt(t *testing.T) {
 		}
 	}
 }
+
+// Turn membership survives clearing, and also loads from pre-metadata
+// transcripts where the hook notice carried the key.
+func TestHookTurnRoundTrip(t *testing.T) {
+	t.Parallel()
+	events := []hookEvent{
+		{Kind: eventPrompt, PromptID: "first", Text: "ask"},
+		{Kind: eventTool, PromptID: "first", Tool: "exec", Text: "output"},
+		{Kind: eventReply, PromptID: "second", Text: "reply"},
+		{Kind: eventLatePrompt, PromptID: "second", Text: "late"},
+	}
+	for _, mode := range []string{"current", "legacy", "index"} {
+		records := recordsFromEvents(events, nil)
+		for i := range records {
+			switch mode {
+			case "legacy":
+				records[i].HookTurn = ""
+			case "index":
+				records[i] = records[i].clear()
+			}
+		}
+		data, err := encodeRecords(records)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range decodeRecords(data) {
+			want := hashText("first")
+			if i >= 4 {
+				want = hashText("second")
+			}
+			if r.HookTurn != want {
+				t.Errorf("%s line %d: turn %q, want %q", mode, i, r.HookTurn, want)
+			}
+		}
+	}
+}
