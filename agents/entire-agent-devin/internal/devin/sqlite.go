@@ -564,8 +564,9 @@ func (n messageNode) toRecord() (r record, keep bool) {
 		return record{}, false
 	}
 	if r.ID == "" {
-		// Node IDs change on resume, so derive a stable ID from the content.
-		key := []string{msg.Role, msg.Metadata.CreatedAt, msg.ToolCallID, r.Text}
+		// Node IDs change on resume, so derive a stable ID from the content
+		// as it is stored.
+		key := []string{msg.Role, msg.Metadata.CreatedAt, msg.ToolCallID, contentText(msg.Content)}
 		for _, call := range r.ToolCalls {
 			key = append(key, call.ID)
 		}

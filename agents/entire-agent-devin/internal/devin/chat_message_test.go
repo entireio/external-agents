@@ -1,6 +1,8 @@
 package devin
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"strings"
 	"testing"
@@ -11,24 +13,28 @@ const testChatTag = `<received_chat_message from="Ada" git_username="ada" git_au
 func TestPromptText(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ in, want string }{
-		"plain":                 {"  fix it\n", "  fix it\n"},
-		"wrapped":               {testChatTag + "fix it" + chatMessageClose, "fix it"},
-		"space around":          {"\n" + testChatTag + "\nfix it\n" + chatMessageClose + "\n", "fix it"},
-		"several lines":         {testChatTag + "one\n\ntwo && \"three\"" + chatMessageClose, "one\n\ntwo && \"three\""},
-		"sent together":         {testChatTag + "one" + chatMessageClose + "\n" + testChatTag + "two" + chatMessageClose, "one\n\ntwo"},
-		"angle bracket in name": {`<received_chat_message from="A > B">fix it` + chatMessageClose, "fix it"},
-		"no attributes":         {"<received_chat_message>fix it" + chatMessageClose, "fix it"},
-		"cut short":             {testChatTag + "fix it", "fix it"},
-		"nothing in it":         {testChatTag + chatMessageClose, ""},
-		"only mentioned":        {"what is " + testChatTag + "x" + chatMessageClose, "what is " + testChatTag + "x" + chatMessageClose},
-		"another tag":           {"<received_chat_messages>x", "<received_chat_messages>x"},
-		"text between two":      {testChatTag + "one" + chatMessageClose + "\nnote\n" + testChatTag + "two" + chatMessageClose, "one\nnote\n\ntwo"},
-		"quotes in the name":    {`<received_chat_message from="Ada "Countess" L" git_author_email="ada@example.com">fix it` + chatMessageClose, "fix it"},
-		"unusual attribute":     {`<received_chat_message git:email.address="ada@example.com">fix it` + chatMessageClose, "fix it"},
-		"unquoted attribute":    {`<received_chat_message email=ada@example.com>fix it` + chatMessageClose, "fix it"},
-		"tag without an end":    {"<received_chat_message email=\"ada@example.com\"\nfix it", "fix it"},
-		"later unusual one":     {testChatTag + "one" + chatMessageClose + `<received_chat_message from="A "B" C" e="ada@example.com">two` + chatMessageClose, "one\n\ntwo"},
-		"html in the text":      {testChatTag + "add <a href=\"x\">y</a>" + chatMessageClose, "add <a href=\"x\">y</a>"},
+		"plain":                     {"  fix it\n", "  fix it\n"},
+		"wrapped":                   {testChatTag + "fix it" + chatMessageClose, "fix it"},
+		"space around":              {"\n" + testChatTag + "\nfix it\n" + chatMessageClose + "\n", "fix it"},
+		"several lines":             {testChatTag + "one\n\ntwo && \"three\"" + chatMessageClose, "one\n\ntwo && \"three\""},
+		"sent together":             {testChatTag + "one" + chatMessageClose + "\n" + testChatTag + "two" + chatMessageClose, "one\n\ntwo"},
+		"angle bracket in name":     {`<received_chat_message from="A > B">fix it` + chatMessageClose, "fix it"},
+		"no attributes":             {"<received_chat_message>fix it" + chatMessageClose, "fix it"},
+		"cut short":                 {testChatTag + "fix it", "fix it"},
+		"nothing in it":             {testChatTag + chatMessageClose, ""},
+		"only mentioned":            {"what is " + testChatTag + "x" + chatMessageClose, "what is " + testChatTag + "x" + chatMessageClose},
+		"another tag":               {"<received_chat_messages>x", "<received_chat_messages>x"},
+		"text between two":          {testChatTag + "one" + chatMessageClose + "\nnote\n" + testChatTag + "two" + chatMessageClose, "one" + chatMessageClose + "\nnote\n\ntwo"},
+		"tag quoted in it":          {testChatTag + "strip " + chatMessageClose + " please" + chatMessageClose, "strip " + chatMessageClose + " please"},
+		"tag mentioned in it":       {testChatTag + `why is <received_chat_message from="x">hi</received_chat_message> in my log?` + chatMessageClose, `why is <received_chat_message from="x">hi</received_chat_message> in my log?`},
+		"unquoted, then html":       {`<received_chat_message from="Ada" verified=true>add <a href="x">link</a>` + chatMessageClose, `add <a href="x">link</a>`},
+		"attribute without a value": {`<received_chat_message from="Ada" verified>add <a href="x">link</a>` + chatMessageClose, `add <a href="x">link</a>`},
+		"quotes in the name":        {`<received_chat_message from="Ada "Countess" L" git_author_email="ada@example.com">fix it` + chatMessageClose, "fix it"},
+		"unusual attribute":         {`<received_chat_message git:email.address="ada@example.com">fix it` + chatMessageClose, "fix it"},
+		"unquoted attribute":        {`<received_chat_message email=ada@example.com>fix it` + chatMessageClose, "fix it"},
+		"tag without an end":        {"<received_chat_message email=\"ada@example.com\"\nfix it", "fix it"},
+		"later unusual one":         {testChatTag + "one" + chatMessageClose + `<received_chat_message from="A "B" C" e="ada@example.com">two` + chatMessageClose, "one\n\ntwo"},
+		"html in the text":          {testChatTag + "add <a href=\"x\">y</a>" + chatMessageClose, "add <a href=\"x\">y</a>"},
 	} {
 		if got := promptText(tc.in); got != tc.want {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
@@ -97,5 +103,20 @@ func TestToRecord_WithoutTheSender(t *testing.T) {
 	}
 	if got := (cloudMessage{Source: "devin", Message: wrapped}).toRecord().Text; got != wrapped {
 		t.Errorf("cloud reply = %q", got)
+	}
+}
+
+// Without an ID a message is known by its content, which must stay what Devin
+// stored: earlier versions derived the ID from that.
+func TestToRecord_IDOfAWrappedMessage(t *testing.T) {
+	t.Parallel()
+	id := func(content string) string {
+		r, _ := messageNode{ChatMessage: `{"role":"user","content":` + quoteJSON(t, content) + `,"metadata":{"created_at":"2026-12-30T00:00:00Z","is_user_input":true}}`}.toRecord()
+		return r.ID
+	}
+	wrapped := testChatTag + "add ten" + chatMessageClose
+	sum := sha256.Sum256([]byte(strings.Join([]string{roleUser, "2026-12-30T00:00:00Z", "", wrapped}, "\x00")))
+	if got, want := id(wrapped), "sha256-"+hex.EncodeToString(sum[:8]); got != want {
+		t.Errorf("ID = %s, want %s", got, want)
 	}
 }

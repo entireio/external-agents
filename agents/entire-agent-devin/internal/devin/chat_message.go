@@ -13,18 +13,20 @@ import (
 // Only the text is the prompt. The rest would put the sender's name and email
 // address into checkpoints.
 //
-// The format may change, and what goes in unescaped is unknown. So a tag that is
-// not well formed still counts: it ends at the last quote before a ">", or else at
-// a ">", on its line.
+// The format may change, and what goes in unescaped is unknown. So a tag whose
+// attributes cannot be read, as with quotes in a name, still counts: it ends at
+// the first quote before a ">" on its line.
 const (
-	chatMessageOpen  = `<received_chat_message(?:(?:\s+[\w-]+="[^"]*")*\s*>|\s[^\n]*?"\s*>|\s[^>\n]*>)`
+	chatMessageAttr  = `\s+[^\s=>"]+(?:="[^"\n]*"|=[^\s">]*)?`
+	chatMessageOpen  = `<received_chat_message(?:(?:` + chatMessageAttr + `)*\s*>|\s[^\n]*?"\s*>)`
 	chatMessageClose = `</received_chat_message>`
 )
 
 var (
 	// The first tag may even have no end. Its line then goes with it.
-	chatMessageStart = regexp.MustCompile(`^\s*(?:` + chatMessageOpen + `|<received_chat_message\s[^\n]*)`)
-	chatMessageNext  = regexp.MustCompile(`\s*(?:` + chatMessageClose + `\s*)?` + chatMessageOpen + `\s*`)
+	chatMessageStart  = regexp.MustCompile(`^\s*(?:` + chatMessageOpen + `|<received_chat_message\s[^\n]*)`)
+	chatMessageNext   = regexp.MustCompile(`\s*(?:` + chatMessageClose + `\s*)?` + chatMessageOpen + `\s*`)
+	chatMessageSender = regexp.MustCompile(`\s(?:git_author_email|git_username)=`)
 )
 
 // promptText returns what the user wrote, without the tags of a cloud session.
@@ -35,6 +37,13 @@ func promptText(prompt string) string {
 	if start == nil {
 		return prompt
 	}
-	text := chatMessageNext.ReplaceAllLiteralString(prompt[start[1]:], "\n\n")
-	return strings.TrimSpace(strings.ReplaceAll(text, chatMessageClose, ""))
+	// A later tag starts another message if it follows the end of one or names a
+	// sender. Any other is part of what the user wrote.
+	text := chatMessageNext.ReplaceAllStringFunc(prompt[start[1]:], func(tag string) string {
+		if strings.Contains(tag, chatMessageClose) || chatMessageSender.MatchString(tag) {
+			return "\n\n"
+		}
+		return tag
+	})
+	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), chatMessageClose))
 }
