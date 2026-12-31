@@ -1,0 +1,54 @@
+{
+  "cli_version": "0.14.2-nightly.202612240615.360fff117",
+  "checkpoint_id": "01MB78C6JSYQ3DKXXT55JXSYAH",
+  "session_id": "01a2ce3d-ef4d-79f2-9177-649edbc514c3",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-31T23:53:45.078158Z",
+  "branch": "peyton/devin-cloud-prompt",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "agents/entire-agent-devin/internal/devin/chat_message.go",
+    "agents/entire-agent-devin/internal/devin/chat_message_test.go",
+    "agents/entire-agent-devin/internal/devin/hook_capture.go",
+    "agents/entire-agent-devin/internal/devin/hooks.go",
+    "agents/entire-agent-devin/internal/devin/sync.go"
+  ],
+  "agent": "Codex",
+  "model": "gpt-6.3-astra",
+  "turn_id": "1f459a11665c",
+  "previous_checkpoint_id": "01MB780QR6T2Q0YC3MEFP1YF9D",
+  "checkpoint_transcript_start": 1281,
+  "transcript_lines_at_start": 1281,
+  "compact_transcript_start": 224,
+  "token_usage": {
+    "input_tokens": 17406,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 4523251,
+    "output_tokens": 7694,
+    "api_call_count": 23
+  },
+  "session_token_usage": {
+    "input_tokens": 209886,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 22564826,
+    "output_tokens": 42293,
+    "api_call_count": 197
+  },
+  "redaction": {
+    "replacements": 465,
+    "layers": {
+      "betterleaks": 48,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 1,
+      "credentialed_uri": 12,
+      "entropy": 462,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 7
+  }
+}
