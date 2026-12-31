@@ -317,11 +317,8 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 			records = append(records, record{ID: id, Timestamp: at, Role: roleUser, Text: e.Text})
 			mark()
 		case eventNoPrompt:
-			late := func(p hookEvent) bool { return p.Kind == eventPrompt && p.PromptID == e.PromptID }
-			if !slices.ContainsFunc(events, late) {
-				records = append(records, notice(id, "The prompt of this turn is missing: Devin had not reported it when the turn's first tool ran."))
-				mark()
-			}
+			records = append(records, notice(id, "This turn's prompt was not reported before its first tool ran. If Devin reported it later, it follows below."))
+			mark()
 		case eventTool:
 			mark()
 			result := record{ID: id + "-result", Timestamp: at, Role: roleTool, ToolCallID: id, Text: e.Text, Failed: e.Failed}

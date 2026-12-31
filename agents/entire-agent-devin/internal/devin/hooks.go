@@ -168,14 +168,15 @@ func startMissedTurn(sessionRef string, raw hookPayload, input []byte, locked bo
 		return nil
 	}
 	_ = startTurn(sessionRef, "", raw.PromptID)
+	model := latestModel(raw.SessionID)
 	if t := readTurn(sessionRef); t != nil {
-		t.Unprompted = true
+		t.Unprompted, t.ModelReported = true, model != ""
 		_ = writeTurn(sessionRef, *t)
 	}
 	_ = expireTurns(sessionRef, true)
 	_ = noteEvent(sessionRef, eventNoPrompt, raw, input)
 	return &protocol.EventJSON{
-		Type: eventTurnStart, SessionID: raw.SessionID, SessionRef: sessionRef,
+		Type: eventTurnStart, SessionID: raw.SessionID, SessionRef: sessionRef, Model: model,
 		Timestamp: time.Now().UTC().Format(time.RFC3339),
 	}
 }
