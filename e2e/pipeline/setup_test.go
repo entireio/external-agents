@@ -154,12 +154,15 @@ func TestPipeline_RemovalNamesAnEndedSessionThatIsNotSaved(t *testing.T) {
 		command []string
 		noStore bool
 		stopped bool // with Esc, so that Devin reports no end of the turn
+		plugin  bool // hooks come only from Devin's plugin
 	}{
-		{"disable", disable, false, false},
-		{"disable without a store", disable, true, false},
-		{"agent remove", remove, false, false},
-		{"disable after Esc", disable, false, true},
-		{"agent remove after Esc", remove, false, true},
+		{"disable", disable, false, false, false},
+		{"disable without a store", disable, true, false, false},
+		{"agent remove", remove, false, false, false},
+		{"disable after Esc", disable, false, true, false},
+		{"agent remove after Esc", remove, false, true, false},
+		{"disable with the plugin's hooks", disable, false, false, true},
+		{"agent remove with the plugin's hooks", remove, false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -170,6 +173,10 @@ func TestPipeline_RemovalNamesAnEndedSessionThatIsNotSaved(t *testing.T) {
 			s := w.session(id)
 			if tc.noStore {
 				s.DataHome = ""
+			}
+			if tc.plugin {
+				must(t, os.Remove(filepath.Join(w.repo, ".devin", "hooks.v1.json")))
+				s.PluginHooks = pluginHooks(t)
 			}
 			must(t, s.Start("startup"))
 			if tc.stopped {

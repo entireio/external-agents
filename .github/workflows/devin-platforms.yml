@@ -40,6 +40,12 @@ jobs:
           ref: ${{ env.CLI_COMMIT }}
           path: cli
           persist-credentials: false
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: entireio/skills
+          ref: ${{ env.SKILLS_COMMIT }}
+          path: skills
+          persist-credentials: false
       - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
           go-version-file: cli/go.mod
@@ -52,7 +58,9 @@ jobs:
         run: go test -C agents/entire-agent-devin -count=1 ./...
       - name: Simulated sessions through the real CLI
         if: always()
-        run: E2E_ENTIRE_BIN="$RUNNER_TEMP/bin/entire$(go env GOEXE)" go test -C e2e -tags e2e -count=1 -timeout 25m ./pipeline
+        run: |
+          if [ "$RUNNER_OS" != Windows ]; then export E2E_DEVIN_SETUP="$PWD/skills/devin/setup/setup.sh"; fi
+          E2E_ENTIRE_BIN="$RUNNER_TEMP/bin/entire$(go env GOEXE)" go test -C e2e -tags e2e -count=1 -timeout 25m ./pipeline
       - name: Hooks without sh
         if: always() && runner.os == 'Windows'
         shell: pwsh

@@ -68,6 +68,10 @@ type Session struct {
 	// PluginHooks is the hooks file of an installed Devin plugin, if any.
 	PluginHooks string
 
+	// Before runs just before the hooks of an event, and what it returns runs after
+	// them. Something that is broken only for a moment is broken here.
+	Before func(event string) (after func())
+
 	messages []map[string]any
 	turn     int
 	nextID   int
@@ -433,6 +437,11 @@ func (s *Session) fire(event string, fields map[string]any) error {
 	stdin, err := json.Marshal(payload)
 	if err != nil {
 		return err
+	}
+	if s.Before != nil {
+		if after := s.Before(event); after != nil {
+			defer after()
+		}
 	}
 	times := 1
 	if s.Deliver != nil {

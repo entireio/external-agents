@@ -67,3 +67,13 @@ go run ./pipeline/prove -old-cli /path/to/entire    # also what only CLI 0.14.1 
 test to fail on an assertion. Add a line to it with every new test of something
 this repository controls. Behaviour that belongs to the CLI (push, amend,
 rebase, squash, worktrees, `disable`) is tested here but not broken here.
+
+## Faults
+
+`faults_test.go` breaks one thing at one moment, such as Devin's store or a hook, and
+then goes on with what people do next: commit, exit, press Esc, resume or uninstall. By
+default it kills hooks only around the call that reads the event. `E2E_FAULTS=all` kills
+them around each of their first six calls to the agent, which takes about 15 minutes on 4 cores.
+
+`TestPipeline_SlowSignInKeepsThePrompt` needs `setup.sh` from entireio/skills:
+`E2E_DEVIN_SETUP=<skills>/devin/setup/setup.sh`.
