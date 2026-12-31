@@ -58,6 +58,33 @@ jobs:
         shell: pwsh
         run: ./e2e/pipeline/testdata/windows-hooks.ps1
 
+  windows-script:
+    name: the script for a Windows PC
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      # Windows PowerShell 5.1, as on a new PC. The stand-in for Devin proves the
+      # script, not Devin.
+      - name: Test, run again, and remove
+        shell: powershell
+        env:
+          ENTIRE_TEST_SIMULATE: "1"
+        run: |
+          $root = Join-Path $env:USERPROFILE 'entire-devin-test'
+          $path = $env:PATH
+          foreach ($i in 1, 2) {
+            Get-Content -Raw e2e/pipeline/windows/test-devin.ps1 | Invoke-Expression
+            Get-Content -Encoding UTF8 (Join-Path $root 'result.txt')
+            if ((Get-Content (Join-Path $root 'result.txt') -TotalCount 1) -ne '0 failed') { exit 1 }
+          }
+          if ($env:PATH -ne $path) { throw 'PATH changed' }
+          Get-Content -Raw e2e/pipeline/windows/remove.ps1 | Invoke-Expression
+          if (Test-Path $root) { throw "$root is still there" }
+          Get-Content -Raw e2e/pipeline/windows/remove.ps1 | Invoke-Expression
+
   setup:
     name: setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
