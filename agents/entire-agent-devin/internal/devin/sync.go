@@ -47,7 +47,7 @@ type turn struct {
 	// PreviousID is the PromptID of the turn before.
 	PreviousID string `json:"previous_id,omitempty"`
 	// Unprompted is true while the turn's prompt was not reported (see
-	// beginUnprompted).
+	// startMissedTurn).
 	Unprompted bool `json:"unprompted,omitempty"`
 	// PromptMessage is the ID of the prompt's message once it is on file.
 	PromptMessage string `json:"prompt_message,omitempty"`

@@ -1242,7 +1242,6 @@ func TestHookCapture_TurnBeforeAnUnpromptedOneExpires(t *testing.T) {
 			tool(c)
 			c.send(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`)
 		},
-		"no tools": func(*capture) {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dataDir(t)
@@ -1304,8 +1303,9 @@ func TestHookCapture_StoreAppearsDuringAnUnpromptedTurn(t *testing.T) {
 	wantText(t, visible(t, readString(t, ref)), []string{"RAN"}, []string{"STORED"})
 }
 
-// Such a turn can end without a tool call. The hooks after that belong to it.
-func TestHookCapture_UnpromptedTurnGoesOnAfterStop(t *testing.T) {
+// Such a turn can end without a tool call. That records the reply but starts no
+// turn, so a prompt that comes later still can.
+func TestHookCapture_LatePromptAfterATurnWithoutTools(t *testing.T) {
 	dataDir(t)
 	c := newRepo(t)
 	ref := c.prompt("s1", "p1", "first")
@@ -1315,8 +1315,7 @@ func TestHookCapture_UnpromptedTurnGoesOnAfterStop(t *testing.T) {
 		want          int // the event's type, or 0 for none
 	}{
 		{HookNameStop, stopPayload("s1", "p2", "done two"), eventTurnEnd},
-		{HookNameStop, stopPayload("s1", "p2", "done two"), 0}, // the other copy of the hook
-		{HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`, 0},
+		{HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"LATE"}`, eventTurnStart},
 		{HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"ran"}`), 0},
 		{HookNameStop, stopPayload("s1", "p2", "done three"), eventTurnEnd},
 	} {
@@ -1333,10 +1332,7 @@ func TestHookCapture_UnpromptedTurnGoesOnAfterStop(t *testing.T) {
 		}
 	}
 	got := visible(t, readString(t, ref))
-	wantText(t, got, []string{"done two", "LATE", "ran", "done three"}, nil)
-	if n := strings.Count(got, "prompt was not reported when it started"); n != 1 {
-		t.Errorf("the start of the turn is marked %d times:\n%s", n, got)
-	}
+	wantText(t, got, []string{"done two", "LATE", "ran", "done three"}, []string{"prompt was not reported"})
 }
 
 // Entire takes what is in the transcript when a turn starts for older. The tool
