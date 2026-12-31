@@ -307,7 +307,7 @@ var breakages = []breakage{
 		test: `CloudHooksRunAboveTheRepository$/beside_another_with_Entire`},
 	{name: "a hook above the repository moves outside the cloud too", inCLI: true, file: "cmd/entire/cli/hook_repo_below.go",
 		old: `if !isDevinCloudHook(cmd) {`, new: `if isDevinCloudHook(cmd); false {`,
-		test: `CloudHooksRunAboveTheRepository$/session_on`},
+		test: `CloudHooksRunAboveTheRepository$/session_on.*`},
 	{name: "an amended commit loses the prompt", inCLI: true, file: "cmd/entire/cli/strategy/manual_commit_condensation.go",
 		old: "if len(sessionData.Prompts) == 0 {\n\t\tsessionData.Prompts = storedSessionPrompts", new: "if false {\n\t\tsessionData.Prompts = storedSessionPrompts",
 		test: `AmendInTheSameTurn`},
@@ -421,6 +421,9 @@ func prove(b breakage, src, oldCLI string) (string, error) {
 	test := exec.Command("go", "test", "-tags=e2e", "-count=1", "-run", "^TestPipeline_"+b.test+"$", "./pipeline")
 	test.Env = env
 	out, err := test.CombinedOutput()
+	if err == nil && strings.Contains(string(out), "[no tests to run]") {
+		return "", errors.New("no test has this name")
+	}
 	if err == nil {
 		return "", errors.New("the test still passes")
 	}
