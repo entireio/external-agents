@@ -1,0 +1,527 @@
+why are we dependent on the two and what are tehy?
+
+---
+
+why are we dependent on the two and what are tehy?
+
+---
+
+so we fix both 78 and 52?
+
+---
+
+so we fix both 78 and 52?
+
+---
+
+okay sounds good yes, but have we tested with real devin session?
+
+---
+
+okay sounds good yes, but have we tested with real devin session?
+
+---
+
+can you show me the checkpointed devin session you tested with on entire?
+
+---
+
+can you show me the checkpointed devin session you tested with on entire?
+
+---
+
+<task-notification>
+<task-id>ba1u73yno</task-id>
+<tool-use-id>toolu_01QmvdvwckyzguURiMw2TPRN</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/ba1u73yno.output</output-file>
+<status>completed</status>
+<summary>Background command "Check CI and issue linking on the new PR" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+yes
+
+---
+
+none of the prompts are available
+
+---
+
+yes
+
+---
+
+yes
+
+---
+
+yes, push to the same trail
+
+---
+
+yes, push to the same trail
+
+---
+
+are you sure? because i haven't seen this
+
+---
+
+are you sure? because i haven't seen this
+
+---
+
+okay then yes fix in the cli
+
+---
+
+okay keep me updated on cli fix, trail, number
+
+---
+
+okay keep me updated on cli fix, trail, number
+
+---
+
+yes
+
+---
+
+yes
+
+---
+
+<task-notification>
+<task-id>boynzdq1q</task-id>
+<tool-use-id>toolu_015XMZ98UtDCkaf9ZidE1VTa</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/boynzdq1q.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the CLI repo's required format, lint and test suite" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>boynzdq1q</task-id>
+<tool-use-id>toolu_015XMZ98UtDCkaf9ZidE1VTa</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/boynzdq1q.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the CLI repo's required format, lint and test suite" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+okay sounds good
+
+---
+
+okay keep update
+
+---
+
+<task-notification>
+<task-id>bacqvdf84</task-id>
+<tool-use-id>toolu_011v6XjuNcLvMBfWGbdG8b1j</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bacqvdf84.output</output-file>
+<status>failed</status>
+<summary>Background command "Rerun the full unit and integration suite with race detection" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bacqvdf84</task-id>
+<tool-use-id>toolu_011v6XjuNcLvMBfWGbdG8b1j</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bacqvdf84.output</output-file>
+<status>failed</status>
+<summary>Background command "Rerun the full unit and integration suite with race detection" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+yes please
+
+---
+
+no intent on the trail
+
+---
+
+yes please address
+
+---
+
+yes please address
+
+---
+
+<task-notification>
+<task-id>bk8o99c8m</task-id>
+<tool-use-id>toolu_01QVkSGvwhc1MLnU5uaWwFVd</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bk8o99c8m.output</output-file>
+<status>failed</status>
+<summary>Background command "Run the full unit and integration suite with race detection" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>brji6cz29</task-id>
+<tool-use-id>toolu_01Qyn5i1sswKwrX7kFC7vUiY</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/brji6cz29.output</output-file>
+<status>failed</status>
+<summary>Background command "Rerun the full suite on its own" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+okay keep me updayerd
+
+---
+
+<task-notification>
+<task-id>b5k7b8b9q</task-id>
+<tool-use-id>toolu_01CRokbCPAaB1ipW8CLkgtc5</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/b5k7b8b9q.output</output-file>
+<status>completed</status>
+<summary>Background command "Rerun the one package that timed out, with a longer limit" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+are there any more findings
+
+---
+
+yes please
+
+---
+
+yes please
+
+---
+
+<task-notification>
+<task-id>bpzkua0vg</task-id>
+<tool-use-id>toolu_014G8pMQGrjTuVWNfAsBZ2Bc</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bpzkua0vg.output</output-file>
+<status>failed</status>
+<summary>Background command "Run the full CLI suite with a longer time limit" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bpzkua0vg</task-id>
+<tool-use-id>toolu_014G8pMQGrjTuVWNfAsBZ2Bc</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bpzkua0vg.output</output-file>
+<status>failed</status>
+<summary>Background command "Run the full CLI suite with a longer time limit" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bsc83v6dr</task-id>
+<tool-use-id>toolu_015dVAdiyT91RZNXyRu5fV1N</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bsc83v6dr.output</output-file>
+<status>failed</status>
+<summary>Background command "Restart the full CLI suite" failed with exit code 1</summary>
+</task-notification>
+
+---
+
+yes fix please
+
+---
+
+yes fix please
+
+---
+
+<task-notification>
+<task-id>b9f80e1p1</task-id>
+<tool-use-id>toolu_015dBCWsz5pXRWZgvHQZhHPi</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/b9f80e1p1.output</output-file>
+<status>completed</status>
+<summary>Background command "Restart the full CLI suite once the cache clean is over" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>b9f80e1p1</task-id>
+<tool-use-id>toolu_015dBCWsz5pXRWZgvHQZhHPi</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/b9f80e1p1.output</output-file>
+<status>completed</status>
+<summary>Background command "Restart the full CLI suite once the cache clean is over" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+okay keep me updates and when both are ready for review
+
+---
+
+<task-notification>
+<task-id>bbic94i9j</task-id>
+<tool-use-id>toolu_01KUnpQVdbNAvnXV297NWh8F</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bbic94i9j.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the full CLI suite on the updated fix" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+okay
+
+---
+
+<task-notification>
+<task-id>bw1wl72od</task-id>
+<tool-use-id>toolu_01CcyM1g389P5BkAvstwVAfZ</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bw1wl72od.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for CI, then report findings and checks for both PRs" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+okay tell me when cli one is ready for review
+
+---
+
+<task-notification>
+<task-id>bpz5dsqzy</task-id>
+<tool-use-id>toolu_01TpC2R7Yz1jJQ5AaXWVcGD5</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bpz5dsqzy.output</output-file>
+<status>completed</status>
+<summary>Background command "Extend the trust test, then run the suite and final checks in order" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>byh6k8pqc</task-id>
+<tool-use-id>toolu_01AeK5CtZAcNYHgWTLwAtq5k</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/byh6k8pqc.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for CI and the review on the latest push" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+yes pelase
+
+---
+
+yes pelase
+
+---
+
+can yuou give me short slack sentence for both please
+
+---
+
+can yuou give me short slack sentence for both please
+
+---
+
+see finding on https://entire.com/gh/entireio/cli/-/trails/3719/changes/2065
+
+---
+
+<task-notification>
+<task-id>bzgxk8xpw</task-id>
+<tool-use-id>toolu_01Lh5qf4qyTkBvPmdPCZTYKz</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bzgxk8xpw.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the full suite and final checks" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+does devin do plugins?
+
+---
+
+do you mean this one? https://entire.com/gh/entireio/-/trails/3288/changes/cli/2021
+
+---
+
+there's an open pr, that makees this consistent, https://github.com/entireio/skills/pull/60 and no i didn't mean skills i meant creating a cli plugin for deviin like claude and we're making one for codex too https://entire.com/gh/entireio/-/trails/3566/changes/cli/2058
+
+---
+
+so someone could just use either the existing claude or codex plugins instead of creating one specificially for devin you're saying
+
+---
+
+<task-notification>
+<task-id>blg0gy7oc</task-id>
+<tool-use-id>toolu_016fK625mdT92ckzmW9CBFXR</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/blg0gy7oc.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for CI and the automated review of this push" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+can you test the claude or codex one in devin instead of needing to create a new one
+
+---
+
+i dont wnant you to add anything to either in progress branch tho please
+
+---
+
+can you see if there is any regression in claude if we remove the matcher first? test first, before remving anything
+
+---
+
+look at this message from suhaan in slack, https://entireio.slack.com/archives/D0BDTCAFT61/p1798571940952569 if someone isn't using claude and just using devin agent then we would then would the claude one not work?
+
+---
+
+do you want to test it without, or you think we should have the devin pluign?
+
+---
+
+okay how does the devin plugin compare to the claude and codex one
+
+---
+
+are transcripts redacted in the claude and codex?
+
+---
+
+what is hte cross repo redaction issue? is it only in the devin one?
+
+---
+
+i think this is intented
+
+---
+
+i think this is intented if you look at cli history
+
+---
+
+can you test suhaans dvein plugin since we addressed what we said in salck is expected
+
+---
+
+question, for using devin how did you test as in are you using the free tier?
+
+---
+
+can you check if it does? is cloud coverage included in the plugin?
+
+---
+
+okay and i want to get the teams plan for eveyrone at entire
+
+---
+
+i already got it, i connected it to my github and invited suhaan but i want to make it more entire focused, i skipped adding any of my repos, but how should i do this
+
+---
+
+okay that's fine for now, but since we have an account, test with more prompts end to end to test the plugin
+
+---
+
+can you fix all these in the same trail/pr please
+
+---
+
+can you fix all these in the same trail/pr please? then lets test cloud. i can connect entireio and download desktop
+
+---
+
+<task-notification>
+<task-id>b92rmg7jk</task-id>
+<tool-use-id>toolu_01HButymowZ48msiMMXZzrKK</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/b92rmg7jk.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the full suite, lint and complexity checks with a private cache" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bw8womzir</task-id>
+<tool-use-id>toolu_012sb1iCFxyEeWG3MBrQ9u17</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bw8womzir.output</output-file>
+<status>completed</status>
+<summary>Background command "Rerun the timed-out package in three parts, then the canary" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bupqkyec8</task-id>
+<tool-use-id>toolu_01VkzxeeDbsQ2YzEjJprrzCG</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/bupqkyec8.output</output-file>
+<status>completed</status>
+<summary>Background command "Wait for CI on the PR and list any findings" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+yes
+
+---
+
+yes, how dp i give access to peyton-alt/devin-checkpoint-demo and you can start one sandbox using some of your credit.
+
+---
+
+it has access to all repos, there is no repos tab
+
+---
+
+can you do this with claude browser tools
+
+---
+
+<task-notification>
+<task-id>btjnlw70z</task-id>
+<tool-use-id>toolu_019zFKXQMxmejQH6ZSAtkveH</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/btjnlw70z.output</output-file>
+<status>completed</status>
+<summary>Background command "Commit, then run lint, complexity, full suite and canary" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+okay now can you?
+
+---
+
+yes
+
+---
+
+i asked you to just fix it to the same trail
+
+---
+
+<task-notification>
+<task-id>b7ai3l3jh</task-id>
+<tool-use-id>toolu_01C4JRUC5vhDhhJFQL1jVa2Z</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/b7ai3l3jh.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the full CLI test suite with the canary" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>b7ai3l3jh</task-id>
+<tool-use-id>toolu_01C4JRUC5vhDhhJFQL1jVa2Z</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-peytonmontei-dev-entire-devenv-entireio-external-agents/d87be235-adb7-4ab3-a2ac-ec3b269b2b85/tasks/b7ai3l3jh.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the full CLI test suite with the canary" completed (exit code 0)</summary>
+</task-notification>
