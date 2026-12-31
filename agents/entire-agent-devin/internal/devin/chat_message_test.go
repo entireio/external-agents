@@ -138,3 +138,29 @@ func TestToRecord_IDOfAWrappedMessage(t *testing.T) {
 		t.Errorf("ID = %s, want %s", got, want)
 	}
 }
+
+// Exercise arbitrary body text and names, including brackets and newlines.
+// Only the wrapper delimiters have structural meaning in a message body.
+func FuzzCloudPrompt(f *testing.F) {
+	f.Add("Ada > B", "fix this\n\nthen test")
+	f.Add("A\nB", `set git_username="test" >out`)
+	f.Add("A < B", "<a href=\"x\">link</a>")
+	f.Fuzz(func(t *testing.T, name, body string) {
+		if !strings.HasPrefix(strings.TrimSpace(body), chatMessageName) && promptText(body) != body {
+			t.Fatal("changed an unwrapped prompt")
+		}
+		if strings.Contains(body, chatMessageName) {
+			return // batched messages are tested separately
+		}
+		// A missing header terminator must not expose the sender.
+		broken := "<received_chat_message from=\"A\nB\" git_author_email=\"private@example.com\"\n"
+		if got := promptText(broken + body + chatMessageClose); got != strings.TrimSpace(body) {
+			t.Fatalf("malformed header: got %q, want only body %q", got, body)
+		}
+		name = strings.ReplaceAll(name, `"`, "&quot;")
+		tag := `<received_chat_message from="` + name + `" git_author_email="private@example.com">`
+		if got := promptText(tag + body + chatMessageClose); got != strings.TrimSpace(body) {
+			t.Fatalf("got %q, want only body %q", got, body)
+		}
+	})
+}
