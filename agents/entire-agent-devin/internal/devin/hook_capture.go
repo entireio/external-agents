@@ -40,11 +40,10 @@ const maxEventText = 256 << 10
 const repeatWindow = 2 * time.Second
 
 const (
-	eventPrompt     = "prompt"
-	eventLatePrompt = "late-prompt"
-	eventTool       = "tool"
-	eventReply      = "reply"
-	eventBroken     = "broken"
+	eventPrompt = "prompt"
+	eventTool   = "tool"
+	eventReply  = "reply"
+	eventBroken = "broken"
 	// eventNoPrompt starts a turn whose prompt was not reported.
 	eventNoPrompt = "no-prompt"
 )
@@ -82,7 +81,7 @@ func noteEvent(sessionRef, kind string, raw hookPayload, payload []byte) error {
 		}
 	}
 	switch kind {
-	case eventPrompt, eventLatePrompt:
+	case eventPrompt:
 		e.Text = raw.Prompt
 	case eventReply:
 		e.Text = raw.LastAssistantMessage
@@ -222,6 +221,11 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 			events = append(events, hookEvent{Kind: eventBroken, Hash: hashText(string(line))})
 			continue
 		}
+		// Older queues distinguished delayed delivery from a normal
+		// prompt. Both have the same turn identity and source rules.
+		if e.Kind == "late-prompt" {
+			e.Kind = eventPrompt
+		}
 		if e.CallID != "" {
 			// The payload counts too, in case a model uses an ID again.
 			if key := e.CallID + e.Hash; !reported[key] {
@@ -270,7 +274,7 @@ var hookNoticePrefix = notice("hooks-", "").ID
 
 const hookRecordPrefix = "hook-"
 const promptPrefix = hookRecordPrefix + eventPrompt + "-"
-const latePromptPrefix = hookRecordPrefix + eventLatePrompt + "-"
+const latePromptPrefix = hookRecordPrefix + "late-prompt-"
 
 // Older transcripts put the key on a notice immediately after the
 // prompt. Read it in line order, leaving explicit turn keys untouched.
@@ -309,9 +313,6 @@ func isHookRecord(r record) bool {
 // transcript, and used the IDs given out in this run. An event that is on file
 // gets the same ID again. A tool call that merely looks the same gets another.
 func (e hookEvent) recordID(onFile map[string]record, used map[string]bool) string {
-	if e.Kind == eventLatePrompt {
-		return latePromptPrefix + hashText(e.PromptID)
-	}
 	if e.CallID != "" {
 		return hookRecordPrefix + e.Kind + "-" + hashText(e.CallID+"\x00"+e.Hash)
 	}
@@ -353,7 +354,7 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 			}
 		}
 		switch e.Kind {
-		case eventPrompt, eventLatePrompt:
+		case eventPrompt:
 			records = append(records, record{ID: id, Timestamp: at, Role: roleUser, Text: e.Text})
 			mark()
 		case eventNoPrompt:
@@ -446,7 +447,7 @@ func dropEvents(sessionRef string, records []record) error {
 	return removeIfPresent(sibling(sessionRef, eventsExt))
 }
 
-// Duplicate hooks can arrive after SessionEnd removed the claims. Compare
+// Duplicate hooks can arrive after SessionEnd removed the live turn. Compare
 // the exact event, since a different payload may still carry new content.
 func duplicateEvent(records []record, hookName string, raw hookPayload, input []byte) bool {
 	e := hookEvent{Kind: eventReply, PromptID: raw.PromptID, Hash: hashText(string(input))}

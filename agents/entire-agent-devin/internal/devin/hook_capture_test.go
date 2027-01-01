@@ -994,6 +994,28 @@ func TestHookCapture_LonePromptWaitsForTheStore(t *testing.T) {
 	wantText(t, readString(t, ref), nil, []string{hookRecordPrefix})
 }
 
+func TestHookCapture_DuplicatePromptWaitsForTheStore(t *testing.T) {
+	dir := dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "ask")
+	// A second submit timed out during the first start. Replay its
+	// queued event across an interruption and a resume.
+	path := sibling(ref, eventsExt)
+	duplicate := hookEvent{Time: time.Now(), Kind: "late-prompt", PromptID: "p1", Text: "ask", Hash: "duplicate"}
+	line, err := marshalJSON(duplicate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue := readString(t, path) + "\n" + string(line)
+	if err := os.WriteFile(path, []byte(queue), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.hook(HookNameSessionStart, "s1", "")
+	putChain(t, newStore(t, dir, "cli"), "s1", userMsg("u1", "ask"), assistantMsg("a1", "store-only reply"))
+	c.prompt("s1", "p2", "more")
+	wantText(t, readString(t, ref), []string{"store-only reply"}, []string{hookRecordPrefix})
+}
+
 // Old events of a session that Devin's store has after all are only dropped.
 func TestHookCapture_OldEventsOfAStoredSession(t *testing.T) {
 	dir := dataDir(t)
@@ -1725,7 +1747,7 @@ func TestHookTurnRoundTrip(t *testing.T) {
 		{Kind: eventPrompt, PromptID: "first", Text: "ask"},
 		{Kind: eventTool, PromptID: "first", Tool: "exec", Text: "output"},
 		{Kind: eventReply, PromptID: "second", Text: "reply"},
-		{Kind: eventLatePrompt, PromptID: "second", Text: "late"},
+		{Kind: eventPrompt, PromptID: "second", Text: "late"},
 		{Kind: eventPrompt, PromptID: "third", Text: "next"},
 	}
 	for _, mode := range []string{"current", "legacy", "index"} {
@@ -1733,6 +1755,9 @@ func TestHookTurnRoundTrip(t *testing.T) {
 		for i := range records {
 			switch mode {
 			case "legacy":
+				if records[i].Text == "late" {
+					records[i].ID = latePromptPrefix + hashText("second")
+				}
 				records[i].HookTurn = ""
 			case "index":
 				records[i] = records[i].clear()
@@ -1933,7 +1958,7 @@ func TestHookCapture_QueuedAndNormalPromptShareTurn(t *testing.T) {
 	t.Parallel()
 	normal := hookEvent{Kind: eventPrompt, PromptID: "p1", Hash: "one", Text: "first"}
 	queued := normal
-	queued.Kind = eventLatePrompt
+	queued.Hash = "different payload"
 	for _, pair := range [][]hookEvent{{normal, queued}, {queued, normal}} {
 		first := newRecords(nil, pair[:1])
 		if len(first) != 2 || len(newRecords(first, pair[1:])) != 0 || len(newRecords(nil, pair)) != len(first) {

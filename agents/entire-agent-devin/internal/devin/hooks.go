@@ -125,7 +125,7 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 		release, starting := lockStart(ref, id)
 		if !starting {
 			if name == HookNameUserPromptSubmit {
-				return nil, noteEvent(ref, eventLatePrompt, raw, input)
+				return nil, noteEvent(ref, eventPrompt, raw, input)
 			}
 			return nil, noteEvent(ref, eventTool, raw, input)
 		}
@@ -170,7 +170,7 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 		}
 		if known {
 			if !locked {
-				return nil, noteEvent(ref, eventLatePrompt, raw, input)
+				return nil, noteEvent(ref, eventPrompt, raw, input)
 			}
 			return nil, fillPrompt(ref, current, raw, input)
 		}
@@ -186,7 +186,7 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 
 // A delayed prompt supplies content without moving the checkpoint boundary.
 func fillPrompt(ref string, current *turn, raw hookPayload, input []byte) error {
-	if err := noteEvent(ref, eventLatePrompt, raw, input); err != nil {
+	if err := noteEvent(ref, eventPrompt, raw, input); err != nil {
 		return err
 	}
 	if current != nil && current.Open && current.PromptID == raw.PromptID {
