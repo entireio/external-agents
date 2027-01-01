@@ -1,0 +1,44 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a.0.20261231225947-46863be9bcd1",
+  "checkpoint_id": "01MB7CYD1XDW1MHWRBR1DZ0A70",
+  "strategy": "manual-commit",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "agents/entire-agent-devin/.gitignore",
+    "agents/entire-agent-devin/README.md",
+    "agents/entire-agent-devin/scripts/gen-notices.sh"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 12888,
+    "cache_read_tokens": 1410350,
+    "output_tokens": 4789,
+    "api_call_count": 5
+  },
+  "redaction": {
+    "replacements": 162,
+    "layers": {
+      "betterleaks": 38,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 13,
+      "credentialed_uri": 2,
+      "entropy": 135,
+      "key_context": 0,
+      "provider_token": 4,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "26e5cc2f00a7750e823392d8b27da702d6b0da97"
+  ]
+}
