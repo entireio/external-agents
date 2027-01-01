@@ -240,13 +240,21 @@ func expireTurns(sessionRef string, prompted bool) error {
 	// Use the newest content in each turn, regardless of delivery order.
 	ended := make(map[string]time.Time)
 	var latest time.Time
-	for _, r := range records {
-		if r.HookTurn == "" {
-			continue
+	// A session can lose its store. Its earlier records still use the
+	// user message as the turn boundary, even after hooks take over.
+	keys := make([]string, len(records))
+	storeKey := "store"
+	for i, r := range records {
+		keys[i] = r.HookTurn
+		if keys[i] == "" {
+			if r.Role == roleUser {
+				storeKey = fmt.Sprintf("store-%d", i)
+			}
+			keys[i] = storeKey
 		}
 		at, err := time.Parse(time.RFC3339Nano, r.Timestamp)
-		if err == nil && at.After(ended[r.HookTurn]) {
-			ended[r.HookTurn] = at
+		if err == nil && at.After(ended[keys[i]]) {
+			ended[keys[i]] = at
 			if at.After(latest) {
 				latest = at
 			}
@@ -259,7 +267,7 @@ func expireTurns(sessionRef string, prompted bool) error {
 	}
 	last := -1
 	for i, r := range records {
-		if at := ended[r.HookTurn]; !at.IsZero() && olderThan(at, unsavedTranscriptAge) && hasContent(records[i:i+1]) {
+		if at := ended[keys[i]]; !at.IsZero() && olderThan(at, unsavedTranscriptAge) && hasContent(records[i:i+1]) {
 			records[i] = r.clear()
 			last = i
 		}

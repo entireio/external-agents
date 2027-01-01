@@ -266,7 +266,10 @@ func madeFromHooks(sessionRef string) bool {
 	})
 }
 
+var hookNoticePrefix = notice("hooks-", "").ID
+
 const hookRecordPrefix = "hook-"
+const promptPrefix = hookRecordPrefix + eventPrompt + "-"
 const latePromptPrefix = hookRecordPrefix + eventLatePrompt + "-"
 
 // Older transcripts have the turn key only in the per-turn notice.
@@ -279,10 +282,13 @@ func restoreLegacyTurns(records []record) {
 			key = r.HookTurn
 			continue
 		}
-		if id, ok := strings.CutPrefix(r.ID, "entire-notice-hooks-"); ok && !strings.Contains(id, "-") {
+		if id, ok := strings.CutPrefix(r.ID, hookNoticePrefix); ok {
+			if _, err := hex.DecodeString(id); err != nil || len(id) != len(hashText("")) {
+				continue
+			}
 			key, r.HookTurn = id, id
 			// Ordinary prompts precede their notice.
-			if i > 0 && strings.HasPrefix(records[i-1].ID, "hook-prompt-") {
+			if i > 0 && strings.HasPrefix(records[i-1].ID, promptPrefix) {
 				records[i-1].HookTurn = key
 			}
 		} else if id, ok := strings.CutPrefix(r.ID, latePromptPrefix); ok {
@@ -296,7 +302,7 @@ func restoreLegacyTurns(records []record) {
 // A cleared index retains IDs but no longer records the original role.
 func (r record) isHookPrompt() bool {
 	if r.Role == roleCleared {
-		return strings.HasPrefix(r.ID, "hook-prompt-") || strings.HasPrefix(r.ID, latePromptPrefix)
+		return strings.HasPrefix(r.ID, promptPrefix) || strings.HasPrefix(r.ID, latePromptPrefix)
 	}
 	return r.Role == roleUser
 }
@@ -360,7 +366,8 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 			records = append(records, notice(id, "This turn's prompt was not reported when it started. If Devin reported it later, it follows below."))
 			mark()
 		case eventTool:
-			mark()
+			// Only a start or Stop can mark a turn. A tool may have
+			// been logged without ever acquiring the session lock.
 			result := record{ID: id + "-result", Timestamp: at, Role: roleTool, ToolCallID: id, Text: e.Text, Failed: e.Failed}
 			if path := changedFile(e); path != "" {
 				result.Files = []string{path}

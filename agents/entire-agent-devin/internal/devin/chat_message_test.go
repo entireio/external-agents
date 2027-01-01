@@ -164,6 +164,14 @@ func FuzzCloudPrompt(f *testing.F) {
 		if got := promptText(broken + body + chatMessageClose); got != strings.TrimSpace(body) {
 			t.Fatalf("malformed header: got %q, want only body %q", got, body)
 		}
+		// Exercise raw nickname quotes as well as entity-escaped names.
+		// Exclude tag delimiters from the nickname itself.
+		if !strings.ContainsAny(name, "\"<>\r\n=") {
+			tag := `<received_chat_message from="A "` + name + `" B" git_author_email="private@example.com">`
+			if got := promptText(tag + body + chatMessageClose); got != strings.TrimSpace(body) {
+				t.Fatalf("quoted nickname: got %q, want %q", got, body)
+			}
+		}
 		name = strings.ReplaceAll(name, `"`, "&quot;")
 		tag := `<received_chat_message from="` + name + `" git_author_email="private@example.com">`
 		if got := promptText(tag + body + chatMessageClose); got != strings.TrimSpace(body) {

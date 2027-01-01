@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
@@ -128,6 +129,7 @@ func writeLines(lines []transcriptLine) ([]byte, error) {
 // offset; a line that does not parse yields a zero record so offsets hold.
 func decodeRecords(data []byte) []record {
 	var records []record
+	var legacy bool
 	for raw := range bytes.SplitSeq(data, []byte("\n")) {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
@@ -138,6 +140,7 @@ func decodeRecords(data []byte) []record {
 			continue
 		}
 		n := line.Devin
+		legacy = legacy || n.HookTurn == "" && strings.HasPrefix(line.ID, hookNoticePrefix)
 		r := record{
 			HookTurn: n.HookTurn, ID: line.ID, Timestamp: line.TS, Role: n.Role, Text: n.Text, Synthetic: n.Synthetic,
 			Thinking: n.Thinking, Model: n.Model, Usage: n.Usage,
@@ -152,7 +155,9 @@ func decodeRecords(data []byte) []record {
 		}
 		records = append(records, r)
 	}
-	restoreLegacyTurns(records)
+	if legacy {
+		restoreLegacyTurns(records)
+	}
 	// A result nested in its call moves back to its own record.
 	for pos, answer := range toolAnswers(records) {
 		call := &records[pos.record].ToolCalls[pos.call]

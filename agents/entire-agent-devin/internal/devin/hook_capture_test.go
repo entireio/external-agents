@@ -1764,3 +1764,54 @@ func TestHookCapture_ClaimsEndWithPersistedTurns(t *testing.T) {
 		t.Fatalf("late Stop: %+v, %v", event, err)
 	}
 }
+
+func TestHookCapture_ToolRecordedBeforeTurnCouldStart(t *testing.T) {
+	for _, newer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("newer=%t", newer), func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "first")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done one"))
+			// A tool hook that timed out waiting for the lock can only note its event.
+			raw := hookPayload{SessionID: "s1", PromptID: "p2", ToolName: "exec", ToolResponse: []byte(`"OUT"`)}
+			if err := noteEvent(ref, eventTool, raw, []byte(toolPayload("s1", "p2", "exec", `{}`, `"OUT"`))); err != nil {
+				t.Fatal(err)
+			}
+			if err := New().PrepareTranscript(ref); err != nil {
+				t.Fatal(err)
+			}
+			wantText(t, visible(t, readString(t, ref)), []string{"OUT"}, nil)
+			if newer {
+				c.prompt("s1", "p3", "third")
+			}
+			event, err := New().ParseHook(HookNameStop, []byte(stopPayload("s1", "p2", "done two")))
+			if newer {
+				if err != nil || event != nil || !readTurn(ref).Open {
+					t.Errorf("late Stop = %+v, %v", event, err)
+				}
+				return
+			}
+			if err != nil || event == nil || event.Type != eventTurnEnd {
+				t.Errorf("Stop = %+v, %v", event, err)
+			}
+			wantText(t, visible(t, readString(t, ref)), []string{"done two"}, nil)
+		})
+	}
+}
+
+func TestHookCapture_StoreRecordsExpireAfterStoreLoss(t *testing.T) {
+	dir := dataDir(t)
+	c := newRepo(t)
+	db := newStore(t, dir, "cli")
+	ref := c.prompt("s1", "p1", "old prompt")
+	putChain(t, db, "s1", userMsg("u1", "old prompt"), assistantMsg("a1", "old reply"))
+	c.send(HookNameStop, stopPayload("s1", "p1", "old reply"))
+	wantText(t, visible(t, readString(t, ref)), []string{"old prompt", "old reply"}, nil)
+	backdate(t, ref, 2*unsavedTranscriptAge)
+	mustExec(t, db, "DELETE FROM sessions WHERE id = 's1'")
+	c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{}`, `"OUT"`))
+	if err := expireTurns(ref, false); err != nil {
+		t.Fatal(err)
+	}
+	wantText(t, visible(t, readString(t, ref)), nil, []string{"old prompt", "old reply"})
+}

@@ -277,6 +277,12 @@ func (t *turn) own(fresh []record) int {
 	return n
 }
 
+func (t *turn) startedAfter(r record) bool {
+	start, err := time.Parse(time.RFC3339Nano, t.Started)
+	at, parseErr := time.Parse(time.RFC3339Nano, r.Timestamp)
+	return err == nil && parseErr == nil && start.After(at)
+}
+
 // promptDelay is how far apart the hook for a prompt and the prompt's message may
 // be. The same words sent later are another prompt.
 const promptDelay = time.Minute

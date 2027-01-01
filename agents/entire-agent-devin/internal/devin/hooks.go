@@ -231,7 +231,11 @@ func lookupHook(ref string, current *turn, id string) (promptState, []record, er
 		if r.isHookPrompt() {
 			return prompted, records, nil
 		}
-		state = missingPrompt
+		// A lone tool is evidence of a previous turn only if it
+		// predates the current one. It may be awaiting its first Stop.
+		if r.ID == hookNoticePrefix+key || current != nil && current.startedAfter(r) {
+			state = missingPrompt
+		}
 	}
 	if state == unseen && confirmedTurn(ref, id) {
 		state = prompted
