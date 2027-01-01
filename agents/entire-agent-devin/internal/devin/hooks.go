@@ -221,18 +221,17 @@ const (
 // survives SessionEnd in the transcript or index. Store-backed sessions
 // keep confirmed claims instead, since the store supplies the prompt.
 func lookupHook(ref string, current *turn, id string) (promptState, []record, error) {
-	if id == "" {
-		return unseen, nil, nil
-	}
-	if current != nil && current.PromptID == id && current.Open {
+	if id != "" && current != nil && current.PromptID == id && current.Open {
 		if current.Prompt == "" {
 			return missingPrompt, nil, nil
 		}
 		return prompted, nil, nil
 	}
+	// Even without an ID, startTurn needs to know if this session
+	// already had records when its store went missing.
 	records, _, err := knownRecords(ref)
-	if err != nil {
-		return unseen, nil, err
+	if err != nil || id == "" {
+		return unseen, records, err
 	}
 	state := recordedPrompt(records, current, hashText(id))
 	if state == unseen && confirmedTurn(ref, id) {

@@ -240,10 +240,25 @@ func (a *Agent) ExtractPrompts(sessionRef string, offset int) ([]string, error) 
 		return nil, err
 	}
 	prompts := []string{}
-	for _, r := range recordsFrom(records, offset) {
-		if r.Role == roleUser && !r.Synthetic && r.Text != "" {
-			prompts = append(prompts, r.Text)
+	// A late prompt is appended at delivery time. Attribute it to the
+	// original turn unless that turn already lies before this checkpoint.
+	// The current turn's notice can itself precede the offset at TurnStart.
+	var current string
+	earlier := make(map[string]bool)
+	for i, r := range records {
+		if r.HookTurn != "" && r.ID == hookNoticePrefix+r.HookTurn {
+			current = r.HookTurn
+			if i < offset {
+				earlier[current] = true
+			}
 		}
+		if i < offset || r.Role != roleUser || r.Synthetic || r.Text == "" {
+			continue
+		}
+		if earlier[r.HookTurn] && current != r.HookTurn {
+			continue
+		}
+		prompts = append(prompts, r.Text)
 	}
 	return prompts, nil
 }

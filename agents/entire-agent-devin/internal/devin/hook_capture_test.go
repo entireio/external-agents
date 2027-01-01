@@ -1204,6 +1204,10 @@ func TestHookCapture_PromptReportedLate(t *testing.T) {
 			ref := c.prompt("s1", "p1", "first")
 			c.send(HookNameStop, stopPayload("s1", "p1", "done one"))
 			c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{"command":"x"}`, `{"success":true,"output":"ran"}`))
+			offset, err := New().GetTranscriptPosition(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if midTurn {
 				if err := New().PrepareTranscript(ref); err != nil {
 					t.Fatal(err)
@@ -1218,6 +1222,9 @@ func TestHookCapture_PromptReportedLate(t *testing.T) {
 			c.send(HookNameStop, stopPayload("s1", "p2", "done two"))
 			if err := New().PrepareTranscript(ref); err != nil {
 				t.Fatal(err)
+			}
+			if prompts, err := New().ExtractPrompts(ref, offset); err != nil || !slices.Equal(prompts, []string{"LATE"}) {
+				t.Errorf("current turn: %v, %v", prompts, err)
 			}
 			got := visible(t, readString(t, ref))
 			if n := strings.Count(got, "LATE"); n != 1 {
@@ -1821,4 +1828,47 @@ func TestHookCapture_StoreRecordsExpireAfterStoreLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantText(t, visible(t, readString(t, ref)), nil, []string{"old prompt", "old reply"})
+}
+
+func TestHookCapture_PromptWithoutIDAfterStoreLoss(t *testing.T) {
+	dir := dataDir(t)
+	c := newRepo(t)
+	db := newStore(t, dir, "cli")
+	ref := c.prompt("s1", "p1", "first")
+	putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "done"))
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	mustExec(t, db, "DELETE FROM sessions WHERE id = 's1'")
+	c.prompt("s1", "", "next")
+	if turn := readTurn(ref); turn == nil || turn.Settled {
+		t.Fatalf("missing store: %+v", turn)
+	}
+}
+
+func TestHookCapture_PromptsFromTurnOffset(t *testing.T) {
+	for _, firstTool := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tool=%t", firstTool), func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "first")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+			if firstTool {
+				c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{}`, `"OUT"`))
+			}
+			c.send(HookNameStop, stopPayload("s1", "p2", "second reply"))
+			c.prompt("s1", "p3", "third")
+			offset, err := New().GetTranscriptPosition(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.send(HookNameUserPromptSubmit, `{"session_id":"s1","prompt_id":"p2","prompt":"second"}`)
+			got, err := New().ExtractPrompts(ref, offset)
+			if err != nil || !slices.Equal(got, []string{"third"}) {
+				t.Errorf("third turn: %v, %v", got, err)
+			}
+			all, err := New().ExtractPrompts(ref, 0)
+			if err != nil || !slices.Contains(all, "second") {
+				t.Errorf("full history: %v, %v", all, err)
+			}
+		})
+	}
 }
