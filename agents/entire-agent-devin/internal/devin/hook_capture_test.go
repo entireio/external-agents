@@ -1717,6 +1717,7 @@ func TestHookTurnRoundTrip(t *testing.T) {
 		{Kind: eventTool, PromptID: "first", Tool: "exec", Text: "output"},
 		{Kind: eventReply, PromptID: "second", Text: "reply"},
 		{Kind: eventLatePrompt, PromptID: "second", Text: "late"},
+		{Kind: eventPrompt, PromptID: "third", Text: "next"},
 	}
 	for _, mode := range []string{"current", "legacy", "index"} {
 		records := recordsFromEvents(events, nil)
@@ -1732,9 +1733,15 @@ func TestHookTurnRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i, r := range decodeRecords(data) {
+		decoded := decodeRecords(data)
+		if len(decoded) != len(records) {
+			t.Fatalf("%s: got %d lines, want %d", mode, len(decoded), len(records))
+		}
+		for i, r := range decoded {
 			want := hashText("first")
-			if i >= 4 {
+			if i >= 7 {
+				want = hashText("third")
+			} else if i >= 4 {
 				want = hashText("second")
 			}
 			if r.HookTurn != want {

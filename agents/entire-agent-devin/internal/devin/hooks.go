@@ -118,14 +118,11 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	return event, nil
 }
 
-// One lookup decides whether to start a turn, fill in its prompt or
-// ignore a duplicate. In particular, Stop alone never starts a turn.
+// Stop never starts a turn. Only a new prompt or the first tool of a
+// hook-backed turn can reach startTurn.
 func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, input []byte, current *turn, locked bool) (*protocol.EventJSON, error) {
 	ref, id := event.SessionRef, raw.PromptID
 	state, records, err := lookupHook(ref, current, id)
-	if err != nil && name == HookNameUserPromptSubmit {
-		return nil, err
-	}
 	if current == nil && state != unseen && name != HookNameUserPromptSubmit {
 		// SessionEnd removed the claims. A different payload may still
 		// carry new content even if its turn is already on file.
@@ -147,23 +144,14 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 		sweepSessions(ref, false)
 		return event, nil
 	case HookNameUserPromptSubmit:
-		switch state {
-		case prompted:
+		if err != nil || state == prompted {
+			return nil, err
+		}
+		if state == missingPrompt {
+			return nil, fillPrompt(ref, current, raw, input)
+		}
+		if !claimPrompt(ref, id) {
 			return nil, nil
-		case missingPrompt:
-			if err := noteEvent(ref, eventLatePrompt, raw, input); err != nil {
-				return nil, err
-			}
-			if current != nil && current.Open && current.PromptID == id {
-				current.Prompt = hashPrompt(raw.Prompt)
-				return nil, writeTurn(ref, *current)
-			}
-			return nil, syncOpenTurn(ref)
-		case unseen:
-			if !claimPrompt(ref, id) {
-				return nil, nil
-			}
-			event.Prompt = raw.Prompt
 		}
 	case HookNamePostToolUse:
 		canStart := locked && err == nil && state == unseen && id != ""
@@ -171,18 +159,42 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 			return modelUpdate(ref, raw.SessionID, locked, current), noteEvent(ref, eventTool, raw, input)
 		}
 	}
+	return startTurn(event, raw, input, records, name == HookNameUserPromptSubmit), nil
+}
 
+// A delayed prompt supplies content without moving the checkpoint boundary.
+func fillPrompt(ref string, current *turn, raw hookPayload, input []byte) error {
+	if err := noteEvent(ref, eventLatePrompt, raw, input); err != nil {
+		return err
+	}
+	if current != nil && current.Open && current.PromptID == raw.PromptID {
+		current.Prompt = hashPrompt(raw.Prompt)
+		return writeTurn(ref, *current)
+	}
+	return syncOpenTurn(ref)
+}
+
+// Both entry points settle the previous turn before recording any new content.
+func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, records []record, promptedByUser bool) *protocol.EventJSON {
+	ref := event.SessionRef
 	_ = os.Remove(sibling(ref, closedExt))
 	event.Type, event.Model = eventTurnStart, latestModel(raw.SessionID)
-	next := turn{PromptID: id}
-	if name == HookNameUserPromptSubmit {
+	next := turn{PromptID: raw.PromptID}
+	if promptedByUser {
+		event.Prompt = raw.Prompt
 		next.Prompt = hashPrompt(raw.Prompt)
 	} else {
 		next.ModelReported = event.Model != ""
 	}
-	_ = startTurn(ref, next, event.Prompt, records)
+	left, err := settle(ref, event.Prompt)
+	next.LeftPrompt = left
+	next.Started, next.Open = time.Now().UTC().Format(time.RFC3339Nano), true
+	next.Settled = err == nil || len(records) == 0 && errors.Is(err, errSessionNotFound)
+	if writeTurn(ref, next) == nil {
+		confirmTurn(ref, next.PromptID)
+	}
 	_ = expireTurns(ref, true)
-	if name == HookNameUserPromptSubmit {
+	if promptedByUser {
 		_ = noteEvent(ref, eventPrompt, raw, input)
 	} else {
 		// Establish the hook source now, but put the first call after
@@ -194,7 +206,7 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 		}
 	}
 	sweepSessions(ref, false)
-	return event, nil
+	return event
 }
 
 type promptState uint8
@@ -222,14 +234,22 @@ func lookupHook(ref string, current *turn, id string) (promptState, []record, er
 	if err != nil {
 		return unseen, nil, err
 	}
-	key := hashText(id)
+	state := recordedPrompt(records, current, hashText(id))
+	if state == unseen && confirmedTurn(ref, id) {
+		state = prompted
+	}
+	return state, records, nil
+}
+
+// The transcript alone tells us which hook prompts have been recorded.
+func recordedPrompt(records []record, current *turn, key string) promptState {
 	state := unseen
 	for _, r := range records {
 		if r.HookTurn != key {
 			continue
 		}
 		if r.isHookPrompt() {
-			return prompted, records, nil
+			return prompted
 		}
 		// A lone tool is evidence of a previous turn only if it
 		// predates the current one. It may be awaiting its first Stop.
@@ -237,10 +257,7 @@ func lookupHook(ref string, current *turn, id string) (promptState, []record, er
 			state = missingPrompt
 		}
 	}
-	if state == unseen && confirmedTurn(ref, id) {
-		state = prompted
-	}
-	return state, records, nil
+	return state
 }
 
 // A temporarily missing store must not switch an existing transcript to hooks.

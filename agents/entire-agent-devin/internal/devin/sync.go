@@ -95,19 +95,6 @@ func writeTurn(sessionRef string, t turn) error {
 	return atomicWriteFile(sibling(sessionRef, turnExt), data, 0o600)
 }
 
-// startTurn settles what came before turn t, which prompt starts, and opens it.
-func startTurn(sessionRef string, t turn, prompt string, existing []record) error {
-	left, err := settle(sessionRef, prompt)
-	t.LeftPrompt = left
-	t.Started, t.Open = time.Now().UTC().Format(time.RFC3339Nano), true
-	t.Settled = err == nil || len(existing) == 0 && errors.Is(err, errSessionNotFound)
-	if err := writeTurn(sessionRef, t); err != nil {
-		return err
-	}
-	confirmTurn(sessionRef, t.PromptID)
-	return nil
-}
-
 // A claim starts empty. Only a confirmed claim identifies an earlier turn:
 // a hook can die between claiming a prompt and writing the turn. Store-backed
 // sessions have no hook records, so retain this evidence until SessionEnd.

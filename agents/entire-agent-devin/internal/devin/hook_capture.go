@@ -272,31 +272,25 @@ const hookRecordPrefix = "hook-"
 const promptPrefix = hookRecordPrefix + eventPrompt + "-"
 const latePromptPrefix = hookRecordPrefix + eventLatePrompt + "-"
 
-// Older transcripts have the turn key only in the per-turn notice.
-// Recover it once on read so all consumers can use the same metadata.
-func restoreLegacyTurns(records []record) {
-	var key string
-	for i := range records {
-		r := &records[i]
-		if r.HookTurn != "" {
-			key = r.HookTurn
-			continue
+// Older transcripts put the key on a notice immediately after the
+// prompt. Read it in line order, leaving explicit turn keys untouched.
+func readLegacyTurn(r *record, previous []record, key string) string {
+	if id, ok := strings.CutPrefix(r.ID, hookNoticePrefix); ok {
+		if _, err := hex.DecodeString(id); err != nil || len(id) != len(hashText("")) {
+			return key
 		}
-		if id, ok := strings.CutPrefix(r.ID, hookNoticePrefix); ok {
-			if _, err := hex.DecodeString(id); err != nil || len(id) != len(hashText("")) {
-				continue
-			}
-			key, r.HookTurn = id, id
-			// Ordinary prompts precede their notice.
-			if i > 0 && strings.HasPrefix(records[i-1].ID, promptPrefix) {
-				records[i-1].HookTurn = key
-			}
-		} else if id, ok := strings.CutPrefix(r.ID, latePromptPrefix); ok {
-			r.HookTurn = id
-		} else if strings.HasPrefix(r.ID, hookRecordPrefix) {
-			r.HookTurn = key
+		r.HookTurn = id
+		if i := len(previous) - 1; i >= 0 && previous[i].HookTurn == "" && strings.HasPrefix(previous[i].ID, promptPrefix) {
+			previous[i].HookTurn = id
 		}
+		return id
 	}
+	if id, ok := strings.CutPrefix(r.ID, latePromptPrefix); ok {
+		r.HookTurn = id
+	} else if strings.HasPrefix(r.ID, hookRecordPrefix) && !strings.HasPrefix(r.ID, promptPrefix) {
+		r.HookTurn = key
+	}
+	return key
 }
 
 // A cleared index retains IDs but no longer records the original role.
