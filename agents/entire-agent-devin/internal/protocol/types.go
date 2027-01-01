@@ -1,9 +1,6 @@
 package protocol
 
-import (
-	"encoding/json"
-	"time"
-)
+import "encoding/json"
 
 const ProtocolVersion = 1
 
@@ -11,9 +8,6 @@ type DeclaredCapabilities struct {
 	Hooks                  bool `json:"hooks"`
 	TranscriptAnalyzer     bool `json:"transcript_analyzer"`
 	TranscriptPreparer     bool `json:"transcript_preparer"`
-	TranscriptFetcher      bool `json:"transcript_fetcher"`
-	SessionImporter        bool `json:"session_importer"`
-	CloudSessionImporter   bool `json:"cloud_session_importer"`
 	TokenCalculator        bool `json:"token_calculator"`
 	CompactTranscript      bool `json:"compact_transcript"`
 	TextGenerator          bool `json:"text_generator"`
@@ -142,58 +136,4 @@ type EventJSON struct {
 	TaskDescription   string            `json:"task_description,omitempty"`
 	ResponseMessage   string            `json:"response_message,omitempty"`
 	Metadata          map[string]string `json:"metadata,omitempty"`
-}
-
-// ImportSessionsRequest asks for past sessions. SessionIDs names them; when it is
-// empty, all sessions used since Since are meant that belong to the repository.
-type ImportSessionsRequest struct {
-	Since      time.Time `json:"since"`
-	SessionIDs []string  `json:"session_ids,omitempty"`
-	// OutputDir is an existing directory for the transcripts.
-	OutputDir string `json:"output_dir"`
-	// Cloud asks for sessions in the agent's cloud instead of on this machine.
-	Cloud bool `json:"cloud,omitempty"`
-}
-
-type ImportSessionsResponse struct {
-	Sessions []ImportedSession `json:"sessions"`
-	LeftOut  []LeftOutSession  `json:"left_out"`
-	// Available lists cloud sessions that can be imported by name.
-	Available []AvailableSession `json:"available,omitempty"`
-	// Repository is the one that the agent's cloud was asked for.
-	Repository string `json:"repository,omitempty"`
-	// People is how many different people wrote in the cloud sessions, at least.
-	People int `json:"people,omitempty"`
-}
-
-type AvailableSession struct {
-	SessionID string `json:"session_id"`
-	Title     string `json:"title,omitempty"`
-	UpdatedAt string `json:"updated_at,omitempty"`
-}
-
-type ImportedSession struct {
-	SessionID    string         `json:"session_id"`
-	SessionFile  string         `json:"session_file"`
-	Turns        []ImportedTurn `json:"turns"`
-	TurnsLeftOut int            `json:"turns_left_out"`
-}
-
-// ImportedTurn is one turn, in lines of the session file: LineStart is its first,
-// counted from 0, and LineEnd the one after its last.
-type ImportedTurn struct {
-	ID         string             `json:"id"`
-	LineStart  int                `json:"line_start"`
-	LineEnd    int                `json:"line_end"`
-	Prompt     string             `json:"prompt"`
-	Model      string             `json:"model,omitempty"`
-	CreatedAt  string             `json:"created_at,omitempty"`
-	TokenUsage TokenUsageResponse `json:"token_usage"`
-}
-
-// LeftOutSession is a session that is not imported. Reason follows the words "the
-// session".
-type LeftOutSession struct {
-	SessionID string `json:"session_id"`
-	Reason    string `json:"reason"`
 }

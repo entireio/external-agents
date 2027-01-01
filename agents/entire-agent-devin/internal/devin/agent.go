@@ -50,15 +50,12 @@ func (a *Agent) Info() protocol.InfoResponse {
 			HookNamePostToolUse,
 		},
 		Capabilities: protocol.DeclaredCapabilities{
-			Hooks:                true,
-			TranscriptAnalyzer:   true,
-			TranscriptPreparer:   true,
-			TranscriptFetcher:    true,
-			SessionImporter:      true,
-			CloudSessionImporter: true,
-			TokenCalculator:      true,
-			CompactTranscript:    true,
-			UsesTerminal:         true,
+			Hooks:              true,
+			TranscriptAnalyzer: true,
+			TranscriptPreparer: true,
+			TokenCalculator:    true,
+			CompactTranscript:  true,
+			UsesTerminal:       true,
 		},
 	}
 }
@@ -144,7 +141,7 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 	}
 	unlock, _ := lockSession(session.SessionRef, lockWait)
 	defer unlock()
-	data, err := keepFromHooks(session.SessionRef, markRestored(session.NativeData))
+	data, err := keepFromHooks(session.SessionRef, session.NativeData)
 	if err != nil {
 		return err
 	}

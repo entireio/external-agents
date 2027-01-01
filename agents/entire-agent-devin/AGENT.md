@@ -149,8 +149,8 @@ that no checkpoint has, it removes only what is in a checkpoint or too old, leav
 hooks, and fails with the session's ID. That includes a session that ended with files
 still to be committed: only Entire's own copy in `.entire/metadata` has it then, and
 uninstalling Entire deletes that. Devin's store does not count, because the user has to
-know that the session must be attached. If a version of Entire cannot fetch it from
-there, the transcript is brought back from Entire's copy.
+know that the session must be attached. Attaching needs the transcript, so it is brought
+back from Entire's copy.
 
 Lines are [Entire Transcript Format](https://github.com/entireio/cli/blob/main/transcript/README.md)
 with Devin-only data (role, usage, model, changed files) under a `devin` key.
@@ -173,30 +173,6 @@ A session no hook has fired for is left alone: it was restored from a checkpoint
 transcript is kept under 9 MB (`size.go`). Later versions state their limit in
 `ENTIRE_MAX_TRANSCRIPT_BYTES`.
 
-**Attach.** `fetch-transcript` writes a session that no hook reported (`fetch.go`).
-`sessions.working_directory` and the paths of edited files must be in this repository
-or a worktree of it. For a folder that is gone, `git log` must show files in it. Shell
-commands and files that were only read are not looked at, which the notice in the
-transcript says. Entire asks the user only after the file is written, so until it has
-saved the session, the notice marks the file as not agreed to. Reading it again
-repeats the check and adds newer messages, and the first hook removes its content.
-
-**Import.** `import-sessions` writes past sessions to a folder Entire gives it
-(`import.go`). Without names it takes turns that edited files here only; the other
-turns keep their lines without content. By name the rules of attach apply. Sessions
-that hooks recorded or the user attached are left out.
-
-**Cloud import.** With `cloud` in the request, `import-sessions` reads sessions from
-Devin's API v3 (`cloud.go`). Unproven: it follows https://docs.devin.ai/v3-openapi.json
-and has only run against a stand-in server. Not documented there: the unit of times,
-rate limits, and whether session IDs equal those that hooks report. Organizations with a
-domain of their own have [their own API
-address](https://docs.devin.ai/api-reference/v3/overview), which is not supported. An
-error at any point imports nothing. A turn's ID has the ID of its last message in it, so
-a turn that has grown is imported again. The host is a variable only so that tests can
-replace it, also when linking:
-`-ldflags "-X …/internal/devin.cloudAPI=http://127.0.0.1:1234"`.
-
 ## Capabilities
 
 | Capability | Declared | Why |
@@ -204,9 +180,6 @@ replace it, also when linking:
 | hooks | yes | See above |
 | transcript_analyzer | yes | Position, files, prompts |
 | transcript_preparer | yes | Builds the transcript from the store |
-| transcript_fetcher | yes | For `entire session attach`. Entire 0.14.1 ignores it |
-| session_importer | yes | For `entire import devin`. Entire 0.14.1 ignores it |
-| cloud_session_importer | yes | For `entire import devin --cloud`. Entire 0.14.1 ignores it |
 | token_calculator | yes | Per-call metrics |
 | compact_transcript | yes | Entire Transcript Format |
 | uses_terminal | yes | |

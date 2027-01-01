@@ -497,8 +497,8 @@ func linkBetween(root, path string) bool {
 	return false
 }
 
-// keepForAttach brings the transcript back from Entire's copy if `entire session
-// attach` could not get it anywhere else.
+// keepForAttach brings the transcript back from Entire's copy, because `entire
+// session attach` needs the file.
 func keepForAttach(sessionRef, path string) error {
 	unlock, ok := lockSession(sessionRef, time.Second)
 	if !ok {
@@ -507,9 +507,6 @@ func keepForAttach(sessionRef, path string) error {
 	defer unlock()
 	if _, err := os.Lstat(sessionRef); !errors.Is(err, os.ErrNotExist) {
 		return err
-	}
-	if stored, err := sessionIsStored(sessionIDFromRef(sessionRef)); err == nil && stored && entireFetches() {
-		return nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -536,7 +533,7 @@ func removeIfSaved(sessionRef string) bool {
 		saved = hooksInCheckpoint(sessionRef, records)
 	} else if info, err := os.Lstat(sessionRef); !saved && err == nil {
 		_, markErr := os.Lstat(sibling(sessionRef, restoredExt))
-		restored := markErr == nil && readTurn(sessionRef) == nil || isFetched(sessionRef, records)
+		restored := markErr == nil && readTurn(sessionRef) == nil
 		// Devin's store may have it too, but the user has to know that the session
 		// must be attached. Entire's own copy is no help: uninstalling removes it.
 		saved = restored || inCheckpoint(sessionRef, records, info) ||
@@ -559,13 +556,6 @@ func inCheckpoint(sessionRef string, records []record, transcript os.FileInfo) b
 func noneSince(state entireState, records []record) bool {
 	start := state.CheckpointTranscriptStart
 	return start >= 0 && start <= len(records) && len(state.TurnCheckpointIDs) == 0 && !hasContent(records[start:])
-}
-
-// entireFetches reports whether this version of Entire can attach a session
-// whose transcript is gone, with fetch-transcript. Those that can also state
-// their transcript limit. The others need the file.
-func entireFetches() bool {
-	return os.Getenv(maxTranscriptEnv) != ""
 }
 
 // problemFile records the last capture failure, for setup checks: Entire

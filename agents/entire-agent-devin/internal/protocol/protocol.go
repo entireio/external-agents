@@ -2,9 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
-	"errors"
 	"flag"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -46,14 +44,6 @@ type transcriptCompactor interface {
 
 type transcriptPreparer interface {
 	PrepareTranscript(sessionRef string) error
-}
-
-type transcriptFetcher interface {
-	FetchTranscript(sessionID string) (string, error)
-}
-
-type sessionImporter interface {
-	ImportSessions(req ImportSessionsRequest) (ImportSessionsResponse, error)
 }
 
 type resumeFormatter interface {
@@ -211,37 +201,6 @@ func HandleCompactTranscript(args []string, stdout io.Writer, compactor transcri
 		return err
 	}
 	return WriteJSON(stdout, compacted)
-}
-
-func HandleFetchTranscript(args []string, stdout io.Writer, fetcher transcriptFetcher) error {
-	fs := flag.NewFlagSet("fetch-transcript", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	sessionID := fs.String("session-id", "", "session id")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	path, err := fetcher.FetchTranscript(*sessionID)
-	if err != nil {
-		return err
-	}
-	return WriteJSON(stdout, SessionFileResponse{SessionFile: path})
-}
-
-// HandleImportSessions reads what to import from stdin: names do not belong in
-// argv, where other users of the machine see them.
-func HandleImportSessions(stdin io.Reader, stdout io.Writer, importer sessionImporter) error {
-	var req ImportSessionsRequest
-	if err := json.NewDecoder(stdin).Decode(&req); err != nil {
-		return fmt.Errorf("read import request: %w", err)
-	}
-	if req.OutputDir == "" {
-		return errors.New("output_dir is required")
-	}
-	resp, err := importer.ImportSessions(req)
-	if err != nil {
-		return err
-	}
-	return WriteJSON(stdout, resp)
 }
 
 func HandlePrepareTranscript(args []string, preparer transcriptPreparer) error {

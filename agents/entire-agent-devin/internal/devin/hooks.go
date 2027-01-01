@@ -79,9 +79,6 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	}
 	unlock, locked := lockSession(ref, lockWait)
 	defer unlock()
-	if err := withdrawFetched(ref); err != nil {
-		return nil, err
-	}
 	if hookName == HookNamePostToolUse {
 		return modelUpdate(ref, raw.SessionID, locked), noteEvent(ref, eventTool, raw, input)
 	}

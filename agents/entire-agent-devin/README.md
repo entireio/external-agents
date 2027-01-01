@@ -116,37 +116,7 @@ until that session is captured again.
   place at a time, so this should not happen. It has not been tried.
 - A session that has several repositories open at once is saved in each of them that
   has Entire's hooks.
-- `entire session attach <session-id> -a devin` adds a session that no hook recorded.
-  No released version of Entire uses this yet. Devin says only which folder a session
-  was in last, so the whole session is saved, and Entire asks first. It is refused if
-  Devin has it in another repository, if it edited files outside this one, or if
-  nothing shows where it was. A folder that is gone counts as part of this repository
-  only if the repository's history has files in it.
-- `entire import devin` imports sessions of the past month that no hook recorded. No
-  released version of Entire has this command yet. It takes only sessions Devin has in
-  this repository, and of those only turns that edited files here and nowhere else.
-  Turns that only talked or only ran commands are left out and counted.
-  `--session <id>` imports a session whole, under the same conditions as attaching it.
-- `entire import devin --cloud` reads sessions from Devin's cloud, for
-  organizations on app.devin.ai. It follows [Devin's API
-  documentation](https://docs.devin.ai/v3-openapi.json) and has only run against a
-  stand-in server, never the real API. It needs `DEVIN_API_KEY`, the key of a
-  service user that only has the permission
-  [`ViewOrgSessions`](https://docs.devin.ai/api-reference/v3/sessions/get-organizations-session-messages),
-  and `DEVIN_ORG_ID`, both from the environment. A personal access token looks the same
-  and is not refused, but may do more than read sessions. The key is not stored, and
-  goes to `https://api.devin.ai` and nowhere else.
-  Without names it only lists the sessions Devin has for the repository that `origin`
-  names. `--session <id>` imports one, unless it has a pull request in another
-  repository or is still running. The API gives the conversation, but no tool calls,
-  changed files, model or token counts, and not which other repositories a session
-  worked in. The transcript says so. Names people wrote in messages stay in it.
-  Devin is asked for owner and repository only, not for the Git host. If the same
-  owner and repository exist on two hosts, a session without a pull request could
-  belong to the other one.
-  A session that Entire's hooks recorded in Devin's cloud can be imported too, and is
-  then saved a second time. If the last turn has grown since a session was imported,
-  importing it again saves that turn again, whole.
+- A session that no hook recorded cannot be attached or imported yet.
 - `entire session adopt <session-id> --from <path>` moves a session to another worktree
   of the same repository, with a version of Entire that looks up external agents there;
   no released version does yet. It refuses a session from another repository. Start a new
@@ -155,10 +125,6 @@ until that session is captured again.
   `entire personal-repo` does not get them: Entire enables external agents per
   repository.
 - Redaction can miss a secret that is split or encoded, so keep secrets out of prompts.
-- Attach and import only look at the files Devin's edit tools changed. What a session
-  or turn read in another folder, or did there with a shell command, is included
-  without being noticed. A relative path counts from the folder Devin has for the
-  session, even if the session had changed to another folder.
 - Devin's experimental `DEVIN_SESSION_STORE=files` mode is not supported.
 - Devin also runs Claude Code hooks from `.claude/` and `~/.claude/`. Sessions
   are still credited to Devin when this agent is enabled, but if Entire's Claude
@@ -170,5 +136,5 @@ until that session is captured again.
 
 `mise run test` runs unit tests against a scrubbed real session and simulated ones.
 `scripts/verify-devin.sh` captures fresh hook payloads and session rows from a
-logged-in `devin`; use it after a Devin upgrade. `scripts/gen-notices.sh` rewrites
-`NOTICES`, the licenses of what is compiled in; run it when `go.mod` changes.
+logged-in `devin`; use it after a Devin upgrade. `scripts/gen-notices.sh` writes
+`NOTICES`, the licenses of what is compiled in, which a release has to include.
