@@ -137,10 +137,13 @@ seconds count as one. Once the transcript contains the events, the agent removes
 their notes and claims. The transcript and its index keep a hash of the prompt ID
 in `devin.hook_turn` so that late events expire with their original turn.
 
-If the cloud skips `UserPromptSubmit`, the first `PostToolUse` starts the turn.
-A commit made by that call can precede the hook and miss its checkpoint. A late
-prompt fills in the text without starting a second turn. A lone `Stop` records
-the reply and never starts a turn.
+If the cloud skips `UserPromptSubmit`, the plugin can send `PreToolUse` for
+`exec` to `entire hooks devin pre-tool-use`. With a prompt ID this starts
+the turn before a shell command can commit. Only `PostToolUse` supplies a
+completed tool call. Verified with simulated cloud hooks and real Git.
+Without this early hook, the first `PostToolUse` starts the turn and a commit
+inside that call can miss its checkpoint. A late prompt fills in the text
+without starting a second turn. A lone `Stop` records the reply.
 
 **Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
 removed once Entire's own copy or a checkpoint has all of it (`cleanup.go`), or after

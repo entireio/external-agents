@@ -1155,6 +1155,50 @@ func TestDropEvents_KeepsAPromptFromJustNow(t *testing.T) {
 	}
 }
 
+func TestHookCapture_FirstCloudExecStartsBeforeCommit(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	const id = "devin-0123456789abcdef0123456789abcdef"
+	c.hook(HookNameSessionStart, id, "")
+	pre := func(session, prompt, tool string) *protocol.EventJSON {
+		t.Helper()
+		input := fmt.Appendf(nil, `{"session_id":%q,"prompt_id":%q,"tool_name":%q,"tool_input":{"command":"proposed-command"}}`, session, prompt, tool)
+		event, err := New().ParseHook(HookNamePreToolUse, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event
+	}
+	if pre("local-session", "p1", "exec") != nil || pre(id, "", "exec") != nil || pre(id, "p1", "read") != nil {
+		t.Fatal("unexpected turn start outside a cloud exec with a prompt ID")
+	}
+	event := pre(id, "p1", "exec")
+	if event == nil || event.Type != eventTurnStart || event.Prompt != "" {
+		t.Fatalf("expected a turn before execution, got %+v", event)
+	}
+	if pre(id, "p1", "exec") != nil {
+		t.Fatal("duplicate pre-hook started a second turn")
+	}
+	if copies := c.copies("proposed-command"); len(copies) != 0 {
+		t.Fatalf("recorded a command before execution in %v", copies)
+	}
+	c.send(HookNameUserPromptSubmit, fmt.Sprintf(`{"session_id":%q,"prompt_id":"p1","prompt":"late request"}`, id))
+	c.send(HookNamePostToolUse, toolPayload(id, "p1", "exec", `{"command":"actual-command"}`, `{"success":true,"output":"actual-result"}`))
+	c.send(HookNameStop, stopPayload(id, "p1", "complete"))
+	if err := New().PrepareTranscript(event.SessionRef); err != nil {
+		t.Fatal(err)
+	}
+	got := readString(t, event.SessionRef)
+	for _, want := range []string{"late request", "actual-command", "actual-result"} {
+		if strings.Count(got, want) != 1 {
+			t.Errorf("expected %q once in transcript:\n%s", want, got)
+		}
+	}
+	if pre(id, "p1", "exec") != nil {
+		t.Fatal("delayed pre-hook reopened a completed turn")
+	}
+}
+
 // Seen in a cloud session: the hook for a prompt did not arrive, the ones after it did.
 func TestHookCapture_PromptNeverReported(t *testing.T) {
 	dataDir(t)

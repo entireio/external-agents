@@ -29,6 +29,7 @@ const (
 	HookNameSessionEnd       = "session-end"
 	HookNameStop             = "stop"
 	HookNameUserPromptSubmit = "user-prompt-submit"
+	HookNamePreToolUse       = "pre-tool-use"
 	HookNamePostToolUse      = "post-tool-use"
 )
 
@@ -44,9 +45,15 @@ const (
 var hookEvents = map[string]int{
 	HookNameSessionStart:     eventSessionStart,
 	HookNameUserPromptSubmit: eventTurnStart,
-	HookNameStop:             eventTurnEnd,
-	HookNameSessionEnd:       eventSessionEnd,
+	// Tool hooks only emit an event when handleTurnHook selects one.
+	HookNamePreToolUse:  0,
+	HookNamePostToolUse: 0,
+	HookNameStop:        eventTurnEnd,
+	HookNameSessionEnd:  eventSessionEnd,
 }
+
+// Match the cloud session IDs accepted by Entire's parent-directory hook router.
+var cloudIDPattern = regexp.MustCompile(`^devin-[0-9a-f]{32}$`)
 
 // ParseHook translates a Devin hook payload into a normalized lifecycle
 // event. Devin payloads carry no transcript_path, so SessionRef is derived
@@ -57,7 +64,7 @@ var hookEvents = map[string]int{
 // best-effort here: PrepareTranscript repeats it and reports what went wrong.
 func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, error) {
 	eventType, ok := hookEvents[hookName]
-	if !ok && hookName != HookNamePostToolUse || len(input) == 0 {
+	if !ok || len(input) == 0 {
 		return nil, nil // no lifecycle action (protocol contract)
 	}
 	var raw hookPayload
@@ -70,6 +77,11 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	}
 	if err := validateSessionID(raw.SessionID); err != nil {
 		return nil, err
+	}
+	// The plugin can signal an exec before it commits. Only hook-backed
+	// cloud turns with a correlation ID can use this early signal.
+	if hookName == HookNamePreToolUse && (raw.ToolName != "exec" || raw.PromptID == "" || !cloudIDPattern.MatchString(raw.SessionID)) {
+		return nil, nil
 	}
 	ref, err := sessionRefForID(raw.SessionID)
 	if err != nil {
@@ -93,7 +105,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		sweepSessions(ref, true)
 		_ = syncBeforeTurn(ref, "")
 		_ = expireTurns(ref, false)
-	case HookNamePostToolUse, HookNameUserPromptSubmit, HookNameStop:
+	case HookNamePreToolUse, HookNamePostToolUse, HookNameUserPromptSubmit, HookNameStop:
 		return handleTurnHook(event, hookName, raw, input, t, locked)
 	case HookNameSessionEnd:
 		// A turn still open was interrupted: it fires no Stop. Entire looks for
@@ -150,13 +162,16 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 		if !claimPrompt(ref, id) {
 			return nil, nil
 		}
-	case HookNamePostToolUse:
+	case HookNamePreToolUse, HookNamePostToolUse:
 		canStart := locked && err == nil && state == unseen && id != ""
 		if !canStart || !useHooks(records, raw.SessionID) || !claimPrompt(ref, id) {
+			if name == HookNamePreToolUse {
+				return nil, nil
+			}
 			return modelUpdate(ref, raw.SessionID, locked, current), noteEvent(ref, eventTool, raw, input)
 		}
 	}
-	return startTurn(event, raw, input, records, name == HookNameUserPromptSubmit), nil
+	return startTurn(event, raw, input, records, name), nil
 }
 
 // A delayed prompt supplies content without moving the checkpoint boundary.
@@ -172,12 +187,12 @@ func fillPrompt(ref string, current *turn, raw hookPayload, input []byte) error 
 }
 
 // Both entry points settle the previous turn before recording any new content.
-func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, records []record, promptedByUser bool) *protocol.EventJSON {
+func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, records []record, hookName string) *protocol.EventJSON {
 	ref := event.SessionRef
 	_ = os.Remove(sibling(ref, closedExt))
 	event.Type, event.Model = eventTurnStart, latestModel(raw.SessionID)
 	next := turn{PromptID: raw.PromptID}
-	if promptedByUser {
+	if hookName == HookNameUserPromptSubmit {
 		event.Prompt = raw.Prompt
 		next.Prompt = hashPrompt(raw.Prompt)
 	} else {
@@ -191,13 +206,17 @@ func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, records
 		confirmTurn(ref, next.PromptID)
 	}
 	_ = expireTurns(ref, true)
-	if promptedByUser {
+	if hookName == HookNameUserPromptSubmit {
 		_ = noteEvent(ref, eventPrompt, raw, input)
 	} else {
 		// Establish the hook source now, but put the first call after
 		// the transcript position Entire takes at TurnStart.
 		_ = noteEvent(ref, eventNoPrompt, raw, input)
 		_ = syncOpenTurn(ref)
+	}
+	// A pre-hook does not establish that a command ran. Record a tool
+	// only after execution, together with the result.
+	if hookName == HookNamePostToolUse {
 		if err := noteEvent(ref, eventTool, raw, input); err != nil {
 			_ = reportProblem(ref, "a tool call could not be recorded: "+err.Error())
 		}

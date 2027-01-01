@@ -11,7 +11,7 @@ type hookPayload struct {
 
 	LastAssistantMessage string `json:"last_assistant_message"` // Stop only
 
-	// PostToolUse only.
+	// Tool hooks. Only PostToolUse carries a response.
 	ToolName     string          `json:"tool_name"`
 	ToolUseID    string          `json:"tool_use_id"` // seen live, not documented
 	ToolInput    json.RawMessage `json:"tool_input"`

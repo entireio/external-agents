@@ -94,10 +94,10 @@ until that session is captured again.
 - Without a local session store, which cloud sessions are not documented to have,
   the transcript is made from what hooks report: prompts, tool calls with their
   output, and the last reply of each turn. What Devin wrote in between, its thinking,
-  the model and token counts are missing, and each turn says so. This follows Devin's
-  documentation and has not been tried in a cloud session. The documentation describes
-  hooks from plugins in the cloud. Whether a repository's own hooks run there is not
-  known, so a plugin should declare them.
+  the model and token counts are missing, and each turn says so. Use plugin hooks
+  for cloud capture. If the first prompt is missing, a first shell command that
+  commits needs the plugin's `PreToolUse` hook and a prompt ID for Entire to
+  link the commit. That fallback has been tested with simulated cloud events.
 - If Devin commits in the very first tool call of a session, that checkpoint does not name
   the model. Devin's hooks never do, and its store has the session only after the first
   prompt's hook. The messages in the transcript do name it.
