@@ -26,6 +26,11 @@ type InfoResponse struct {
 	ProtectedFiles  []string             `json:"protected_files,omitempty"`
 	HookNames       []string             `json:"hook_names"`
 	Capabilities    DeclaredCapabilities `json:"capabilities"`
+
+	// Hooks that can accept an identity and omission notice in place of oversized tool data.
+	OversizedToolNoticeHooks []string `json:"oversized_tool_notice_hooks,omitempty"`
+	// One directory name under the common Git directory to check before uninstall.
+	CaptureDataDir string `json:"capture_data_dir,omitempty"`
 }
 
 type DetectResponse struct {

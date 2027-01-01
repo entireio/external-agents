@@ -194,7 +194,16 @@ A session no hook has fired for is left alone: it was restored from a checkpoint
 transcript is kept under 9 MB (`size.go`). Later versions state their limit in
 `ENTIRE_MAX_TRANSCRIPT_BYTES`.
 
+The optional protocol v1 `info` field `oversized_tool_notice_hooks` lists only
+`post-tool-use`. For oversized results within its recovery limit, a supporting
+CLI can send the tool identity and an omission notice in place of its input
+and output. Older CLIs ignore the field and keep their existing size limits.
+
 ## Capabilities
+
+The optional `info` field `capture_data_dir` names `entire-devin` under the
+common Git directory. It lets a supporting CLI check for saved session data
+before uninstall, including when only the plugin supplied the hooks.
 
 | Capability | Declared | Why |
 |---|---|---|

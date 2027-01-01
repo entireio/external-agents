@@ -23,6 +23,41 @@ type hookMatcher struct {
 	} `json:"hooks"`
 }
 
+func TestInfoOptionalCaptureFields(t *testing.T) {
+	t.Parallel()
+	info := New().Info()
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	const key = "oversized_tool_notice_hooks"
+	if got := string(fields[key]); got != `["post-tool-use"]` {
+		t.Errorf("notice hooks = %s", got)
+	}
+	const dirKey = "capture_data_dir"
+	if got := string(fields[dirKey]); got != `"entire-devin"` || info.CaptureDataDir != transcriptSubdir {
+		t.Errorf("capture directory = %s, expected a single component matching the transcript directory", got)
+	}
+	// A protocol v1 reader without the optional field still sees all hooks.
+	var legacy struct {
+		Version int      `json:"protocol_version"`
+		Hooks   []string `json:"hook_names"`
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil || legacy.Version != 1 || !reflect.DeepEqual(legacy.Hooks, info.HookNames) {
+		t.Fatalf("legacy hook discovery = %+v, %v", legacy, err)
+	}
+	info.OversizedToolNoticeHooks = nil
+	info.CaptureDataDir = ""
+	without, err := json.Marshal(info)
+	if err != nil || strings.Contains(string(without), key) || strings.Contains(string(without), dirKey) {
+		t.Fatalf("empty optional fields should be omitted: %s, %v", without, err)
+	}
+}
+
 // Payloads below are verbatim captures from devin 3000.2.17 (see AGENT.md).
 
 func TestParseHook_SessionStart(t *testing.T) {
