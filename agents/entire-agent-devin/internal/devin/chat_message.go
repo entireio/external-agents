@@ -1,6 +1,7 @@
 package devin
 
 import (
+	"encoding/xml"
 	"regexp"
 	"strings"
 )
@@ -9,10 +10,6 @@ const (
 	chatMessageName  = "<received_chat_message"
 	chatMessageClose = "</received_chat_message>"
 )
-
-// Read a field at a time. A quoted value can contain line breaks and
-// angle brackets. Unquoted values and flags require a matching close.
-var chatField = regexp.MustCompile(`^([\w.:-]+)(?:="[^"]*"|=[^\s<>"]+)?`)
 
 // Display names can include raw nickname quotes. The closing quote is
 // followed by another field, the end of the tag or a line break.
@@ -41,48 +38,55 @@ func nameRest(value string) string {
 	return rest
 }
 
-// chatBody returns the byte offset after the header, or zero for prose.
-// A missing '>' is recoverable only after consecutive quoted fields.
+// The body may contain arbitrary markup. Read only the opening token,
+// and use the decoder's byte offset to take the original text verbatim.
 func chatBody(part string, requireSender bool) int {
 	paired := !requireSender && strings.HasSuffix(strings.TrimSpace(part), chatMessageClose)
-	sender, email, bare := false, false, false
-	fallback := 0
-	rest := part
-	for {
-		next := strings.TrimLeft(rest, " \t\r\n")
-		space := rest[:len(rest)-len(next)]
-		newline := strings.Contains(space, "\n")
-		if fallback == 0 && sender && !bare && (newline || next == "") {
-			fallback = len(part) - len(rest)
+	header := part
+	// The display name is never retained. Mask it before tokenization so
+	// raw quotes, '<' and '&' in it cannot invalidate the other fields.
+	if prefix, value, ok := strings.Cut(part, `from="`); ok && !strings.Contains(prefix, ">") && len(prefix) > 0 && strings.ContainsRune(" \t\r\n", rune(prefix[len(prefix)-1])) {
+		header = prefix + `from=""` + nameRest(value)
+	}
+	decoder := xml.NewDecoder(strings.NewReader(chatMessageName + header))
+	token, err := decoder.RawToken()
+	if err != nil {
+		return incompleteHeader(part, paired)
+	}
+	tag, ok := token.(xml.StartElement)
+	if !ok || tag.Name.Local != "received_chat_message" {
+		return 0
+	}
+	if !paired {
+		sender := false
+		for _, field := range tag.Attr {
+			switch field.Name.Local {
+			case "from", "email", "git_username", "git_author_email":
+				sender = true
+			}
 		}
-		if !newline && strings.HasPrefix(next, ">") && (paired || sender) {
-			return len(part) - len(next) + 1
-		}
-		field := chatField.FindStringSubmatch(next)
-		if field == nil || space == "" {
-			return fallback
-		}
-		key := field[1]
-		quoted := strings.Contains(field[0], `="`)
-		if !quoted && (!paired || newline) {
-			return fallback
-		}
-		bare = bare || !quoted
-		// A line following the sender's email may be a shell assignment.
-		// Otherwise read through unfamiliar fields to the tag terminator.
-		if newline && email {
-			return fallback
-		}
-		switch key {
-		case "from", "git_username", "git_author_email", "email":
-			sender = sender || quoted
-			email = email || key == "git_author_email" || key == "email"
-		}
-		rest = next[len(field[0]):]
-		if key == "from" && quoted {
-			rest = nameRest(next[len(`from="`):])
+		if !sender {
+			return 0
 		}
 	}
+	return int(decoder.InputOffset()) - len(chatMessageName) + len(part) - len(header)
+}
+
+// Only recover an unterminated line made entirely of quoted fields.
+// Bare fields are allowed only with a matching pair of tags.
+var truncatedHeader = regexp.MustCompile(`^(?:[ \t]+[\w.:-]+="[^"]*")+[ \t]*(?:\r?\n|$)`)
+var senderField = regexp.MustCompile(`\s(?:from|email|git_username|git_author_email)="`)
+
+func incompleteHeader(part string, paired bool) int {
+	if line := truncatedHeader.FindString(part); senderField.MatchString(line) {
+		return len(line)
+	}
+	if paired && strings.HasPrefix(part, " ") {
+		if end := strings.IndexAny(part, ">\r\n"); end >= 0 && part[end] == '>' {
+			return end + 1
+		}
+	}
+	return 0
 }
 
 // Keep the original body slice until the next message boundary. An

@@ -3,6 +3,7 @@ package devin
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"os"
 	"strings"
 	"testing"
@@ -33,6 +34,9 @@ func TestPromptText(t *testing.T) {
 		"literal pair":              {`<received_chat_message> is the tag. Why does </received_chat_message> show up?`, `<received_chat_message> is the tag. Why does </received_chat_message> show up?`},
 		"reordered sender":          {`<received_chat_message git_username="jd" from="Jane "> Doe">fix` + chatMessageClose, "fix"},
 		"reordered across lines":    {"<received_chat_message git_username=\"jd\"\nfrom=\"Jane\" git_author_email=\"j@x.com\">fix" + chatMessageClose, "fix"},
+		"after email":               {"<received_chat_message git_author_email=\"a@b.com\"\nfrom=\"Jane Doe\">hi" + chatMessageClose, "hi"},
+		"username after email":      {"<received_chat_message email=\"a@b.com\"\ngit_username=\"jd\">hi" + chatMessageClose, "hi"},
+		"channel after email":       {"<received_chat_message email=\"a@b.com\"\nchannel=\"x\">hi" + chatMessageClose, "hi"},
 		"wrapped unknown field":     {"<received_chat_message from=\"Ada\"\nchannel=\"dev\" git_author_email=\"ada@example.com\">fix it" + chatMessageClose, "fix it"},
 		"wrapped attributes":        {"<received_chat_message from=\"Jane\"\ngit_author_email=\"j@x.com\">\nfix\n" + chatMessageClose, "fix"},
 		"wrapped tag name":          {"<received_chat_message\n from=\"Jane\" git_author_email=\"j@x.com\">fix" + chatMessageClose, "fix"},
@@ -190,8 +194,16 @@ func FuzzCloudPrompt(f *testing.F) {
 		}
 		// A missing header terminator must not expose the sender.
 		broken := "<received_chat_message from=\"A\nB\" git_author_email=\"private@example.com\"\n"
-		if got := promptText(broken + body + chatMessageClose); got != strings.TrimSpace(body) {
-			t.Fatalf("malformed header: got %q, want only body %q", got, body)
+		// An assignment followed by '>' may actually complete this tag.
+		// Use the unmodified input to distinguish valid XML from recovery.
+		input := broken + body + chatMessageClose
+		want := body
+		decoder := xml.NewDecoder(strings.NewReader(input))
+		if _, err := decoder.Token(); err == nil {
+			want = strings.TrimSuffix(input[decoder.InputOffset():], chatMessageClose)
+		}
+		if got := promptText(input); got != strings.TrimSpace(want) {
+			t.Fatalf("wrapped or malformed header: got %q, want %q", got, want)
 		}
 		// Exercise raw nickname quotes as well as entity-escaped names.
 		// Exclude tag delimiters from the nickname itself.
