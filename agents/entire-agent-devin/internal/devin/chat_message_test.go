@@ -28,6 +28,7 @@ func TestPromptText(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct{ in, want string }{
+		"literal tag on new line":   {testChatTag + "why:\n<received_chat_message> is logged twice" + chatMessageClose, "why:\n<received_chat_message> is logged twice"},
 		"inline sender":             {testChatTag + `please handle <received_chat_message from="x"> tags` + chatMessageClose, `please handle <received_chat_message from="x"> tags`},
 		"literal pair":              {`<received_chat_message> is the tag. Why does </received_chat_message> show up?`, `<received_chat_message> is the tag. Why does </received_chat_message> show up?`},
 		"reordered sender":          {`<received_chat_message git_username="jd" from="Jane "> Doe">fix` + chatMessageClose, "fix"},

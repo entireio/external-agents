@@ -43,8 +43,8 @@ func nameRest(value string) string {
 
 // chatBody returns the byte offset after the header, or zero for prose.
 // A missing '>' is recoverable only after consecutive quoted fields.
-func chatBody(part string) int {
-	paired := strings.HasSuffix(strings.TrimSpace(part), chatMessageClose)
+func chatBody(part string, requireSender bool) int {
+	paired := !requireSender && strings.HasSuffix(strings.TrimSpace(part), chatMessageClose)
 	sender, email, bare := false, false, false
 	fallback := 0
 	rest := part
@@ -101,19 +101,20 @@ func promptText(prompt string) string {
 	start, pos := 0, 0
 	for part := range strings.SplitSeq(text, chatMessageName) {
 		end := pos + len(part)
-		header := chatBody(part)
 		if pos == 0 {
-			if header == 0 {
+			start = chatBody(part, false)
+			if start == 0 {
 				return prompt
 			}
-			start = header
-		} else if header != 0 {
+		} else {
 			prev := text[start : pos-len(chatMessageName)]
 			body, closed := strings.CutSuffix(strings.TrimSpace(prev), chatMessageClose)
 			line := prev == "" || strings.HasSuffix(strings.TrimRight(prev, " \t"), "\n")
 			if closed || line && strings.Count(part, chatMessageClose) <= 1 {
-				messages = append(messages, strings.TrimSpace(body))
-				start = pos + header
+				if header := chatBody(part, !closed); header != 0 {
+					messages = append(messages, strings.TrimSpace(body))
+					start = pos + header
+				}
 			}
 		}
 		pos = end + len(chatMessageName)

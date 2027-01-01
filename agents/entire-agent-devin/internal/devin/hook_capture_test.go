@@ -1404,8 +1404,8 @@ func TestHookCapture_StopOfATurnThatWasNotWritten(t *testing.T) {
 	c := newRepo(t)
 	ref := c.prompt("s1", "p1", "first")
 	c.send(HookNameStop, stopPayload("s1", "p1", "done one"))
-	if !claimPrompt(ref, "p2") {
-		t.Fatal("not claimed")
+	if err := os.WriteFile(sibling(ref, "."+hashText("p2")+claimExt), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	event, err := New().ParseHook(HookNameStop, []byte(stopPayload("s1", "p2", "done two")))
 	if err != nil || event == nil || event.Type != eventTurnEnd {
@@ -1767,7 +1767,7 @@ func TestHookCapture_ClaimsEndWithPersistedTurns(t *testing.T) {
 	c.send(HookNameStop, stopPayload("s1", "p2", "two"))
 	c.send(HookNameStop, stopPayload("s1", "p3", "three"))
 	for _, id := range []string{"p1", "p2", "p3"} {
-		if _, err := os.Stat(claimPath(ref, id)); !os.IsNotExist(err) {
+		if _, err := os.Stat(sibling(ref, "."+hashText(id)+claimExt)); !os.IsNotExist(err) {
 			t.Errorf("%s: claim left behind, stat error %v", id, err)
 		}
 	}
@@ -1895,5 +1895,41 @@ func TestStoreTurnsReleaseClaimsWithoutSessionEnd(t *testing.T) {
 	c.prompt("s1", "p3", "third")
 	if got := readTurn(ref); got == nil || got.Recent[key] != 0 || got.Recent[hashText("p2")] == 0 {
 		t.Fatalf("after expiry: %+v", got)
+	}
+}
+
+func TestHookCapture_PromptDuringToolStart(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "first")
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	// Simulate a timed-out prompt while a slow tool hook has the lock.
+	unlock, locked := lockSession(ref, 0)
+	if !locked {
+		t.Fatal("reserve tool start")
+	}
+	raw := hookPayload{SessionID: "s1", PromptID: "p2", Prompt: "SECOND"}
+	payload := []byte(`{"session_id":"s1","prompt_id":"p2","prompt":"SECOND"}`)
+	event, err := handleTurnHook(&protocol.EventJSON{SessionID: "s1", SessionRef: ref}, HookNameUserPromptSubmit, raw, payload, readTurn(ref), false)
+	unlock()
+	if err != nil || event != nil {
+		t.Fatalf("contended start: %+v, %v", event, err)
+	}
+	c.send(HookNameStop, stopPayload("s1", "p2", "finished"))
+	if got := visible(t, readString(t, ref)); strings.Count(got, "SECOND") != 1 {
+		t.Fatalf("lost or duplicated prompt: %s", got)
+	}
+}
+
+func TestHookCapture_QueuedAndNormalPromptShareTurn(t *testing.T) {
+	t.Parallel()
+	normal := hookEvent{Kind: eventPrompt, PromptID: "p1", Hash: "one", Text: "first"}
+	queued := normal
+	queued.Kind = eventLatePrompt
+	for _, pair := range [][]hookEvent{{normal, queued}, {queued, normal}} {
+		first := newRecords(nil, pair[:1])
+		if len(first) != 2 || len(newRecords(first, pair[1:])) != 0 || len(newRecords(nil, pair)) != len(first) {
+			t.Errorf("expected one prompt and one notice for %v", pair)
+		}
 	}
 }

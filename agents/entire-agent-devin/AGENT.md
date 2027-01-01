@@ -101,7 +101,6 @@ repository it falls back to `.entire/tmp/entire-devin`. Next to it:
 |---|---|
 | `<id>.lines` | The lines of a removed transcript without their content, so that a resumed session keeps its line offsets |
 | `<id>.turn` | The live turn and recent prompt ID hashes absent from the transcript |
-| `<id>.<hash>.claim` | A temporary reservation while two copies of a hook compete to start a turn |
 | `<id>.events` | Hook events of a session that Devin's store does not have. Unredacted, removed once they are in the transcript |
 | `<id>.lock` | Held while a hook changes these files: tools run side by side, and hooks can be installed twice |
 | `last-problem.json` | Why the last capture failed |
@@ -138,7 +137,8 @@ their notes. The transcript and its index keep a hash of the prompt ID in
 `devin.hook_turn`. Hook handling, checkpoint prompts and expiry use the same
 turn boundaries (`turn_history.go`), even when events arrive out of order.
 
-A start releases its claim when the hook returns. Store messages lack hook IDs,
+Only the session lock holder starts a turn. A prompt that times out waiting for
+the lock is queued for the next sync. Store messages lack hook IDs,
 so the live turn keeps hashes of displaced IDs for up to a day to recognize
 late copies. Starting a turn drops expired hashes and IDs already on file.
 

@@ -396,10 +396,22 @@ func changedFile(e hookEvent) string {
 // newRecords returns the records of events that are not in existing yet.
 func newRecords(existing []record, events []hookEvent) []record {
 	onFile := make(map[string]record, len(existing))
+	// A prompt queued during lock contention and a normal delivery
+	// have different event IDs but describe the same user message.
+	prompts := make(map[string]bool)
 	for _, r := range existing {
 		onFile[r.ID] = r
+		if r.HookTurn != "" && r.isHookPrompt() {
+			prompts[r.HookTurn] = true
+		}
 	}
 	return slices.DeleteFunc(recordsFromEvents(events, onFile), func(r record) bool {
+		if r.Role == roleUser {
+			if prompts[r.HookTurn] {
+				return true
+			}
+			prompts[r.HookTurn] = true
+		}
 		_, ok := onFile[r.ID]
 		return ok
 	})

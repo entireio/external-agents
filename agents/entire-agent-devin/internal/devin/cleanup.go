@@ -31,7 +31,7 @@ const (
 	// closedExt marks a session that was closed after an interrupted turn, until
 	// it goes on.
 	closedExt = ".closed"
-	// claimExt reserves a prompt while concurrent hooks start it.
+	// claimExt is retained for cleanup of older sessions only.
 	claimExt = ".claim"
 )
 

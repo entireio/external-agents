@@ -153,20 +153,19 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 		if err != nil || hasPrompt {
 			return nil, err
 		}
+		// Only the lock holder can start a turn. If a tool is starting
+		// it, the prompt is still new information and must be queued.
+		if !locked {
+			return nil, noteEvent(ref, eventLatePrompt, raw, input)
+		}
 		if known {
 			return nil, fillPrompt(ref, current, raw, input)
 		}
-		if !claimPrompt(ref, id) {
-			return nil, nil
-		}
 	case HookNamePostToolUse:
 		canStart := locked && err == nil && !known && id != ""
-		if !canStart || !useHooks(records, raw.SessionID) || !claimPrompt(ref, id) {
+		if !canStart || !useHooks(records, raw.SessionID) {
 			return modelUpdate(ref, raw.SessionID, locked, current), noteEvent(ref, eventTool, raw, input)
 		}
-	}
-	if id != "" {
-		defer os.Remove(claimPath(ref, id))
 	}
 	next := turn{PromptID: id, Recent: history.displaced(current)}
 	return startTurn(event, raw, input, next, len(records) == 0, name == HookNameUserPromptSubmit), nil

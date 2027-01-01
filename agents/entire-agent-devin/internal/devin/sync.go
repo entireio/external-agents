@@ -97,29 +97,6 @@ func writeTurn(sessionRef string, t turn) error {
 	return atomicWriteFile(sibling(sessionRef, turnExt), data, 0o600)
 }
 
-// A claim only serializes concurrent starts. It is never evidence of a turn.
-func claimPath(ref, id string) string {
-	return sibling(ref, "."+hashText(id)+claimExt)
-}
-
-// claimPrompt reports whether this is the first hook to report a prompt. Entire's
-// hooks can be installed twice, in the repository and in a plugin, and may run
-// at the same time.
-func claimPrompt(sessionRef, promptID string) bool {
-	if promptID == "" {
-		return true
-	}
-	if t := readTurn(sessionRef); t != nil && t.PromptID == promptID {
-		return false
-	}
-	claim, err := os.OpenFile(claimPath(sessionRef, promptID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return !errors.Is(err, os.ErrExist)
-	}
-	_ = claim.Close()
-	return true
-}
-
 // knownRecords returns the lines already recorded for the session, from the
 // transcript or, once that is removed, from its index. known is false when this
 // repository has not seen the session.
