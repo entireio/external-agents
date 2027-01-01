@@ -206,8 +206,9 @@ func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, next tu
 		next.Prompt = hashPrompt(raw.Prompt)
 	} else {
 		next.ModelReported = event.Model != ""
+		_ = noteEvent(ref, eventNoPrompt, raw, input)
 	}
-	left, err := settle(ref, event.Prompt)
+	left, err := settle(ref, event.Prompt, next.PromptID)
 	next.LeftPrompt = left
 	next.Started, next.Open = time.Now().UTC().Format(time.RFC3339Nano), true
 	next.Settled = err == nil || empty && errors.Is(err, errSessionNotFound)
@@ -216,10 +217,6 @@ func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, next tu
 	if promptedByUser {
 		_ = noteEvent(ref, eventPrompt, raw, input)
 	} else {
-		// Establish the hook source now, but put the first call after
-		// the transcript position Entire takes at TurnStart.
-		_ = noteEvent(ref, eventNoPrompt, raw, input)
-		_ = syncOpenTurn(ref)
 		if err := noteEvent(ref, eventTool, raw, input); err != nil {
 			_ = reportProblem(ref, "a tool call could not be recorded: "+err.Error())
 		}

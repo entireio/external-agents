@@ -1397,16 +1397,18 @@ func TestHookCapture_LateCopyOfAStopLeavesTheNextTurnOpen(t *testing.T) {
 	}
 }
 
-// A hook killed while it started a turn leaves only the claim. The end of that
-// turn is no late copy.
+// A killed hook may leave the start lock without ever opening the turn.
+// A Stop must still close that turn.
 func TestHookCapture_StopOfATurnThatWasNotWritten(t *testing.T) {
 	dataDir(t)
 	c := newRepo(t)
 	ref := c.prompt("s1", "p1", "first")
 	c.send(HookNameStop, stopPayload("s1", "p1", "done one"))
-	if err := os.WriteFile(sibling(ref, "."+hashText("p2")+claimExt), nil, 0o600); err != nil {
-		t.Fatal(err)
+	release, ok := lockStart(ref, "p2")
+	if !ok {
+		t.Fatal("reserve start")
 	}
+	defer release()
 	event, err := New().ParseHook(HookNameStop, []byte(stopPayload("s1", "p2", "done two")))
 	if err != nil || event == nil || event.Type != eventTurnEnd {
 		t.Errorf("event = %+v, %v", event, err)
@@ -1758,19 +1760,26 @@ func TestHookTurnRoundTrip(t *testing.T) {
 	}
 }
 
-func TestHookCapture_ClaimsEndWithPersistedTurns(t *testing.T) {
+func wantStartAvailable(t *testing.T, ref, id string) {
+	t.Helper()
+	release, ok := lockStart(ref, id)
+	if !ok {
+		t.Fatalf("start lock for %s still held", id)
+	}
+	release()
+}
+
+func TestHookCapture_ReleaseStartBeforeStop(t *testing.T) {
 	dataDir(t)
 	c := newRepo(t)
 	ref := c.prompt("s1", "p1", "first")
+	wantStartAvailable(t, ref, "p1")
 	c.send(HookNameStop, stopPayload("s1", "p1", "one"))
 	c.send(HookNamePostToolUse, toolPayload("s1", "p2", "exec", `{}`, `"ran"`))
+	wantStartAvailable(t, ref, "p2")
 	c.send(HookNameStop, stopPayload("s1", "p2", "two"))
 	c.send(HookNameStop, stopPayload("s1", "p3", "three"))
-	for _, id := range []string{"p1", "p2", "p3"} {
-		if _, err := os.Stat(sibling(ref, "."+hashText(id)+claimExt)); !os.IsNotExist(err) {
-			t.Errorf("%s: claim left behind, stat error %v", id, err)
-		}
-	}
+	wantStartAvailable(t, ref, "p3")
 	// No SessionEnd. The transcript alone still identifies a delayed copy.
 	c.prompt("s1", "p4", "fourth")
 	event, err := New().ParseHook(HookNameStop, []byte(stopPayload("s1", "p1", "one")))
@@ -1873,16 +1882,15 @@ func TestHookCapture_PromptsFromTurnOffset(t *testing.T) {
 	}
 }
 
-func TestStoreTurnsReleaseClaimsWithoutSessionEnd(t *testing.T) {
+func TestStoreTurnsExpireWithoutSessionEnd(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	c := newRepo(t)
 	ref := c.prompt("s1", "p1", "first")
 	putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "done"))
 	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
 	c.prompt("s1", "p2", "second")
-	if claims, err := filepath.Glob(sibling(ref, ".*"+claimExt)); err != nil || len(claims) != 0 {
-		t.Fatalf("claims after start: %v, %v", claims, err)
-	}
+	wantStartAvailable(t, ref, "p1")
+	wantStartAvailable(t, ref, "p2")
 	current := readTurn(ref)
 	key := hashText("p1")
 	if current == nil || current.Recent[key] == 0 {
@@ -1983,4 +1991,43 @@ func TestStoredPromptSurvivesSessionLockTimeout(t *testing.T) {
 	putChain(t, db, "s1", append(chain, userMsg("u2", "second"), assistantMsg("a2", "working"), userMsg("u3", "steer"), assistantMsg("a3", "finished"))...)
 	c.send(HookNameStop, stopPayload("s1", "p2", "finished"))
 	wantText(t, visible(t, readString(t, ref)), []string{"second", "working", "steer", "finished"}, nil)
+}
+
+func TestQueuedEventsFollowTurnOffset(t *testing.T) {
+	for _, start := range []string{HookNamePostToolUse, HookNameUserPromptSubmit} {
+		t.Run(start, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "first")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+			prompt := `{"session_id":"s1","prompt_id":"p2","prompt":"SECOND"}`
+			tool := toolPayload("s1", "p2", "write", `{"file_path":"second.txt"}`, `"OK"`)
+			release, ok := lockStart(ref, "p2")
+			if !ok {
+				t.Fatal("start lock")
+			}
+			c.send(HookNameUserPromptSubmit, prompt)
+			c.send(HookNamePostToolUse, tool)
+			release()
+			payload := prompt
+			if start == HookNamePostToolUse {
+				payload = tool
+			}
+			event, err := New().ParseHook(start, []byte(payload))
+			if err != nil || event == nil || event.Type != eventTurnStart {
+				t.Fatalf("start: %+v, %v", event, err)
+			}
+			offset, err := New().GetTranscriptPosition(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.send(HookNameStop, stopPayload("s1", "p2", "finished"))
+			if got, err := New().ExtractPrompts(ref, offset); err != nil || !slices.Equal(got, []string{"SECOND"}) {
+				t.Errorf("prompts: %v %v", got, err)
+			}
+			if got, _, err := New().ExtractModifiedFiles(ref, offset); err != nil || !slices.Equal(got, []string{"second.txt"}) {
+				t.Errorf("files: %v %v", got, err)
+			}
+		})
+	}
 }

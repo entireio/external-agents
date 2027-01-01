@@ -161,14 +161,14 @@ func syncOpenTurn(sessionRef string) error {
 // that it does not count as part of it. Only an interrupted turn leaves anything
 // to save. A prompt of "" means the session starts or resumes.
 func syncBeforeTurn(sessionRef, prompt string) error {
-	_, err := settle(sessionRef, prompt)
+	_, err := settle(sessionRef, prompt, "")
 	return err
 }
 
 // settle is syncBeforeTurn. It returns the ID of the message left undecided.
-func settle(sessionRef, prompt string) (left string, err error) {
+func settle(sessionRef, prompt, nextID string) (left string, err error) {
 	t := readTurn(sessionRef)
-	return left, syncRecords(sessionRef, boundary{settle: true, starting: true, prompt: prompt, left: &left}, func(_, fresh []record, known bool) (head, tail int) {
+	return left, syncRecords(sessionRef, boundary{settle: true, starting: true, prompt: prompt, nextID: nextID, left: &left}, func(_, fresh []record, known bool) (head, tail int) {
 		if known && t != nil && t.Open {
 			head = t.own(fresh)
 		}
@@ -277,6 +277,7 @@ type boundary struct {
 	// if there is one. Devin may already have stored that prompt; it belongs to
 	// the turn, so it is left for later.
 	starting bool
+	nextID   string // hook events belonging after the upcoming transcript offset
 	prompt   string
 	left     *string // gets the ID of the message left for later
 	// ended is set when syncing late. Messages written after it are left alone.
@@ -307,6 +308,13 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 		events, err := readEvents(sessionRef)
 		if err != nil {
 			return err
+		}
+		// The start notice establishes the source. Leave all content for
+		// this ID in the event log until Entire has taken its offset.
+		if at.nextID != "" {
+			events = slices.DeleteFunc(events, func(e hookEvent) bool {
+				return e.PromptID == at.nextID && e.Kind != eventNoPrompt
+			})
 		}
 		// A lone prompt is no reason yet to give up on a store that is late.
 		waiting := at.starting && !slices.ContainsFunc(events, func(e hookEvent) bool { return e.Kind != eventPrompt })

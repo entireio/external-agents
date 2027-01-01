@@ -68,20 +68,15 @@ func chatBody(part string, requireSender bool) int {
 			return fallback
 		}
 		bare = bare || !quoted
+		// A line following the sender's email may be a shell assignment.
+		// Otherwise read through unfamiliar fields to the tag terminator.
+		if newline && email {
+			return fallback
+		}
 		switch key {
 		case "from", "git_username", "git_author_email", "email":
-			// The email ends the sender block. A new assignment on
-			// the next line belongs to the prompt.
-			if newline && email {
-				return fallback
-			}
 			sender = sender || quoted
 			email = email || key == "git_author_email" || key == "email"
-		case "source", "message_id", "sent_at":
-		default:
-			if newline {
-				return fallback
-			}
 		}
 		rest = next[len(field[0]):]
 		if key == "from" && quoted {

@@ -33,6 +33,7 @@ func TestPromptText(t *testing.T) {
 		"literal pair":              {`<received_chat_message> is the tag. Why does </received_chat_message> show up?`, `<received_chat_message> is the tag. Why does </received_chat_message> show up?`},
 		"reordered sender":          {`<received_chat_message git_username="jd" from="Jane "> Doe">fix` + chatMessageClose, "fix"},
 		"reordered across lines":    {"<received_chat_message git_username=\"jd\"\nfrom=\"Jane\" git_author_email=\"j@x.com\">fix" + chatMessageClose, "fix"},
+		"wrapped unknown field":     {"<received_chat_message from=\"Ada\"\nchannel=\"dev\" git_author_email=\"ada@example.com\">fix it" + chatMessageClose, "fix it"},
 		"wrapped attributes":        {"<received_chat_message from=\"Jane\"\ngit_author_email=\"j@x.com\">\nfix\n" + chatMessageClose, "fix"},
 		"wrapped tag name":          {"<received_chat_message\n from=\"Jane\" git_author_email=\"j@x.com\">fix" + chatMessageClose, "fix"},
 		"plain":                     {"  fix it\n", "  fix it\n"},
