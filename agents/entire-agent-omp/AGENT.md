@@ -34,6 +34,8 @@ Compatibility claims below are limited to these versions and the tagged `omp` so
 
 `omp` 17.1.1 can supersede a `before_agent_start` notification before the agent loop begins, so the adapter waits for `agent_start` before opening the Entire turn. Intermediate settles carry `willContinue: true`; they and repeated start events from automatic continuations stay within the existing turn. The final settle is forwarded synchronously so print-mode shutdown cannot discard the Entire TurnEnd event. Session switches and branches use the same reset path as initial loading, with any previous TurnEnd completed before the new SessionStart.
 
+`omp` binds the project extension again in every subagent session: task subagents, eval `agent()` calls and `/tan` clones. From `omp` 18.3.2 the extension context reports `ctx.agent.kind`, and for `"sub"` every lifecycle handler returns before it emits or changes turn state. A subagent's events therefore never reach Entire, and the session that spawned it stays the only recorded session. The bash-command guard still applies inside subagents. `omp` before 18.3.2 has no `ctx.agent`, so there each subagent is still recorded as its own session. This rests on the `ctx.agent` contract in `omp`'s source (see Evidence); the compatibility target above stays 17.1.1, where the check never applies.
+
 The generated extension reads session identity through `ctx.sessionManager.getSessionId()` and the native transcript path through `ctx.sessionManager.getSessionFile()`. Hook subprocess failures are contained and never abort `omp`.
 
 ## Session Storage
@@ -127,6 +129,7 @@ The adapter rejects a source unless it resolves to a regular direct-child `.json
 - `--no-extensions` prevents lifecycle forwarding.
 - Explicit `--session-dir` paths fall outside the managed-directory proof and produce TurnEnd without a transcript reference.
 - Modified-file extraction covers explicit mutating tool calls. It does not infer arbitrary shell side effects.
+- Files that only a subagent writes are not among the parent session's transcript-derived modified files, because the parent transcript records the task call, not the subagent's writes. Entire's turn-end worktree scan still records them, so they are missing only from the checkpoint of a commit the agent makes before its turn ends. The adapter emits no SubagentStart or SubagentEnd events: with them, Entire records the task's files for such a commit but then leaves out the parent's own transcript-derived files, because it prefers recorded files over the live transcript.
 - The adapter ignores thinking/image/custom blocks in compact output unless they contain supported user or assistant text.
 - `omp` schema or lifecycle changes after 17.1.1 require renewed compatibility verification.
 
@@ -137,6 +140,8 @@ The adapter rejects a source unless it resolves to a regular direct-child `.json
 - `omp` 17.1.1 session model: <https://github.com/can1357/oh-my-pi/blob/v17.1.1/docs/session.md>
 - `omp` 17.1.1 lifecycle routing: <https://github.com/can1357/oh-my-pi/blob/v17.1.1/packages/coding-agent/src/session/agent-session.ts>
 - `omp` 17.1.1 lifecycle event contracts: <https://github.com/can1357/oh-my-pi/blob/v17.1.1/packages/coding-agent/src/extensibility/shared-events.ts>
+- `omp` 18.3.2 changelog, which adds `ctx.agent` for handlers rebound to subagent sessions: <https://github.com/can1357/oh-my-pi/blob/v18.3.2/packages/coding-agent/CHANGELOG.md>
+- `omp` 19.2.1 `ExtensionAgentIdentity`: <https://github.com/can1357/oh-my-pi/blob/v19.2.1/packages/coding-agent/src/extensibility/extensions/types.ts>
 - `omp` 17.1.1 directory roots: <https://github.com/can1357/oh-my-pi/blob/v17.1.1/packages/utils/src/dirs.ts>
 - `omp` 17.1.1 cwd encoding: <https://github.com/can1357/oh-my-pi/blob/v17.1.1/packages/coding-agent/src/session/session-paths.ts>
 - `omp` 17.1.1 fixed title slot: <https://github.com/can1357/oh-my-pi/blob/v17.1.1/packages/coding-agent/src/session/session-title-slot.ts>

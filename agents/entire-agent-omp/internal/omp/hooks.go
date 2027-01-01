@@ -417,7 +417,16 @@ export default function entireAgent(pi: ExtensionAPI): void {
     }
   }
 
+  // omp binds this extension again in every subagent session: task subagents,
+  // eval agent() calls and /tan clones. A subagent's work belongs to the session
+  // that spawned it, so only the top-level session reports its lifecycle to
+  // Entire. ctx.agent exists from omp 18.3.2; before that, every session reports.
+  function isSubagent(ctx: { agent?: { kind?: string } }): boolean {
+    return ctx.agent?.kind === "sub";
+  }
+
   async function startSession(_event: unknown, ctx: ExtensionContext): Promise<void> {
+    if (isSubagent(ctx)) return;
     const previousEnd = turnOpen ? armRunEnd() : undefined;
     sessionGeneration++;
     pendingPrompt = undefined;
@@ -442,11 +451,13 @@ export default function entireAgent(pi: ExtensionAPI): void {
   pi.on("session_switch", startSession);
   pi.on("session_branch", startSession);
 
-  pi.on("before_agent_start", (event) => {
+  pi.on("before_agent_start", (event, ctx) => {
+    if (isSubagent(ctx)) return;
     pendingPrompt = event.prompt;
   });
 
   pi.on("agent_start", async (_event, ctx) => {
+    if (isSubagent(ctx)) return;
     if (pendingPrompt === undefined) {
       if (!turnOpen) return;
       const willContinue = await crossRunEnd();
@@ -483,7 +494,8 @@ export default function entireAgent(pi: ExtensionAPI): void {
     armRunEnd();
   });
 
-  pi.on("agent_end", (event) => {
+  pi.on("agent_end", (event, ctx) => {
+    if (isSubagent(ctx)) return;
     if (!turnOpen || !turnIdentity) return;
     const willContinue = event.willContinue === true;
     const endPayload = {
@@ -504,6 +516,7 @@ export default function entireAgent(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    if (isSubagent(ctx)) return;
     await runHook("session_shutdown", {
       type: "session_shutdown",
       cwd: ctx.cwd,
