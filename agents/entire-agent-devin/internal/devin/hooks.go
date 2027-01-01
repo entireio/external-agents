@@ -164,6 +164,9 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 			return nil, nil
 		}
 	case HookNamePreToolUse, HookNamePostToolUse:
+		if name == HookNamePostToolUse && locked && err == nil && retryToolPrompt(event, raw, current, state) {
+			return event, nil
+		}
 		canStart := locked && err == nil && state == unseen && id != ""
 		if !canStart || !useHooks(records, raw.SessionID) || !claimPrompt(ref, id) {
 			if name == HookNamePreToolUse {

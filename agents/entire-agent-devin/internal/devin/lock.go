@@ -3,6 +3,8 @@ package devin
 import (
 	"errors"
 	"os"
+	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -27,6 +29,9 @@ func lockSession(sessionRef string, wait time.Duration) (unlock func(), locked b
 	for deadline := time.Now().Add(wait); ; time.Sleep(5 * time.Millisecond) {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
+			// A killed hook cannot release the lock. Let the next hook
+			// verify its owner is gone instead of racing the stale timeout.
+			_, _ = f.WriteString(strconv.Itoa(os.Getpid()))
 			// Keep the descriptor until release so a replacement cannot
 			// reuse this lock's inode while a suspended hook wakes up.
 			return func() {
@@ -43,7 +48,7 @@ func lockSession(sessionRef string, wait time.Duration) (unlock func(), locked b
 		if !time.Now().Before(deadline) {
 			break
 		}
-		if info, err := os.Lstat(path); err == nil && time.Since(info.ModTime()) > lockStale {
+		if info, err := os.Lstat(path); err == nil && (time.Since(info.ModTime()) > lockStale || lockOwnerExited(path, info)) {
 			removeSameLock(path, info)
 		}
 	}
@@ -54,4 +59,25 @@ func removeSameLock(path string, owner os.FileInfo) {
 	if current, err := os.Lstat(path); err == nil && os.SameFile(owner, current) {
 		_ = os.Remove(path)
 	}
+}
+
+// A missing or ambiguous process ID still needs the ordinary timeout.
+func lockOwnerExited(path string, info os.FileInfo) bool {
+	if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 10 {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	pid, err := strconv.Atoi(string(data))
+	if err != nil || pid <= 1 || pid > 1<<31-1 {
+		return false
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	defer p.Release()
+	return errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone)
 }
