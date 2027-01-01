@@ -1,0 +1,70 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a.0.20261231225947-46863be9bcd1",
+  "checkpoint_id": "01MB7E61G0375VVP8FAC3CQ8QV",
+  "strategy": "manual-commit",
+  "branch": "devin-recorder-simple",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "agents/entire-agent-devin/AGENT.md",
+    "agents/entire-agent-devin/README.md",
+    "agents/entire-agent-devin/cmd/entire-agent-devin/main.go",
+    "agents/entire-agent-devin/internal/devin/agent.go",
+    "agents/entire-agent-devin/internal/devin/capture_test.go",
+    "agents/entire-agent-devin/internal/devin/chat_message.go",
+    "agents/entire-agent-devin/internal/devin/chat_message_test.go",
+    "agents/entire-agent-devin/internal/devin/cleanup.go",
+    "agents/entire-agent-devin/internal/devin/format.go",
+    "agents/entire-agent-devin/internal/devin/hook_capture.go",
+    "agents/entire-agent-devin/internal/devin/hook_capture_test.go",
+    "agents/entire-agent-devin/internal/devin/hook_history_test.go",
+    "agents/entire-agent-devin/internal/devin/hook_records.go",
+    "agents/entire-agent-devin/internal/devin/hook_records_test.go",
+    "agents/entire-agent-devin/internal/devin/hooks.go",
+    "agents/entire-agent-devin/internal/devin/hooks_test.go",
+    "agents/entire-agent-devin/internal/devin/lock.go",
+    "agents/entire-agent-devin/internal/devin/paths.go",
+    "agents/entire-agent-devin/internal/devin/size.go",
+    "agents/entire-agent-devin/internal/devin/size_test.go",
+    "agents/entire-agent-devin/internal/devin/sqlite.go",
+    "agents/entire-agent-devin/internal/devin/state.go",
+    "agents/entire-agent-devin/internal/devin/state_test.go",
+    "agents/entire-agent-devin/internal/devin/sync.go",
+    "agents/entire-agent-devin/internal/devin/transcript.go",
+    "agents/entire-agent-devin/internal/devin/transcript_test.go",
+    "agents/entire-agent-devin/internal/devin/uninstall_test.go",
+    "agents/entire-agent-devin/internal/protocol/protocol.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 56,
+    "cache_creation_tokens": 409380,
+    "cache_read_tokens": 8114643,
+    "output_tokens": 80537,
+    "api_call_count": 27
+  },
+  "redaction": {
+    "replacements": 162,
+    "layers": {
+      "betterleaks": 38,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 13,
+      "credentialed_uri": 2,
+      "entropy": 135,
+      "key_context": 0,
+      "provider_token": 4,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "7854b373c9ade0a3cc15b4172d0628c55c80e0f9"
+  ]
+}
