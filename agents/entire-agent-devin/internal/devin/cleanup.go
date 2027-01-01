@@ -31,7 +31,7 @@ const (
 	// closedExt marks a session that was closed after an interrupted turn, until
 	// it goes on.
 	closedExt = ".closed"
-	// claimExt marks a prompt as reported (see claimPrompt).
+	// claimExt is retained for cleanup of older sessions only.
 	claimExt = ".claim"
 )
 
@@ -231,37 +231,15 @@ func expireTurns(sessionRef string, prompted bool) error {
 		}
 	}
 	state := readEntireState(sessionRef)
-	// Use the newest content in each turn, regardless of delivery order.
-	ended := make(map[string]time.Time)
-	var latest time.Time
-	// A session can lose its store. Its earlier records still use the
-	// user message as the turn boundary, even after hooks take over.
-	keys := make([]string, len(records))
-	storeKey := "store"
-	for i, r := range records {
-		keys[i] = r.HookTurn
-		if keys[i] == "" {
-			if r.Role == roleUser {
-				storeKey = fmt.Sprintf("store-%d", i)
-			}
-			keys[i] = storeKey
-		}
-		at, err := time.Parse(time.RFC3339Nano, r.Timestamp)
-		if err == nil && at.After(ended[keys[i]]) {
-			ended[keys[i]] = at
-			if at.After(latest) {
-				latest = at
-			}
-		}
-	}
+	history := groupTurns(records)
 	// A Stop without a prompt or reply leaves only notices. Use the latest
 	// content, even when it belongs to the preceding turn.
-	if len(state.TurnCheckpointIDs) > 0 && !prompted && !olderThan(latest, unfinishedTurnAge) {
+	if len(state.TurnCheckpointIDs) > 0 && !prompted && !olderThan(history.latest, unfinishedTurnAge) {
 		return nil
 	}
 	last := -1
 	for i, r := range records {
-		if at := ended[keys[i]]; !at.IsZero() && olderThan(at, unsavedTranscriptAge) && hasContent(records[i:i+1]) {
+		if at := history.lines[i].last; !at.IsZero() && olderThan(at, unsavedTranscriptAge) && hasContent(records[i:i+1]) {
 			records[i] = r.clear()
 			last = i
 		}

@@ -1,103 +1,124 @@
 package devin
 
 import (
+	"encoding/xml"
 	"regexp"
 	"strings"
 )
 
-// Devin cloud wraps a prompt in a tag containing the sender's identity.
-// Only unwrap a matching pair or a header with sender information.
 const (
 	chatMessageName  = "<received_chat_message"
 	chatMessageClose = "</received_chat_message>"
 )
 
-// Only recognized cloud fields continue a header across a newline.
-// Otherwise a shell assignment after a truncated header becomes metadata.
-const (
-	fieldName   = `[^\s"=<>]+`
-	gitField    = `git_(?:username|author_email)`
-	displayName = `from="(?s:.*?)"`
-	cloudField  = `(?:` + gitField + `|email|source|message_id|sent_at)`
-	quotedField = `(?:\s+` + displayName + `|(?:[ \t]+` + fieldName + `|\s+` + cloudField + `)="[^"]*")`
-	bareField   = `[ \t]+` + fieldName + `(?:=[^\s"<>]*)?`
-)
+// Display names can include raw nickname quotes. The closing quote is
+// followed by another field, the end of the tag or a line break.
+var nameEnd = regexp.MustCompile(`"(?:[ \t]*[>\r\n]|[ \t]+[\w.:-]+(?:=|[ \t]*>)|$)`)
 
-var (
-	messageHeader = regexp.MustCompile(`^` + quotedField + `*[ \t]*(?:>|\r?\n|$)`)
-	pairedHeader  = regexp.MustCompile(`^(?:` + quotedField + `|` + bareField + `)*[ \t]*(?:>|\r?\n|$)`)
-	// An unescaped quote between name parts, as in Jane "> Doe",
-	// needs a second terminator on the same line.
-	finalName   = regexp.MustCompile(`\sfrom="[^=]*"[ \t]*>$`)
-	surname     = regexp.MustCompile(`^[ \t]+[\pL .'-]+">`)
-	senderField = regexp.MustCompile(`\s(?:from|` + gitField + `|email)="`)
-	// Without a closing bracket accept only uninterrupted quoted fields.
-	truncatedHeader = regexp.MustCompile(`^(?:[ \t]+[\w.:-]+="[^"]*")+[ \t]*(?:\r?\n|$)`)
-)
+func nameRest(value string) string {
+	end := nameEnd.FindStringIndex(value)
+	if end == nil {
+		return value
+	}
+	rest := value[end[0]+1:]
+	body, closed := strings.CutPrefix(strings.TrimLeft(rest, " \t"), ">")
+	if !closed {
+		return rest
+	}
 
-// A literal "> in the display name can leave sender fields after
-// the apparent end. Only consume a complete continuation on this line.
-func afterSender(header, body string) string {
-	if !finalName.MatchString(header) {
-		return body
+	// A literal "> inside a name is ambiguous. Only continue if the
+	// next quote finishes that name on this line.
+	line, _, _ := strings.Cut(body, "\n")
+	tail, fields, ok := strings.Cut(line, `"`)
+	gitField := strings.HasPrefix(fields, ` git_username="`) || strings.HasPrefix(fields, ` git_author_email="`)
+	betweenWords := strings.HasSuffix(value[:end[0]], " ") && strings.HasPrefix(tail, " ")
+	if ok && (gitField && strings.Contains(fields, `">`) || betweenWords && strings.HasPrefix(fields, ">")) {
+		return body[len(tail)+1:]
 	}
-	if strings.HasSuffix(header, ` ">`) {
-		if rest := surname.FindString(body); rest != "" {
-			return body[len(rest):]
-		}
-	}
-	before, fields, ok := strings.Cut(body, `"`)
-	if !ok || strings.ContainsAny(before, "\r\n") || !strings.HasPrefix(fields, " git_") {
-		return body
-	}
-	if tail := messageHeader.FindString(fields); strings.HasSuffix(tail, `">`) && !strings.ContainsAny(tail, "\r\n") && senderField.MatchString(tail) {
-		return fields[len(tail):]
-	}
-	return body
+	return rest
 }
 
+// The body may contain arbitrary markup. Read only the opening token,
+// and use the decoder's byte offset to take the original text verbatim.
+func chatBody(part string, requireSender bool) int {
+	paired := !requireSender && strings.HasSuffix(strings.TrimSpace(part), chatMessageClose)
+	header := part
+	// The display name is never retained. Mask it before tokenization so
+	// raw quotes, '<' and '&' in it cannot invalidate the other fields.
+	if prefix, value, ok := strings.Cut(part, `from="`); ok && !strings.Contains(prefix, ">") && len(prefix) > 0 && strings.ContainsRune(" \t\r\n", rune(prefix[len(prefix)-1])) {
+		header = prefix + `from=""` + nameRest(value)
+	}
+	decoder := xml.NewDecoder(strings.NewReader(chatMessageName + header))
+	token, err := decoder.RawToken()
+	if err != nil {
+		return incompleteHeader(part, paired)
+	}
+	tag, ok := token.(xml.StartElement)
+	if !ok || tag.Name.Local != "received_chat_message" {
+		return 0
+	}
+	if !paired {
+		sender := false
+		for _, field := range tag.Attr {
+			switch field.Name.Local {
+			case "from", "email", "git_username", "git_author_email":
+				sender = true
+			}
+		}
+		if !sender {
+			return 0
+		}
+	}
+	return int(decoder.InputOffset()) - len(chatMessageName) + len(part) - len(header)
+}
+
+// Only recover an unterminated line made entirely of quoted fields.
+// Bare fields are allowed only with a matching pair of tags.
+var truncatedHeader = regexp.MustCompile(`^(?:[ \t]+[\w.:-]+="[^"]*")+[ \t]*(?:\r?\n|$)`)
+var senderField = regexp.MustCompile(`\s(?:from|email|git_username|git_author_email)="`)
+
+func incompleteHeader(part string, paired bool) int {
+	if line := truncatedHeader.FindString(part); senderField.MatchString(line) {
+		return len(line)
+	}
+	if paired && strings.HasPrefix(part, " ") {
+		if end := strings.IndexAny(part, ">\r\n"); end >= 0 && part[end] == '>' {
+			return end + 1
+		}
+	}
+	return 0
+}
+
+// Keep the original body slice until the next message boundary. An
+// opening tag quoted mid-sentence belongs to the body.
 func promptText(prompt string) string {
-	text, wrapped := strings.CutPrefix(strings.TrimSpace(prompt), chatMessageName)
-	if !wrapped {
+	text, ok := strings.CutPrefix(strings.TrimSpace(prompt), chatMessageName)
+	if !ok {
 		return prompt
 	}
 	var messages []string
+	start, pos := 0, 0
 	for part := range strings.SplitSeq(text, chatMessageName) {
-		matcher := messageHeader
-		// Without a closing tag, bare words and comparisons like
-		// "len > 0" are indistinguishable from unquoted attributes.
-		paired := strings.HasSuffix(strings.TrimSpace(part), chatMessageClose)
-		if paired {
-			matcher = pairedHeader
-		}
-		header := matcher.FindString(part)
-		if !strings.HasSuffix(header, ">") {
-			header = truncatedHeader.FindString(part)
-			if !senderField.MatchString(header) {
-				header = ""
-			}
-		}
-		sender := senderField.MatchString(header)
-		body := afterSender(header, part[len(header):])
-		if len(messages) == 0 {
-			if header == "" || (!sender && !paired) {
+		end := pos + len(part)
+		if pos == 0 {
+			start = chatBody(part, false)
+			if start == 0 {
 				return prompt
 			}
 		} else {
-			last := len(messages) - 1
-			prev, closed := strings.CutSuffix(strings.TrimSpace(messages[last]), chatMessageClose)
-			// An inner example has both its own close and the outer close.
-			quoted := strings.Count(body, chatMessageClose) > 1
-			inline := messages[last] != "" && !strings.HasSuffix(strings.TrimRight(messages[last], " \t"), "\n")
-			if header == "" || (!closed && (!sender || quoted || inline)) {
-				messages[last] += chatMessageName + part
-				continue
+			prev := text[start : pos-len(chatMessageName)]
+			body, closed := strings.CutSuffix(strings.TrimSpace(prev), chatMessageClose)
+			line := prev == "" || strings.HasSuffix(strings.TrimRight(prev, " \t"), "\n")
+			if closed || line && strings.Count(part, chatMessageClose) <= 1 {
+				if header := chatBody(part, !closed); header != 0 {
+					messages = append(messages, strings.TrimSpace(body))
+					start = pos + header
+				}
 			}
-			messages[last] = strings.TrimSpace(prev)
 		}
-		messages = append(messages, body)
+		pos = end + len(chatMessageName)
 	}
-	last := len(messages) - 1
-	messages[last] = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(messages[last]), chatMessageClose))
+	last := strings.TrimSuffix(strings.TrimSpace(text[start:]), chatMessageClose)
+	messages = append(messages, strings.TrimSpace(last))
 	return strings.TrimSpace(strings.Join(messages, "\n\n"))
 }

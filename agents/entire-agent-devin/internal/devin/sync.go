@@ -39,7 +39,9 @@ import (
 
 // turn is the session's latest turn in this repository.
 type turn struct {
-	Started string `json:"started"`
+	// Recent holds displaced prompt IDs absent from the transcript (see turn_history.go).
+	Recent  map[string]int64 `json:"recent,omitempty"`
+	Started string           `json:"started"`
 	// Prompt is a hash of the prompt that started it.
 	Prompt string `json:"prompt,omitempty"`
 	// PromptID is Devin's ID for that prompt.
@@ -95,42 +97,6 @@ func writeTurn(sessionRef string, t turn) error {
 		return err
 	}
 	return atomicWriteFile(sibling(sessionRef, turnExt), data, 0o600)
-}
-
-// A claim starts empty. Only a confirmed claim identifies an earlier turn:
-// a hook can die between claiming a prompt and writing the turn. Store-backed
-// sessions have no hook records, so retain this evidence until SessionEnd.
-func claimPath(ref, id string) string {
-	return sibling(ref, "."+hashText(id)+claimExt)
-}
-
-func confirmedTurn(ref, id string) bool {
-	info, err := os.Lstat(claimPath(ref, id))
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
-}
-
-func confirmTurn(ref, id string) {
-	if id != "" {
-		_ = atomicWriteFile(claimPath(ref, id), []byte("seen"), 0o600)
-	}
-}
-
-// claimPrompt reports whether this is the first hook to report a prompt. Entire's
-// hooks can be installed twice, in the repository and in a plugin, and may run
-// at the same time.
-func claimPrompt(sessionRef, promptID string) bool {
-	if promptID == "" {
-		return true
-	}
-	if t := readTurn(sessionRef); t != nil && t.PromptID == promptID {
-		return false
-	}
-	claim, err := os.OpenFile(claimPath(sessionRef, promptID), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return !errors.Is(err, os.ErrExist)
-	}
-	_ = claim.Close()
-	return true
 }
 
 // knownRecords returns the lines already recorded for the session, from the
@@ -197,14 +163,14 @@ func syncOpenTurn(sessionRef string) error {
 // that it does not count as part of it. Only an interrupted turn leaves anything
 // to save. A prompt of "" means the session starts or resumes.
 func syncBeforeTurn(sessionRef, prompt string) error {
-	_, err := settle(sessionRef, prompt)
+	_, err := settle(sessionRef, prompt, "")
 	return err
 }
 
 // settle is syncBeforeTurn. It returns the ID of the message left undecided.
-func settle(sessionRef, prompt string) (left string, err error) {
+func settle(sessionRef, prompt, nextID string) (left string, err error) {
 	t := readTurn(sessionRef)
-	return left, syncRecords(sessionRef, boundary{settle: true, starting: true, prompt: prompt, left: &left}, func(_, fresh []record, known bool) (head, tail int) {
+	return left, syncRecords(sessionRef, boundary{settle: true, starting: true, prompt: prompt, nextID: nextID, left: &left}, func(_, fresh []record, known bool) (head, tail int) {
 		if known && t != nil && t.Open {
 			head = t.own(fresh)
 		}
@@ -266,12 +232,6 @@ func (t *turn) own(fresh []record) int {
 	return n
 }
 
-func (t *turn) startedAfter(r record) bool {
-	start, err := time.Parse(time.RFC3339Nano, t.Started)
-	at, parseErr := time.Parse(time.RFC3339Nano, r.Timestamp)
-	return err == nil && parseErr == nil && start.After(at)
-}
-
 // promptDelay is how far apart the hook for a prompt and the prompt's message may
 // be. The same words sent later are another prompt.
 const promptDelay = time.Minute
@@ -319,6 +279,7 @@ type boundary struct {
 	// if there is one. Devin may already have stored that prompt; it belongs to
 	// the turn, so it is left for later.
 	starting bool
+	nextID   string // hook events belonging after the upcoming transcript offset
 	prompt   string
 	left     *string // gets the ID of the message left for later
 	// ended is set when syncing late. Messages written after it are left alone.
@@ -349,6 +310,13 @@ func syncRecords(sessionRef string, at boundary, ours func(current, fresh []reco
 		events, err := readEvents(sessionRef)
 		if err != nil {
 			return err
+		}
+		// The start notice establishes the source. Leave all content for
+		// this ID in the event log until Entire has taken its offset.
+		if at.nextID != "" {
+			events = slices.DeleteFunc(events, func(e hookEvent) bool {
+				return e.PromptID == at.nextID && e.Kind != eventNoPrompt
+			})
 		}
 		// A lone prompt is no reason yet to give up on a store that is late.
 		waiting := at.starting && !slices.ContainsFunc(events, func(e hookEvent) bool { return e.Kind != eventPrompt })

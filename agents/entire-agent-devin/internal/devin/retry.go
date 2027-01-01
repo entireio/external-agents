@@ -13,7 +13,7 @@ import (
 // A prompt hook can die, or run while the store is inaccessible. Only retry
 // the first write of a local turn when the store and a live tool hook agree.
 // Never search backwards for a plausible prompt across missing messages.
-func retryToolPrompt(event *protocol.EventJSON, raw hookPayload, prev *turn, state promptState) bool {
+func retryToolPrompt(event *protocol.EventJSON, raw hookPayload, prev *turn, knownPrompt bool, history turnHistory) bool {
 	if prev == nil || raw.PromptID == "" || raw.ToolUseID == "" || (raw.ToolName != ToolWrite && raw.ToolName != ToolEdit) {
 		return false
 	}
@@ -22,7 +22,7 @@ func retryToolPrompt(event *protocol.EventJSON, raw hookPayload, prev *turn, sta
 		if prev.Settled || prev.Ended != "" || prev.PromptID != raw.PromptID || prev.Prompt == "" || prev.PromptMessage != "" {
 			return false
 		}
-	} else if state != unseen || prev.PromptID == "" || prev.EndID != prev.PromptID || prev.PromptID == raw.PromptID || !confirmedTurn(ref, prev.PromptID) {
+	} else if knownPrompt || prev.PromptID == "" || prev.EndID != prev.PromptID || prev.PromptID == raw.PromptID {
 		return false
 	}
 	existing, known, err := knownRecords(ref)
@@ -52,6 +52,7 @@ func retryToolPrompt(event *protocol.EventJSON, raw hookPayload, prev *turn, sta
 		return false
 	}
 	next := turn{
+		Recent:   history.displaced(prev),
 		Started:  user.Created.UTC().Format(time.RFC3339Nano),
 		PromptID: raw.PromptID, Prompt: hashPrompt(user.Text),
 		Open: true, Settled: true, LeftPrompt: user.ID,
@@ -59,7 +60,6 @@ func retryToolPrompt(event *protocol.EventJSON, raw hookPayload, prev *turn, sta
 	if writeTurn(ref, next) != nil {
 		return false
 	}
-	confirmTurn(ref, raw.PromptID)
 	_ = os.Remove(sibling(ref, closedExt))
 	event.Type, event.Prompt, event.Model = eventTurnStart, user.Text, s.model
 	return true

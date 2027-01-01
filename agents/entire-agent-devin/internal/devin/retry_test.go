@@ -71,6 +71,13 @@ func TestLockSession_DeadOwnerCanBeRetried(t *testing.T) {
 	if err := child.Run(); err != nil {
 		t.Fatal(err)
 	}
+	// A per-prompt start takes the lock without waiting. It must still
+	// recover ownership when a previous submit was killed.
+	path := sibling(ref, "."+hashText("p1")+".start"+lockExt)
+	if err := os.WriteFile(path, []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantStartAvailable(t, ref, "p1")
 	if err := os.WriteFile(sibling(ref, lockExt), []byte(strconv.Itoa(child.Process.Pid)), 0600); err != nil {
 		t.Fatal(err)
 	}

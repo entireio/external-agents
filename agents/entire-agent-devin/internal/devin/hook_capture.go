@@ -40,11 +40,10 @@ const maxEventText = 256 << 10
 const repeatWindow = 2 * time.Second
 
 const (
-	eventPrompt     = "prompt"
-	eventLatePrompt = "late-prompt"
-	eventTool       = "tool"
-	eventReply      = "reply"
-	eventBroken     = "broken"
+	eventPrompt = "prompt"
+	eventTool   = "tool"
+	eventReply  = "reply"
+	eventBroken = "broken"
 	// eventNoPrompt starts a turn whose prompt was not reported.
 	eventNoPrompt = "no-prompt"
 )
@@ -82,7 +81,7 @@ func noteEvent(sessionRef, kind string, raw hookPayload, payload []byte) error {
 		}
 	}
 	switch kind {
-	case eventPrompt, eventLatePrompt:
+	case eventPrompt:
 		e.Text = raw.Prompt
 	case eventReply:
 		e.Text = raw.LastAssistantMessage
@@ -270,7 +269,6 @@ var hookNoticePrefix = notice("hooks-", "").ID
 
 const hookRecordPrefix = "hook-"
 const promptPrefix = hookRecordPrefix + eventPrompt + "-"
-const latePromptPrefix = hookRecordPrefix + eventLatePrompt + "-"
 
 // Older transcripts put the key on a notice immediately after the
 // prompt. Read it in line order, leaving explicit turn keys untouched.
@@ -285,9 +283,7 @@ func readLegacyTurn(r *record, previous []record, key string) string {
 		}
 		return id
 	}
-	if id, ok := strings.CutPrefix(r.ID, latePromptPrefix); ok {
-		r.HookTurn = id
-	} else if strings.HasPrefix(r.ID, hookRecordPrefix) && !strings.HasPrefix(r.ID, promptPrefix) {
+	if strings.HasPrefix(r.ID, hookRecordPrefix) && !strings.HasPrefix(r.ID, promptPrefix) {
 		r.HookTurn = key
 	}
 	return key
@@ -296,7 +292,7 @@ func readLegacyTurn(r *record, previous []record, key string) string {
 // A cleared index retains IDs but no longer records the original role.
 func (r record) isHookPrompt() bool {
 	if r.Role == roleCleared {
-		return strings.HasPrefix(r.ID, promptPrefix) || strings.HasPrefix(r.ID, latePromptPrefix)
+		return strings.HasPrefix(r.ID, promptPrefix)
 	}
 	return r.Role == roleUser
 }
@@ -309,9 +305,6 @@ func isHookRecord(r record) bool {
 // transcript, and used the IDs given out in this run. An event that is on file
 // gets the same ID again. A tool call that merely looks the same gets another.
 func (e hookEvent) recordID(onFile map[string]record, used map[string]bool) string {
-	if e.Kind == eventLatePrompt {
-		return latePromptPrefix + hashText(e.PromptID)
-	}
 	if e.CallID != "" {
 		return hookRecordPrefix + e.Kind + "-" + hashText(e.CallID+"\x00"+e.Hash)
 	}
@@ -353,7 +346,7 @@ func recordsFromEvents(events []hookEvent, onFile map[string]record) []record {
 			}
 		}
 		switch e.Kind {
-		case eventPrompt, eventLatePrompt:
+		case eventPrompt:
 			records = append(records, record{ID: id, Timestamp: at, Role: roleUser, Text: e.Text})
 			mark()
 		case eventNoPrompt:
@@ -396,10 +389,22 @@ func changedFile(e hookEvent) string {
 // newRecords returns the records of events that are not in existing yet.
 func newRecords(existing []record, events []hookEvent) []record {
 	onFile := make(map[string]record, len(existing))
+	// A prompt queued during lock contention and a normal delivery
+	// have different event IDs but describe the same user message.
+	prompts := make(map[string]bool)
 	for _, r := range existing {
 		onFile[r.ID] = r
+		if r.HookTurn != "" && r.isHookPrompt() {
+			prompts[r.HookTurn] = true
+		}
 	}
 	return slices.DeleteFunc(recordsFromEvents(events, onFile), func(r record) bool {
+		if r.Role == roleUser {
+			if prompts[r.HookTurn] {
+				return true
+			}
+			prompts[r.HookTurn] = true
+		}
 		_, ok := onFile[r.ID]
 		return ok
 	})
@@ -411,13 +416,6 @@ func writeFromEvents(sessionRef string, existing []record, events []hookEvent) e
 	records := slices.Concat(existing, newRecords(existing, events))
 	if err := writeRecords(sessionRef, records); err != nil {
 		return err
-	}
-	// The transcript and its index now identify these turns. Cloud
-	// sessions may never send SessionEnd, so don't accumulate claims.
-	for _, e := range events {
-		if e.PromptID != "" && (e.Kind == eventPrompt || e.Kind == eventReply || e.Kind == eventNoPrompt) {
-			_ = os.Remove(claimPath(sessionRef, e.PromptID))
-		}
 	}
 	if err := dropEvents(sessionRef, records); err != nil {
 		return err
@@ -441,7 +439,7 @@ func dropEvents(sessionRef string, records []record) error {
 	return removeIfPresent(sibling(sessionRef, eventsExt))
 }
 
-// Duplicate hooks can arrive after SessionEnd removed the claims. Compare
+// Duplicate hooks can arrive after SessionEnd removed the live turn. Compare
 // the exact event, since a different payload may still carry new content.
 func duplicateEvent(records []record, hookName string, raw hookPayload, input []byte) bool {
 	e := hookEvent{Kind: eventReply, PromptID: raw.PromptID, Hash: hashText(string(input))}
