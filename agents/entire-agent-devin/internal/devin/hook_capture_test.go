@@ -1872,3 +1872,28 @@ func TestHookCapture_PromptsFromTurnOffset(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreTurnsReleaseClaimsWithoutSessionEnd(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "first")
+	putChain(t, db, "s1", userMsg("u1", "first"), assistantMsg("a1", "done"))
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	c.prompt("s1", "p2", "second")
+	if claims, err := filepath.Glob(sibling(ref, ".*"+claimExt)); err != nil || len(claims) != 0 {
+		t.Fatalf("claims after start: %v, %v", claims, err)
+	}
+	current := readTurn(ref)
+	key := hashText("p1")
+	if current == nil || current.Recent[key] == 0 {
+		t.Fatalf("lost store history: %+v", current)
+	}
+	current.Recent[key] = time.Now().Add(-25 * time.Hour).Unix()
+	if err := writeTurn(ref, *current); err != nil {
+		t.Fatal(err)
+	}
+	c.prompt("s1", "p3", "third")
+	if got := readTurn(ref); got == nil || got.Recent[key] != 0 || got.Recent[hashText("p2")] == 0 {
+		t.Fatalf("after expiry: %+v", got)
+	}
+}

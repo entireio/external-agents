@@ -100,8 +100,8 @@ repository it falls back to `.entire/tmp/entire-devin`. Next to it:
 | File | Purpose |
 |---|---|
 | `<id>.lines` | The lines of a removed transcript without their content, so that a resumed session keeps its line offsets |
-| `<id>.turn` | The latest turn: when it started, a hash of its prompt, and whether it is still open |
-| `<id>.<hash>.claim` | A prompt that was already reported, for when two copies of a hook run at once |
+| `<id>.turn` | The live turn and recent prompt ID hashes absent from the transcript |
+| `<id>.<hash>.claim` | A temporary reservation while two copies of a hook compete to start a turn |
 | `<id>.events` | Hook events of a session that Devin's store does not have. Unredacted, removed once they are in the transcript |
 | `<id>.lock` | Held while a hook changes these files: tools run side by side, and hooks can be installed twice |
 | `last-problem.json` | Why the last capture failed |
@@ -134,8 +134,13 @@ with no new message in the user's name.
 transcript is made from them. Two equal events with the
 same `tool_use_id` are one tool call. Without that ID, two equal events within two
 seconds count as one. Once the transcript contains the events, the agent removes
-their notes and claims. The transcript and its index keep a hash of the prompt ID
-in `devin.hook_turn` so that late events expire with their original turn.
+their notes. The transcript and its index keep a hash of the prompt ID in
+`devin.hook_turn`. Hook handling, checkpoint prompts and expiry use the same
+turn boundaries (`turn_history.go`), even when events arrive out of order.
+
+A start releases its claim when the hook returns. Store messages lack hook IDs,
+so the live turn keeps hashes of displaced IDs for up to a day to recognize
+late copies. Starting a turn drops expired hashes and IDs already on file.
 
 If the cloud skips `UserPromptSubmit`, the first `PostToolUse` starts the turn.
 A commit made by that call can precede the hook and miss its checkpoint. A late

@@ -412,13 +412,6 @@ func writeFromEvents(sessionRef string, existing []record, events []hookEvent) e
 	if err := writeRecords(sessionRef, records); err != nil {
 		return err
 	}
-	// The transcript and its index now identify these turns. Cloud
-	// sessions may never send SessionEnd, so don't accumulate claims.
-	for _, e := range events {
-		if e.PromptID != "" && (e.Kind == eventPrompt || e.Kind == eventReply || e.Kind == eventNoPrompt) {
-			_ = os.Remove(claimPath(sessionRef, e.PromptID))
-		}
-	}
 	if err := dropEvents(sessionRef, records); err != nil {
 		return err
 	}

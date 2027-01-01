@@ -39,7 +39,9 @@ import (
 
 // turn is the session's latest turn in this repository.
 type turn struct {
-	Started string `json:"started"`
+	// Recent holds displaced prompt IDs absent from the transcript (see turn_history.go).
+	Recent  map[string]int64 `json:"recent,omitempty"`
+	Started string           `json:"started"`
 	// Prompt is a hash of the prompt that started it.
 	Prompt string `json:"prompt,omitempty"`
 	// PromptID is Devin's ID for that prompt.
@@ -95,22 +97,9 @@ func writeTurn(sessionRef string, t turn) error {
 	return atomicWriteFile(sibling(sessionRef, turnExt), data, 0o600)
 }
 
-// A claim starts empty. Only a confirmed claim identifies an earlier turn:
-// a hook can die between claiming a prompt and writing the turn. Store-backed
-// sessions have no hook records, so retain this evidence until SessionEnd.
+// A claim only serializes concurrent starts. It is never evidence of a turn.
 func claimPath(ref, id string) string {
 	return sibling(ref, "."+hashText(id)+claimExt)
-}
-
-func confirmedTurn(ref, id string) bool {
-	info, err := os.Lstat(claimPath(ref, id))
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
-}
-
-func confirmTurn(ref, id string) {
-	if id != "" {
-		_ = atomicWriteFile(claimPath(ref, id), []byte("seen"), 0o600)
-	}
 }
 
 // claimPrompt reports whether this is the first hook to report a prompt. Entire's
@@ -262,12 +251,6 @@ func (t *turn) own(fresh []record) int {
 		}
 	}
 	return n
-}
-
-func (t *turn) startedAfter(r record) bool {
-	start, err := time.Parse(time.RFC3339Nano, t.Started)
-	at, parseErr := time.Parse(time.RFC3339Nano, r.Timestamp)
-	return err == nil && parseErr == nil && start.After(at)
 }
 
 // promptDelay is how far apart the hook for a prompt and the prompt's message may
