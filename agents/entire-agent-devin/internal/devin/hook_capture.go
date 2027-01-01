@@ -259,7 +259,7 @@ func madeFromHooks(sessionRef string) bool {
 		if err != nil {
 			return false
 		}
-		if !bytes.Contains(data, []byte(`"hook_turn"`)) && !bytes.Contains(data, []byte(`"hook-`)) && !bytes.Contains(data, []byte(`"entire-notice-hook`)) {
+		if !bytes.Contains(data, []byte(`"`+hookRecordPrefix)) && !bytes.Contains(data, []byte(`"`+hookNoticePrefix)) {
 			return false
 		}
 		return slices.ContainsFunc(decodeRecords(data), isHookRecord)

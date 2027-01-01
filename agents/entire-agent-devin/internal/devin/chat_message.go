@@ -1,6 +1,9 @@
 package devin
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Devin cloud wraps a prompt in a tag containing the sender's identity.
 // Only unwrap a matching pair or a header with sender information.
@@ -9,67 +12,23 @@ const (
 	chatMessageClose = "</received_chat_message>"
 )
 
-// Display names may contain literal >, newlines and unescaped quotes.
-// A quote ends the name at the start of another field or the end of the
-// header. A Git field following a false "> still belongs to the sender.
-func afterName(name string) string {
-	for {
-		_, rest, ok := strings.Cut(name, `"`)
-		if !ok {
-			return name
-		}
-		name = rest
-		next := strings.TrimLeft(rest, " \t")
-		if strings.HasPrefix(next, ">") {
-			_, fields, quoted := strings.Cut(next, `"`)
-			if quoted && (strings.HasPrefix(fields, ` git_username="`) || strings.HasPrefix(fields, ` git_author_email="`)) {
-				return fields
-			}
-			return next
-		}
-		if strings.HasPrefix(next, "\n") || strings.HasPrefix(next, "\r") {
-			return rest
-		}
-		if len(rest) != len(next) {
-			// A quoted nickname may still be followed by a surname.
-			if key := strings.IndexAny(next, "=\"<>\n"); key >= 0 && (next[key] == '=' || next[key] == '>') {
-				return rest
-			}
-		}
-	}
-}
+// Only recognized cloud fields continue a header across a newline.
+// Otherwise a shell assignment after a truncated header becomes metadata.
+const (
+	fieldName = `[^\s"=<>]+`
+	gitField  = `git_(?:username|author_email)`
+	// A literal "> inside a name can precede a surname or Git fields.
+	nameTail    = `[ \t]*>[^"\n]*"\s+` + gitField + `="[^"]*"|>[ \t]+[\pL .'-]+"`
+	displayName = `from="(?s:.*?)"(?:` + nameTail + `)?`
+	cloudField  = `(?:` + gitField + `|email|source|message_id|sent_at)`
+	quotedField = `(?:\s+` + displayName + `|(?:[ \t]+` + fieldName + `|\s+` + cloudField + `)="[^"]*")`
+	bareField   = `[ \t]+` + fieldName + `(?:=[^\s"<>]*)?`
+)
 
-// Bound parsing to one message. Never look for a sender in the body.
-func splitMessage(part string) (header, body string) {
-	if part == "" || !strings.ContainsRune(" >\t\r\n", rune(part[0])) {
-		return "", part
-	}
-	attrs := strings.TrimLeft(part, " \t")
-	if name, ok := strings.CutPrefix(attrs, `from="`); ok {
-		attrs = afterName(name)
-	}
-	quoted := false
-	for i, c := range attrs {
-		if c == '"' {
-			quoted = !quoted
-		}
-		if c == '\n' || (c == '>' && !quoted) {
-			body = attrs[i+1:]
-			return part[:len(part)-len(body)], body
-		}
-	}
-	return part, ""
-}
-
-func senderHeader(header string) bool {
-	for field := range strings.FieldsSeq(header) {
-		key, _, ok := strings.Cut(field, "=")
-		if ok && (key == "from" || key == "git_username" || key == "git_author_email" || key == "email") {
-			return true
-		}
-	}
-	return false
-}
+var (
+	messageHeader = regexp.MustCompile(`^(?:` + quotedField + `|` + bareField + `)*[ \t]*(?:>|\r?\n|$)`)
+	senderField   = regexp.MustCompile(`\s(?:from|` + gitField + `|email)=`)
+)
 
 func promptText(prompt string) string {
 	text, wrapped := strings.CutPrefix(strings.TrimSpace(prompt), chatMessageName)
@@ -78,10 +37,15 @@ func promptText(prompt string) string {
 	}
 	var messages []string
 	for part := range strings.SplitSeq(text, chatMessageName) {
-		header, body := splitMessage(part)
-		sender := senderHeader(header)
+		header := messageHeader.FindString(part)
+		if header == "" && strings.HasPrefix(part, " ") {
+			// A cut-off attribute can leave the last quote unmatched.
+			header, _, _ = strings.Cut(part, "\n")
+		}
+		body := part[len(header):]
+		sender := senderField.MatchString(header)
 		if len(messages) == 0 {
-			if header == "" || (!sender && !strings.Contains(body, chatMessageClose)) {
+			if header == "" || (!sender && !strings.HasSuffix(strings.TrimSpace(body), chatMessageClose)) {
 				return prompt
 			}
 		} else {
