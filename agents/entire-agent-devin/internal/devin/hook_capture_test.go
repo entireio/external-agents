@@ -1904,7 +1904,7 @@ func TestHookCapture_PromptDuringToolStart(t *testing.T) {
 	ref := c.prompt("s1", "p1", "first")
 	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
 	// Simulate a timed-out prompt while a slow tool hook has the lock.
-	unlock, locked := lockSession(ref, 0)
+	unlock, locked := lockStart(ref, "p2")
 	if !locked {
 		t.Fatal("reserve tool start")
 	}
@@ -1932,4 +1932,55 @@ func TestHookCapture_QueuedAndNormalPromptShareTurn(t *testing.T) {
 			t.Errorf("expected one prompt and one notice for %v", pair)
 		}
 	}
+}
+
+func TestPromptStartsDuringUnrelatedLock(t *testing.T) {
+	for _, id := range []string{"p2", ""} {
+		t.Run("id="+id, func(t *testing.T) {
+			dataDir(t)
+			c := newRepo(t)
+			ref := c.prompt("s1", "p1", "first")
+			c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+			unlock, locked := lockSession(ref, 0)
+			if !locked {
+				t.Fatal("lock session")
+			}
+			raw := hookPayload{SessionID: "s1", PromptID: id, Prompt: "SECOND"}
+			payload := fmt.Appendf(nil, `{"session_id":"s1","prompt_id":%q,"prompt":"SECOND"}`, id)
+			event, err := handleTurnHook(&protocol.EventJSON{SessionID: "s1", SessionRef: ref}, HookNameUserPromptSubmit, raw, payload, readTurn(ref), false)
+			unlock()
+			if err != nil || event == nil || event.Type != eventTurnStart {
+				t.Fatalf("prompt: %+v, %v", event, err)
+			}
+			if err := New().PrepareTranscript(ref); err != nil {
+				t.Fatal(err)
+			}
+			end, err := New().ParseHook(HookNameStop, []byte(stopPayload("s1", id, "finished")))
+			if err != nil || end == nil || end.Type != eventTurnEnd {
+				t.Fatalf("stop: %+v, %v", end, err)
+			}
+			wantText(t, visible(t, readString(t, ref)), []string{"first", "SECOND", "finished"}, nil)
+		})
+	}
+}
+
+func TestStoredPromptSurvivesSessionLockTimeout(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	chain := []string{userMsg("u1", "first"), assistantMsg("a1", "done")}
+	ref := c.prompt("s1", "p1", "first")
+	putChain(t, db, "s1", chain...)
+	c.send(HookNameStop, stopPayload("s1", "p1", "done"))
+	unlock, ok := lockSession(ref, 0)
+	if !ok {
+		t.Fatal("lock session")
+	}
+	event, err := New().ParseHook(HookNameUserPromptSubmit, []byte(`{"session_id":"s1","prompt_id":"p2","prompt":"second"}`))
+	unlock()
+	if err != nil || event == nil || event.Type != eventTurnStart {
+		t.Fatalf("prompt: %+v, %v", event, err)
+	}
+	putChain(t, db, "s1", append(chain, userMsg("u2", "second"), assistantMsg("a2", "working"), userMsg("u3", "steer"), assistantMsg("a3", "finished"))...)
+	c.send(HookNameStop, stopPayload("s1", "p2", "finished"))
+	wantText(t, visible(t, readString(t, ref)), []string{"second", "working", "steer", "finished"}, nil)
 }

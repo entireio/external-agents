@@ -137,8 +137,10 @@ their notes. The transcript and its index keep a hash of the prompt ID in
 `devin.hook_turn`. Hook handling, checkpoint prompts and expiry use the same
 turn boundaries (`turn_history.go`), even when events arrive out of order.
 
-Only the session lock holder starts a turn. A prompt that times out waiting for
-the lock is queued for the next sync. Store messages lack hook IDs,
+A temporary start lock serializes starts for the same prompt ID. If a prompt
+arrives while its tool hook is starting that turn, it is queued for the next
+sync. A timeout behind unrelated work still allows a real prompt to start
+its turn. Store messages lack hook IDs,
 so the live turn keeps hashes of displaced IDs for up to a day to recognize
 late copies. Starting a turn drops expired hashes and IDs already on file.
 

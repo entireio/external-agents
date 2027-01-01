@@ -119,6 +119,21 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 // hook-backed turn can reach startTurn.
 func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, input []byte, current *turn, locked bool) (*protocol.EventJSON, error) {
 	ref, id := event.SessionRef, raw.PromptID
+	// Serialize contenders before reading their state. A previous
+	// contender may have finished since the session lock timed out.
+	if name == HookNameUserPromptSubmit || (name == HookNamePostToolUse && locked && (current == nil || current.PromptID != id)) {
+		release, starting := lockStart(ref, id)
+		if !starting {
+			if name == HookNameUserPromptSubmit {
+				return nil, noteEvent(ref, eventLatePrompt, raw, input)
+			}
+			return nil, noteEvent(ref, eventTool, raw, input)
+		}
+		defer release()
+		if !locked {
+			current = readTurn(ref)
+		}
+	}
 	// The common path needs only the active turn. A new start, even
 	// without an ID, needs the existing records to settle the old turn.
 	var records []record
@@ -153,12 +168,10 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 		if err != nil || hasPrompt {
 			return nil, err
 		}
-		// Only the lock holder can start a turn. If a tool is starting
-		// it, the prompt is still new information and must be queued.
-		if !locked {
-			return nil, noteEvent(ref, eventLatePrompt, raw, input)
-		}
 		if known {
+			if !locked {
+				return nil, noteEvent(ref, eventLatePrompt, raw, input)
+			}
 			return nil, fillPrompt(ref, current, raw, input)
 		}
 	case HookNamePostToolUse:
