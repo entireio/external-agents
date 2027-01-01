@@ -735,15 +735,34 @@ func TestUninstallHooks_RecoverOpenTurnFromStore(t *testing.T) {
 }
 
 func TestWritesOutsideWorktree(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "work")
+	root := newRepo(t).repo
+	git(t, root, "commit", "-q", "--allow-empty", "-m", "initial")
+	other := filepath.Join(t.TempDir(), "other worktree")
+	git(t, root, "worktree", "add", "-q", other, "-b", "linked")
+	relative, err := filepath.Rel(root, other)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, want := range map[string]bool{
-		"here.txt":                            false,
-		filepath.Join(root, "nested", "file"): false,
-		filepath.Join("..", "other", "dirty"): true,
-		filepath.Join(root+"-two", "dirty"):   true,
+		"here.txt":                                false,
+		filepath.Join(root, "nested", "file"):     false,
+		filepath.Join(relative, "dirty"):          true,
+		filepath.Join(other, "dirty"):             true,
+		filepath.Join(other+"-two", "scratch.py"): false,
+		filepath.Join(t.TempDir(), "notes.py"):    false,
 	} {
 		if got := wroteOutside(root, []record{{Files: []string{name}}}); got != want {
 			t.Errorf("wroteOutside(%q, %q) = %t, want %t", root, name, got, want)
+		}
+	}
+	for alias, dir := range map[string]string{"current": root, "linked": other} {
+		path := filepath.Join(t.TempDir(), alias)
+		if err := os.Symlink(dir, path); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		got := wroteOutside(root, []record{{Files: []string{filepath.Join(path, "removed", "file")}}})
+		if got != (dir == other) {
+			t.Errorf("write through %s symlink classified as linked = %t", alias, got)
 		}
 	}
 }

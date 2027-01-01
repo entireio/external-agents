@@ -69,7 +69,13 @@ func retryToolPrompt(event *protocol.EventJSON, raw hookPayload, prev *turn, kno
 // one matching local edit, and its successful result. Reject ambiguous IDs,
 // changes outside the worktree, delayed events and intervening messages.
 func verifiedFirstWrite(raw hookPayload, all, existing []record) (record, bool) {
-	if len(all) < 4 || len(existing) == 0 || existing[len(existing)-1].ID != all[len(all)-4].ID {
+	// Entire's own notices have no corresponding store message. Keep
+	// withheld message IDs in the boundary check, but skip trailing notices.
+	last := len(existing) - 1
+	for last >= 0 && existing[last].Role == roleNotice {
+		last--
+	}
+	if len(all) < 4 || last < 0 || existing[last].ID != all[len(all)-4].ID {
 		return record{}, false
 	}
 	i := len(all) - 3

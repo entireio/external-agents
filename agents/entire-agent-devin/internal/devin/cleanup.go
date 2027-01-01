@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -309,7 +310,11 @@ func sweepSessions(current string, starting bool) {
 			if age > indexAge {
 				_ = os.Remove(path)
 			}
-		default: // a claim, a lock, or a temporary file left by a crash
+		case lockExt:
+			if age > unsavedTranscriptAge {
+				reclaimLock(path)
+			}
+		default: // a claim or a temporary file left by a crash
 			if age > unsavedTranscriptAge {
 				_ = os.Remove(path)
 			}
@@ -465,20 +470,75 @@ func uncommittedCopy(sessionRef string) string {
 	return ""
 }
 
-// The CLI lists changes relative to this worktree. A write to another
-// worktree can leave that list empty. Keep the record in ambiguous cases.
-// Treat paths from the transcript as data and never open their targets.
+// The CLI lists changes relative to this worktree. A write to a linked
+// worktree can leave that list empty. Scratch files elsewhere do not count.
+// Resolve directory aliases using metadata only, never read file contents.
 func wroteOutside(root string, records []record) bool {
-	for _, name := range modifiedFiles(records) {
+	files := modifiedFiles(records)
+	if len(files) == 0 {
+		return false
+	}
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return true // keep the transcript if ownership cannot be determined
+	}
+	cmd := exec.Command("git", "worktree", "list", "--porcelain", "-z")
+	cmd.Dir, cmd.Env = root, envWithoutGitDir()
+	out, err := cmd.Output()
+	if err != nil {
+		return true
+	}
+	var linked []string
+	for field := range strings.SplitSeq(string(out), "\x00") {
+		dir, ok := strings.CutPrefix(field, "worktree ")
+		if !ok {
+			continue
+		}
+		resolved, err := resolveWritePath(filepath.FromSlash(dir))
+		if err != nil {
+			return true
+		}
+		if resolved != base {
+			linked = append(linked, resolved)
+		}
+	}
+	if len(linked) == 0 {
+		return false
+	}
+	for _, name := range files {
 		if !filepath.IsAbs(name) {
 			name = filepath.Join(root, name)
 		}
-		rel, err := filepath.Rel(root, name)
-		if err != nil || !filepath.IsLocal(rel) {
+		resolved, err := resolveWritePath(name)
+		if err != nil {
 			return true
+		}
+		here, hereErr := filepath.Rel(base, resolved)
+		for _, dir := range linked {
+			if hereErr == nil && filepath.IsLocal(here) && len(dir) < len(base) {
+				continue // the current worktree is nested in this one
+			}
+			if rel, err := filepath.Rel(dir, resolved); err == nil && filepath.IsLocal(rel) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// A tool may have deleted a file since it wrote it. Resolve the nearest
+// existing ancestor to avoid losing a worktree path through a symlink.
+func resolveWritePath(path string) (string, error) {
+	for dir := path; ; dir = filepath.Dir(dir) {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			rest, err := filepath.Rel(dir, path)
+			return filepath.Join(resolved, rest), err
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
+			return "", err
+		}
+	}
 }
 
 // linkBetween reports whether a folder between root and path is a link.

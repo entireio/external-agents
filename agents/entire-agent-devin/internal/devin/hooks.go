@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
@@ -322,22 +321,8 @@ func endTurn(sessionRef, promptID string) (ended bool) {
 // A concurrent Stop can see an active CLI while the first one is still
 // delivering the event. Retry only if the earlier caller has exited.
 func undeliveredStop(sessionRef string, t *turn) bool {
-	if t.StopPID <= 1 {
-		return false
-	}
-	p, err := os.FindProcess(t.StopPID)
-	if err == nil {
-		// On Unix, FindProcess alone succeeds even for an exited process.
-		err = p.Signal(syscall.Signal(0))
-		_ = p.Release()
-		if !errors.Is(err, os.ErrProcessDone) {
-			return false
-		}
-	} else if runtime.GOOS != osWindows || errors.Is(err, os.ErrPermission) {
-		return false
-	}
 	// Check after observing the exit: an active CLI may finish just before it.
-	return readEntireState(sessionRef).Phase == "active"
+	return processExited(t.StopPID) && readEntireState(sessionRef).Phase == "active"
 }
 
 // --- Hook installation ---

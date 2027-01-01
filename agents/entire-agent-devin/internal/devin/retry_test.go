@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -58,14 +57,18 @@ func TestVerifiedFirstWrite(t *testing.T) {
 			if ok != (change == nil) || (ok && user.ID != "new") {
 				t.Errorf("verified=%v, message=%q", ok, user.ID)
 			}
+			withNotices := []record{prior, notice("withheld-old", "other work"), notice("store-pending-old", "pending")}
+			if _, got := verifiedFirstWrite(raw, all, withNotices); got != ok {
+				t.Error("trailing notices changed the verified boundary")
+			}
+			if _, got := verifiedFirstWrite(raw, all, withNotices[1:]); got {
+				t.Error("notices alone cannot establish a boundary")
+			}
 		})
 	}
 }
 
 func TestLockSession_DeadOwnerCanBeRetried(t *testing.T) {
-	if runtime.GOOS == osWindows {
-		t.Skip("Signal 0 is unavailable on Windows")
-	}
 	ref := filepath.Join(t.TempDir(), "s1.jsonl")
 	child := exec.Command("git", "version")
 	if err := child.Run(); err != nil {
@@ -89,5 +92,65 @@ func TestLockSession_DeadOwnerCanBeRetried(t *testing.T) {
 	if unlock, ok := lockSession(ref, 30*time.Millisecond); ok {
 		unlock()
 		t.Fatal("a live owner's lock was stolen")
+	}
+}
+
+func TestReclaimSerializesBeforeCheckingOwner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	first, err := openLock(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lockRemoval(first, false) || reclaimLock(path) {
+		_ = first.Close()
+		t.Fatal("two reclaimers could remove the same lock")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !reclaimLock(path) {
+		t.Fatal("the stale lock was not reclaimed once the probe released it")
+	}
+}
+
+func TestOnlyOneContenderCanReclaimDeadLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.start.lock")
+	child := exec.Command("git", "version")
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const contenders = 16
+	start := make(chan struct{})
+	results := make(chan func(), contenders)
+	for range contenders {
+		go func() {
+			<-start
+			unlock, acquired := lockFile(path, 50*time.Millisecond)
+			if !acquired {
+				unlock = nil
+			}
+			results <- unlock
+		}()
+	}
+	close(start)
+	owners := 0
+	for range contenders {
+		if unlock := <-results; unlock != nil {
+			owners++
+			defer unlock()
+		}
+	}
+	if owners != 1 {
+		t.Fatalf("got %d owners after reclaim, want 1", owners)
 	}
 }

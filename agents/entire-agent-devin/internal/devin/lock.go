@@ -3,6 +3,7 @@ package devin
 import (
 	"errors"
 	"os"
+	"runtime"
 	"strconv"
 	"syscall"
 	"time"
@@ -40,25 +41,20 @@ func lockStart(ref, id string) (func(), bool) {
 
 func lockFile(path string, wait time.Duration) (func(), bool) {
 	for deadline := time.Now().Add(wait); ; time.Sleep(5 * time.Millisecond) {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		f, err := openLock(path, true)
 		if err == nil {
 			// A killed hook cannot release the lock. Let the next hook
 			// verify its owner is gone instead of racing the stale timeout.
 			_, _ = f.WriteString(strconv.Itoa(os.Getpid()))
-			// Keep the descriptor until release so a replacement cannot
-			// reuse this lock's inode while a suspended hook wakes up.
 			return func() {
-				owner, err := f.Stat()
+				removeLock(path, f, true)
 				_ = f.Close()
-				if err == nil {
-					removeSameLock(path, owner)
-				}
 			}, true
 		}
 		if !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrPermission) { // Windows: being removed
 			break
 		}
-		if info, err := os.Lstat(path); err == nil && (time.Since(info.ModTime()) > lockStale || lockOwnerExited(path, info)) && removeSameLock(path, info) {
+		if reclaimLock(path) {
 			continue
 		}
 		if !time.Now().Before(deadline) {
@@ -68,29 +64,58 @@ func lockFile(path string, wait time.Duration) (func(), bool) {
 	return func() {}, false
 }
 
-func removeSameLock(path string, owner os.FileInfo) bool {
-	if current, err := os.Lstat(path); err == nil && os.SameFile(owner, current) {
-		return os.Remove(path) == nil
-	}
-	return false
-}
-
-// A missing or ambiguous process ID still needs the ordinary timeout.
-func lockOwnerExited(path string, info os.FileInfo) bool {
-	if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 10 {
-		return false
-	}
-	data, err := os.ReadFile(path)
+func reclaimLock(path string) bool {
+	f, err := openLock(path, false)
 	if err != nil {
 		return false
 	}
+	defer f.Close()
+	return removeLock(path, f, false)
+}
+
+// All removers, including the owner, serialize on the same open file.
+// Its inode cannot be reused until the descriptor closes. A contender
+// waiting on an old file must never remove its successor.
+func removeLock(path string, f *os.File, owner bool) bool {
+	if !lockRemoval(f, owner) {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if !owner && time.Since(info.ModTime()) <= lockStale && !lockOwnerExited(f, info) {
+		return false
+	}
+	current, err := os.Lstat(path)
+	// On Windows the exclusive handle already excludes other removers.
+	// SameFile may fail there because it tries to open a second handle.
+	return err == nil && (runtime.GOOS == osWindows || os.SameFile(info, current)) && os.Remove(path) == nil
+}
+
+// A missing or ambiguous process ID still needs the ordinary timeout.
+func lockOwnerExited(f *os.File, info os.FileInfo) bool {
+	if info.Size() < 1 || info.Size() > 10 {
+		return false
+	}
+	data := make([]byte, info.Size())
+	if _, err := f.ReadAt(data, 0); err != nil {
+		return false
+	}
 	pid, err := strconv.Atoi(string(data))
-	if err != nil || pid <= 1 || pid > 1<<31-1 {
+	return err == nil && processExited(pid)
+}
+
+// On Unix, FindProcess alone succeeds even if the process has exited.
+// On Windows it normally fails for a missing PID. Never treat a permission
+// denial as proof that a caller has gone away.
+func processExited(pid int) bool {
+	if pid <= 1 || pid > 1<<31-1 {
 		return false
 	}
 	p, err := os.FindProcess(pid)
 	if err != nil {
-		return false
+		return runtime.GOOS == osWindows && !errors.Is(err, os.ErrPermission)
 	}
 	exited := errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone)
 	_ = p.Release()
