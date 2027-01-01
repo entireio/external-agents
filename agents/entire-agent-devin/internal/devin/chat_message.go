@@ -24,12 +24,13 @@ const (
 )
 
 var (
-	messageHeader = regexp.MustCompile(`^(?:` + quotedField + `|` + bareField + `)*[ \t]*(?:>|\r?\n|$)`)
+	messageHeader = regexp.MustCompile(`^` + quotedField + `*[ \t]*(?:>|\r?\n|$)`)
+	pairedHeader  = regexp.MustCompile(`^(?:` + quotedField + `|` + bareField + `)*[ \t]*(?:>|\r?\n|$)`)
 	// An unescaped quote between name parts, as in Jane "> Doe",
 	// needs a second terminator on the same line.
 	finalName   = regexp.MustCompile(`\sfrom="[^=]*"[ \t]*>$`)
 	surname     = regexp.MustCompile(`^[ \t]+[\pL .'-]+">`)
-	senderField = regexp.MustCompile(`\s(?:from|` + gitField + `|email)=`)
+	senderField = regexp.MustCompile(`\s(?:from|` + gitField + `|email)="`)
 	// Without a closing bracket accept only uninterrupted quoted fields.
 	truncatedHeader = regexp.MustCompile(`^(?:[ \t]+[\w.:-]+="[^"]*")+[ \t]*(?:\r?\n|$)`)
 )
@@ -62,7 +63,14 @@ func promptText(prompt string) string {
 	}
 	var messages []string
 	for part := range strings.SplitSeq(text, chatMessageName) {
-		header := messageHeader.FindString(part)
+		matcher := messageHeader
+		// Without a closing tag, bare words and comparisons like
+		// "len > 0" are indistinguishable from unquoted attributes.
+		paired := strings.HasSuffix(strings.TrimSpace(part), chatMessageClose)
+		if paired {
+			matcher = pairedHeader
+		}
+		header := matcher.FindString(part)
 		if !strings.HasSuffix(header, ">") {
 			header = truncatedHeader.FindString(part)
 			if !senderField.MatchString(header) {
@@ -72,7 +80,7 @@ func promptText(prompt string) string {
 		sender := senderField.MatchString(header)
 		body := afterSender(header, part[len(header):])
 		if len(messages) == 0 {
-			if header == "" || (!sender && !strings.HasSuffix(strings.TrimSpace(body), chatMessageClose)) {
+			if header == "" || (!sender && !paired) {
 				return prompt
 			}
 		} else {
