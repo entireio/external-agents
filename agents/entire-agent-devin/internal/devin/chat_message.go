@@ -17,8 +17,8 @@ const (
 const (
 	fieldName = `[^\s"=<>]+`
 	gitField  = `git_(?:username|author_email)`
-	// A literal "> inside a name can precede a surname or Git fields.
-	nameTail    = `[ \t]*>[^"\n]*"\s+` + gitField + `="[^"]*"|>[ \t]+[\pL .'-]+"`
+	// A literal "> inside a name may precede the Git fields.
+	nameTail    = `[ \t]*>[^"\n]*"\s+` + gitField + `="[^"]*"`
 	displayName = `from="(?s:.*?)"(?:` + nameTail + `)?`
 	cloudField  = `(?:` + gitField + `|email|source|message_id|sent_at)`
 	quotedField = `(?:\s+` + displayName + `|(?:[ \t]+` + fieldName + `|\s+` + cloudField + `)="[^"]*")`
@@ -27,7 +27,10 @@ const (
 
 var (
 	messageHeader = regexp.MustCompile(`^(?:` + quotedField + `|` + bareField + `)*[ \t]*(?:>|\r?\n|$)`)
-	senderField   = regexp.MustCompile(`\s(?:from|` + gitField + `|email)=`)
+	// An unescaped quote between name parts, as in Jane "> Doe",
+	// needs a second terminator on the same line.
+	surname     = regexp.MustCompile(`^[ \t]+[\pL .'-]+">`)
+	senderField = regexp.MustCompile(`\s(?:from|` + gitField + `|email)=`)
 )
 
 func promptText(prompt string) string {
@@ -43,6 +46,9 @@ func promptText(prompt string) string {
 			header, _, _ = strings.Cut(part, "\n")
 		}
 		body := part[len(header):]
+		if strings.HasSuffix(header, ` ">`) && strings.Contains(header, ` from="`) {
+			body = body[len(surname.FindString(body)):]
+		}
 		sender := senderField.MatchString(header)
 		if len(messages) == 0 {
 			if header == "" || (!sender && !strings.HasSuffix(strings.TrimSpace(body), chatMessageClose)) {

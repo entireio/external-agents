@@ -153,6 +153,7 @@ func TestToRecord_IDOfAWrappedMessage(t *testing.T) {
 // Exercise arbitrary body text and names, including brackets and newlines.
 // Only the wrapper delimiters have structural meaning in a message body.
 func FuzzCloudPrompt(f *testing.F) {
+	f.Add("Ada", " Replace every \"\nin foo.py")
 	f.Add("0", `0="">`)
 	f.Add("Ada > B", "fix this\n\nthen test")
 	f.Add("A\nB", `set git_username="test" >out`)
@@ -163,6 +164,12 @@ func FuzzCloudPrompt(f *testing.F) {
 		}
 		if strings.Contains(body, chatMessageName) {
 			return // batched messages are tested separately
+		}
+		// A final display name must not consume quoted instructions.
+		for _, prefix := range []string{`<received_chat_message from="Ada">`, `<received_chat_message source="slack" from="Ada">`} {
+			if got := promptText(prefix + body + chatMessageClose); got != strings.TrimSpace(body) {
+				t.Fatalf("final name: got %q, want %q", got, body)
+			}
 		}
 		// A missing header terminator must not expose the sender.
 		broken := "<received_chat_message from=\"A\nB\" git_author_email=\"private@example.com\"\n"
