@@ -998,17 +998,16 @@ func TestHookCapture_DuplicatePromptWaitsForTheStore(t *testing.T) {
 	dir := dataDir(t)
 	c := newRepo(t)
 	ref := c.prompt("s1", "p1", "ask")
-	// A second submit timed out during the first start. Replay its
-	// queued event across an interruption and a resume.
-	path := sibling(ref, eventsExt)
-	duplicate := hookEvent{Time: time.Now(), Kind: "late-prompt", PromptID: "p1", Text: "ask", Hash: "duplicate"}
-	line, err := marshalJSON(duplicate)
-	if err != nil {
-		t.Fatal(err)
+	// A second submit timed out while the first still held the start lock.
+	release, ok := lockStart(ref, "p1")
+	if !ok {
+		t.Fatal("lock start")
 	}
-	queue := readString(t, path) + "\n" + string(line)
-	if err := os.WriteFile(path, []byte(queue), 0o600); err != nil {
-		t.Fatal(err)
+	raw := hookPayload{SessionID: "s1", PromptID: "p1", Prompt: "ask"}
+	event, err := handleTurnHook(&protocol.EventJSON{SessionRef: ref}, HookNameUserPromptSubmit, raw, []byte("duplicate"), readTurn(ref), false)
+	release()
+	if err != nil || event != nil {
+		t.Fatalf("duplicate submit: %+v, %v", event, err)
 	}
 	c.hook(HookNameSessionStart, "s1", "")
 	putChain(t, newStore(t, dir, "cli"), "s1", userMsg("u1", "ask"), assistantMsg("a1", "store-only reply"))
@@ -1747,17 +1746,17 @@ func TestHookTurnRoundTrip(t *testing.T) {
 		{Kind: eventPrompt, PromptID: "first", Text: "ask"},
 		{Kind: eventTool, PromptID: "first", Tool: "exec", Text: "output"},
 		{Kind: eventReply, PromptID: "second", Text: "reply"},
-		{Kind: eventPrompt, PromptID: "second", Text: "late"},
 		{Kind: eventPrompt, PromptID: "third", Text: "next"},
 	}
 	for _, mode := range []string{"current", "legacy", "index"} {
 		records := recordsFromEvents(events, nil)
+		if mode != "legacy" {
+			late := hookEvent{Kind: eventPrompt, PromptID: "second", Text: "late"}
+			records = append(records, newRecords(records, []hookEvent{late})...)
+		}
 		for i := range records {
 			switch mode {
 			case "legacy":
-				if records[i].Text == "late" {
-					records[i].ID = latePromptPrefix + hashText("second")
-				}
 				records[i].HookTurn = ""
 			case "index":
 				records[i] = records[i].clear()
@@ -1773,7 +1772,7 @@ func TestHookTurnRoundTrip(t *testing.T) {
 		}
 		for i, r := range decoded {
 			want := hashText("first")
-			if i >= 7 {
+			if i == 6 || i == 7 {
 				want = hashText("third")
 			} else if i >= 4 {
 				want = hashText("second")

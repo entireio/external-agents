@@ -221,11 +221,6 @@ func readEvents(sessionRef string) ([]hookEvent, error) {
 			events = append(events, hookEvent{Kind: eventBroken, Hash: hashText(string(line))})
 			continue
 		}
-		// Older queues distinguished delayed delivery from a normal
-		// prompt. Both have the same turn identity and source rules.
-		if e.Kind == "late-prompt" {
-			e.Kind = eventPrompt
-		}
 		if e.CallID != "" {
 			// The payload counts too, in case a model uses an ID again.
 			if key := e.CallID + e.Hash; !reported[key] {
@@ -274,7 +269,6 @@ var hookNoticePrefix = notice("hooks-", "").ID
 
 const hookRecordPrefix = "hook-"
 const promptPrefix = hookRecordPrefix + eventPrompt + "-"
-const latePromptPrefix = hookRecordPrefix + "late-prompt-"
 
 // Older transcripts put the key on a notice immediately after the
 // prompt. Read it in line order, leaving explicit turn keys untouched.
@@ -289,9 +283,7 @@ func readLegacyTurn(r *record, previous []record, key string) string {
 		}
 		return id
 	}
-	if id, ok := strings.CutPrefix(r.ID, latePromptPrefix); ok {
-		r.HookTurn = id
-	} else if strings.HasPrefix(r.ID, hookRecordPrefix) && !strings.HasPrefix(r.ID, promptPrefix) {
+	if strings.HasPrefix(r.ID, hookRecordPrefix) && !strings.HasPrefix(r.ID, promptPrefix) {
 		r.HookTurn = key
 	}
 	return key
@@ -300,7 +292,7 @@ func readLegacyTurn(r *record, previous []record, key string) string {
 // A cleared index retains IDs but no longer records the original role.
 func (r record) isHookPrompt() bool {
 	if r.Role == roleCleared {
-		return strings.HasPrefix(r.ID, promptPrefix) || strings.HasPrefix(r.ID, latePromptPrefix)
+		return strings.HasPrefix(r.ID, promptPrefix)
 	}
 	return r.Role == roleUser
 }
