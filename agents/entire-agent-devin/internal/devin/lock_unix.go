@@ -13,7 +13,8 @@ func openLock(path string, create bool) (*os.File, error) {
 	if create {
 		return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	}
-	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	// Linux emulates flock on NFS with a byte-range lock. LOCK_EX needs write access.
+	return os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
 
 // Closing the descriptor releases the advisory lock, even after a crash.

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -482,17 +483,33 @@ func wroteOutside(root string, records []record) bool {
 	if err != nil {
 		return true // keep the transcript if ownership cannot be determined
 	}
+	separator := "\x00"
 	cmd := exec.Command("git", "worktree", "list", "--porcelain", "-z")
 	cmd.Dir, cmd.Env = root, envWithoutGitDir()
 	out, err := cmd.Output()
+	// Git before 2.36 rejects -z with a usage error. Keep all other failures
+	// conservative so uninstall cannot discard a linked worktree's edits.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 129 {
+		separator = "\n"
+		cmd = exec.Command("git", "worktree", "list", "--porcelain")
+		cmd.Dir, cmd.Env = root, envWithoutGitDir()
+		out, err = cmd.Output()
+	}
 	if err != nil {
 		return true
 	}
 	var linked []string
-	for field := range strings.SplitSeq(string(out), "\x00") {
+	for field := range strings.SplitSeq(string(out), separator) {
 		dir, ok := strings.CutPrefix(field, "worktree ")
 		if !ok {
 			continue
+		}
+		if separator == "\n" && strings.HasPrefix(dir, `"`) {
+			dir, err = strconv.Unquote(dir)
+			if err != nil {
+				return true
+			}
 		}
 		resolved, err := resolveWritePath(filepath.FromSlash(dir))
 		if err != nil {
