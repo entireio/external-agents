@@ -12,6 +12,15 @@ const testChatTag = `<received_chat_message from="Ada" git_username="ada" git_au
 
 func TestPromptText(t *testing.T) {
 	t.Parallel()
+	for _, plain := range []string{
+		"<received_chat_message shows from=Ada in my logs, fix it",
+		"<received_chat_message has no from= attribute\nfix the parser",
+		"<received_chat_message has no from= attribute\nfix the parser" + chatMessageClose,
+	} {
+		if got := promptText(plain); got != plain {
+			t.Errorf("changed %q to %q", plain, got)
+		}
+	}
 	for name, tc := range map[string]struct{ in, want string }{
 		"inline sender":             {testChatTag + `please handle <received_chat_message from="x"> tags` + chatMessageClose, `please handle <received_chat_message from="x"> tags`},
 		"literal pair":              {`<received_chat_message> is the tag. Why does </received_chat_message> show up?`, `<received_chat_message> is the tag. Why does </received_chat_message> show up?`},

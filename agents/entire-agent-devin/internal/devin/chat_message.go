@@ -27,9 +27,10 @@ var (
 	messageHeader = regexp.MustCompile(`^(?:` + quotedField + `|` + bareField + `)*[ \t]*(?:>|\r?\n|$)`)
 	// An unescaped quote between name parts, as in Jane "> Doe",
 	// needs a second terminator on the same line.
-	finalName   = regexp.MustCompile(`\sfrom="[^=]*"[ \t]*>$`)
-	surname     = regexp.MustCompile(`^[ \t]+[\pL .'-]+">`)
-	senderField = regexp.MustCompile(`\s(?:from|` + gitField + `|email)=`)
+	finalName    = regexp.MustCompile(`\sfrom="[^=]*"[ \t]*>$`)
+	surname      = regexp.MustCompile(`^[ \t]+[\pL .'-]+">`)
+	senderField  = regexp.MustCompile(`\s(?:from|` + gitField + `|email)=`)
+	quotedSender = regexp.MustCompile(senderField.String() + `"`)
 )
 
 // A literal "> in the display name can leave sender fields after
@@ -64,6 +65,11 @@ func promptText(prompt string) string {
 		if header == "" && strings.HasPrefix(part, " ") {
 			// A cut-off attribute can leave the last quote unmatched.
 			header, _, _ = strings.Cut(part, "\n")
+		}
+		// Without a tag end, bare assignments like "from=Ada" can
+		// be ordinary prose about the tag.
+		if !strings.HasSuffix(header, ">") && !quotedSender.MatchString(header) {
+			header = ""
 		}
 		body := afterSender(header, part[len(header):])
 		sender := senderField.MatchString(header)
