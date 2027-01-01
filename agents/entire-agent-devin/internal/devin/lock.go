@@ -78,6 +78,7 @@ func lockOwnerExited(path string, info os.FileInfo) bool {
 	if err != nil {
 		return false
 	}
-	defer p.Release()
-	return errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone)
+	exited := errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone)
+	_ = p.Release()
+	return exited
 }
