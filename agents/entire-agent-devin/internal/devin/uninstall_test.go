@@ -99,196 +99,171 @@ func TestUninstallHooks_RemovesWhatACheckpointBroughtBack(t *testing.T) {
 	}
 }
 
-// Devin's store has the session too, but Entire 0.14.1 cannot attach it from there,
-// and the user has to know that it must be attached.
+// Devin's store has the session too, but Entire cannot attach it from there, and the
+// user has to know that it must be attached.
 func TestUninstallHooks_NamesASessionThatDevinStillHas(t *testing.T) {
-	for name, limit := range map[string]string{"attach fetches": "52428800", "attach needs the file": ""} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(maxTranscriptEnv, limit)
-			db := newStore(t, dataDir(t), "cli")
-			c := newRepo(t)
-			c.hook(HookNameSessionStart, "s1", "")
-			ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
-			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
-			if _, err := c.stop("s1"); err != nil {
-				t.Fatal(err)
-			}
-			// Entire copies the transcript at the end of a turn, and removes the copy when
-			// it is uninstalled.
-			c.saveStoredCopy("s1", "x")
-			if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
-				t.Fatalf("error = %v", err)
-			}
-			if got := readString(t, ref); !strings.Contains(got, "SECRET") {
-				t.Errorf("transcript = %q", got)
-			}
-			c.checkpoint(ref)
-			if err := New().UninstallHooks(); err != nil {
-				t.Errorf("after a commit: %v", err)
-			}
-			if left := c.copies("SECRET"); len(left) != 0 {
-				t.Errorf("raw content is left in %v", left)
-			}
-		})
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+	if _, err := c.stop("s1"); err != nil {
+		t.Fatal(err)
+	}
+	// Entire copies the transcript at the end of a turn, and removes the copy when
+	// it is uninstalled.
+	c.saveStoredCopy("s1", "x")
+	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
+		t.Fatalf("error = %v", err)
+	}
+	if got := readString(t, ref); !strings.Contains(got, "SECRET") {
+		t.Errorf("transcript = %q", got)
+	}
+	c.checkpoint(ref)
+	if err := New().UninstallHooks(); err != nil {
+		t.Errorf("after a commit: %v", err)
+	}
+	if left := c.copies("SECRET"); len(left) != 0 {
+		t.Errorf("raw content is left in %v", left)
 	}
 }
 
 // When a session ends, Entire's own copy is the only one left. Uninstalling Entire
 // removes it, so work that waits for a commit has to be named before that.
 func TestUninstallHooks_EndedSessionWithUncommittedWork(t *testing.T) {
-	for name, fetches := range map[string]bool{"attach fetches": true, "attach needs the file": false} {
-		// setup returns the ended session's transcript path and what the file held.
-		setup := func(t *testing.T, files string) (*capture, string, string) {
-			t.Helper()
-			if fetches {
-				t.Setenv(maxTranscriptEnv, "52428800")
-			} else {
-				t.Setenv(maxTranscriptEnv, "")
-			}
-			db := newStore(t, dataDir(t), "cli")
-			c := newRepo(t)
-			c.hook(HookNameSessionStart, "s1", "")
-			ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
-			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
-			if _, err := c.stop("s1"); err != nil {
-				t.Fatal(err)
-			}
-			transcript := readString(t, ref)
-			c.saveStoredCopy("s1", transcript)
-			c.hook(HookNameSessionEnd, "s1", "")
-			if _, err := os.Lstat(ref); !os.IsNotExist(err) {
-				t.Fatalf("the raw transcript is still there: %v", err)
-			}
-			c.entireState("s1", files, 0)
-			return c, ref, transcript
+	// setup returns the ended session's transcript path and what the file held.
+	setup := func(t *testing.T, files string) (*capture, string, string) {
+		t.Helper()
+		db := newStore(t, dataDir(t), "cli")
+		c := newRepo(t)
+		c.hook(HookNameSessionStart, "s1", "")
+		ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+		putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+		if _, err := c.stop("s1"); err != nil {
+			t.Fatal(err)
 		}
-		refused := func(t *testing.T) {
-			t.Helper()
-			if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "1 Devin session(s) (s1)") {
-				t.Fatalf("error = %v", err)
-			}
+		transcript := readString(t, ref)
+		c.saveStoredCopy("s1", transcript)
+		c.hook(HookNameSessionEnd, "s1", "")
+		if _, err := os.Lstat(ref); !os.IsNotExist(err) {
+			t.Fatalf("the raw transcript is still there: %v", err)
 		}
-		removed := func(t *testing.T, c *capture, ref string) {
-			t.Helper()
-			if err := New().UninstallHooks(); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Lstat(filepath.Dir(ref)); !os.IsNotExist(err) {
-				t.Errorf("the folder is still there: %v", err)
-			}
-			if left := c.copies("SECRET"); len(left) != 0 {
-				t.Errorf("raw content is left in %v", left)
-			}
-		}
-		t.Run(name+", commit", func(t *testing.T) {
-			c, ref, transcript := setup(t, `["a.txt"]`)
-			refused(t)
-			refused(t) // trying again changes nothing
-			if fetches {
-				if left := c.copies("SECRET"); len(left) != 0 {
-					t.Errorf("an unneeded raw copy is in %v", left)
-				}
-			} else if got := readString(t, ref); got != transcript {
-				t.Errorf("transcript = %q, want %q", got, transcript)
-			}
-			c.entireState("s1", `[]`, strings.Count(transcript, "\n"))
-			removed(t, c, ref)
-		})
-		t.Run(name+", delete the folder", func(t *testing.T) {
-			c, ref, _ := setup(t, `["a.txt"]`)
-			refused(t)
-			if err := os.RemoveAll(filepath.Dir(ref)); err != nil {
-				t.Fatal(err)
-			}
-			removed(t, c, ref)
-		})
-		t.Run(name+", a day later", func(t *testing.T) {
-			c, ref, _ := setup(t, `["a.txt"]`)
-			backdate(t, filepath.Join(c.repo, ".entire", "metadata", "s1", "full.jsonl"), 25*time.Hour)
-			removed(t, c, ref)
-		})
-		t.Run(name+", no file changed", func(t *testing.T) {
-			c, ref, _ := setup(t, `[]`)
-			removed(t, c, ref)
-		})
-		t.Run(name+", all in a checkpoint", func(t *testing.T) {
-			c, ref, transcript := setup(t, `["a.txt"]`)
-			c.entireState("s1", `["a.txt"]`, strings.Count(transcript, "\n"))
-			removed(t, c, ref)
-		})
-		t.Run(name+", twice, and Entire is gone after the first time", func(t *testing.T) {
-			c, ref, transcript := setup(t, `["a.txt"]`)
-			refused(t)
-			for _, dir := range []string{".entire", filepath.Join(".git", "entire-sessions")} {
-				if err := os.RemoveAll(filepath.Join(c.repo, dir)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if fetches { // attach gets it from Devin's store
-				removed(t, c, ref)
-				return
-			}
-			refused(t)
-			if got := readString(t, ref); got != transcript {
-				t.Errorf("transcript = %q, want %q", got, transcript)
-			}
-		})
-		t.Run(name+", the repository was renamed", func(t *testing.T) {
-			c, _, _ := setup(t, `["a.txt"]`)
-			renamed := filepath.Join(t.TempDir(), "renamed")
-			if err := os.Rename(c.repo, renamed); err != nil {
-				t.Fatal(err)
-			}
-			(&capture{t: t, repo: renamed}).enter()
-			refused(t)
-		})
-		t.Run(name+", Entire's copy is behind a link", func(t *testing.T) {
-			c, ref, _ := setup(t, `["a.txt"]`)
-			dir := filepath.Join(c.repo, ".entire", "metadata", "s1")
-			elsewhere := filepath.Join(t.TempDir(), "elsewhere")
-			if err := os.Rename(dir, elsewhere); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(elsewhere, dir); err != nil {
-				t.Skip("no links here:", err)
-			}
-			removed(t, c, ref)
-			if _, err := os.Stat(filepath.Join(elsewhere, "full.jsonl")); err != nil {
-				t.Error(err)
-			}
-		})
-		t.Run(name+", from another worktree", func(t *testing.T) {
-			c, _, _ := setup(t, `["a.txt"]`)
-			git(t, c.repo, "commit", "-q", "--allow-empty", "-m", "x")
-			other := filepath.Join(t.TempDir(), "worktree")
-			git(t, c.repo, "worktree", "add", "-q", other)
-			(&capture{t: t, repo: other}).enter()
-			refused(t)
-		})
+		c.entireState("s1", files, 0)
+		return c, ref, transcript
 	}
+	refused := func(t *testing.T) {
+		t.Helper()
+		if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "1 Devin session(s) (s1)") {
+			t.Fatalf("error = %v", err)
+		}
+	}
+	removed := func(t *testing.T, c *capture, ref string) {
+		t.Helper()
+		if err := New().UninstallHooks(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(filepath.Dir(ref)); !os.IsNotExist(err) {
+			t.Errorf("the folder is still there: %v", err)
+		}
+		if left := c.copies("SECRET"); len(left) != 0 {
+			t.Errorf("raw content is left in %v", left)
+		}
+	}
+	t.Run("commit", func(t *testing.T) {
+		c, ref, transcript := setup(t, `["a.txt"]`)
+		refused(t)
+		refused(t) // trying again changes nothing
+		if got := readString(t, ref); got != transcript {
+			t.Errorf("transcript = %q, want %q", got, transcript)
+		}
+		c.entireState("s1", `[]`, strings.Count(transcript, "\n"))
+		removed(t, c, ref)
+	})
+	t.Run("delete the folder", func(t *testing.T) {
+		c, ref, _ := setup(t, `["a.txt"]`)
+		refused(t)
+		if err := os.RemoveAll(filepath.Dir(ref)); err != nil {
+			t.Fatal(err)
+		}
+		removed(t, c, ref)
+	})
+	t.Run("a day later", func(t *testing.T) {
+		c, ref, _ := setup(t, `["a.txt"]`)
+		backdate(t, filepath.Join(c.repo, ".entire", "metadata", "s1", "full.jsonl"), 25*time.Hour)
+		removed(t, c, ref)
+	})
+	t.Run("no file changed", func(t *testing.T) {
+		c, ref, _ := setup(t, `[]`)
+		removed(t, c, ref)
+	})
+	t.Run("all in a checkpoint", func(t *testing.T) {
+		c, ref, transcript := setup(t, `["a.txt"]`)
+		c.entireState("s1", `["a.txt"]`, strings.Count(transcript, "\n"))
+		removed(t, c, ref)
+	})
+	t.Run("twice, and Entire is gone after the first time", func(t *testing.T) {
+		c, ref, transcript := setup(t, `["a.txt"]`)
+		refused(t)
+		for _, dir := range []string{".entire", filepath.Join(".git", "entire-sessions")} {
+			if err := os.RemoveAll(filepath.Join(c.repo, dir)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		refused(t)
+		if got := readString(t, ref); got != transcript {
+			t.Errorf("transcript = %q, want %q", got, transcript)
+		}
+	})
+	t.Run("the repository was renamed", func(t *testing.T) {
+		c, _, _ := setup(t, `["a.txt"]`)
+		renamed := filepath.Join(t.TempDir(), "renamed")
+		if err := os.Rename(c.repo, renamed); err != nil {
+			t.Fatal(err)
+		}
+		(&capture{t: t, repo: renamed}).enter()
+		refused(t)
+	})
+	t.Run("Entire's copy is behind a link", func(t *testing.T) {
+		c, ref, _ := setup(t, `["a.txt"]`)
+		dir := filepath.Join(c.repo, ".entire", "metadata", "s1")
+		elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+		if err := os.Rename(dir, elsewhere); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(elsewhere, dir); err != nil {
+			t.Skip("no links here:", err)
+		}
+		removed(t, c, ref)
+		if _, err := os.Stat(filepath.Join(elsewhere, "full.jsonl")); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("from another worktree", func(t *testing.T) {
+		c, _, _ := setup(t, `["a.txt"]`)
+		git(t, c.repo, "commit", "-q", "--allow-empty", "-m", "x")
+		other := filepath.Join(t.TempDir(), "worktree")
+		git(t, c.repo, "worktree", "add", "-q", other)
+		(&capture{t: t, repo: other}).enter()
+		refused(t)
+	})
 }
 
 // Entire has no copy of a turn that was interrupted, so the raw one stays when the
 // session ends. It must not be taken for one that a checkpoint brought back.
 func TestUninstallHooks_InterruptedTurnOfAnEndedSession(t *testing.T) {
-	for name, limit := range map[string]string{"attach fetches": "52428800", "attach needs the file": ""} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv(maxTranscriptEnv, limit)
-			db := newStore(t, dataDir(t), "cli")
-			c := newRepo(t)
-			c.hook(HookNameSessionStart, "s1", "")
-			ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
-			putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
-			c.hook(HookNameSessionEnd, "s1", "")
-			if got := readString(t, ref); !strings.Contains(got, "SECRET") {
-				t.Fatalf("transcript = %q", got)
-			}
-			for range 2 {
-				if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
-					t.Fatalf("error = %v", err)
-				}
-			}
-		})
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "SECRET"))
+	c.hook(HookNameSessionEnd, "s1", "")
+	if got := readString(t, ref); !strings.Contains(got, "SECRET") {
+		t.Fatalf("transcript = %q", got)
+	}
+	for range 2 {
+		if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
+			t.Fatalf("error = %v", err)
+		}
 	}
 }
 

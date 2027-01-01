@@ -110,9 +110,6 @@ func (a *Agent) PrepareTranscript(sessionRef string) error {
 	}
 	unlock, _ := lockSession(sessionRef, lockWait)
 	defer unlock()
-	if fetched, err := refreshFetched(sessionRef); fetched || err != nil {
-		return err
-	}
 	err := syncOpenTurn(sessionRef)
 	if err == nil {
 		return nil
@@ -212,25 +209,6 @@ func (c recordToolCall) filePath() string {
 		return ""
 	}
 	return input.FilePath
-}
-
-// namedFiles returns the files that calls were asked to change, whatever their
-// results list. Calls that failed count only if failed is set.
-func namedFiles(records []record, failed bool) []string {
-	var files []string
-	answers := toolAnswers(records)
-	for i, r := range records {
-		for j, call := range r.ToolCalls {
-			if !isFileModificationTool(call.Name) {
-				continue
-			}
-			answer, answered := answers[callPosition{i, j}]
-			if path := call.filePath(); path != "" && (failed || !answered || !records[answer].Failed) {
-				files = append(files, path)
-			}
-		}
-	}
-	return files
 }
 
 // ExtractPrompts returns the prompts the user typed from offset on.

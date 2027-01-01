@@ -143,12 +143,6 @@ func TestToRecord_WithoutTheSender(t *testing.T) {
 	if got := stored(roleAssistant); got != wrapped {
 		t.Errorf("stored reply = %q", got)
 	}
-	if got := (cloudMessage{Source: "user", Message: wrapped}).toRecord().Text; got != "add ten" {
-		t.Errorf("cloud prompt = %q", got)
-	}
-	if got := (cloudMessage{Source: "devin", Message: wrapped}).toRecord().Text; got != wrapped {
-		t.Errorf("cloud reply = %q", got)
-	}
 }
 
 // Without an ID a message is known by its content, which must stay what Devin
