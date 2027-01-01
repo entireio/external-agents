@@ -718,3 +718,32 @@ func (c *capture) entireState(sessionID, filesTouched string, start int) {
 		c.t.Fatal(err)
 	}
 }
+
+func TestUninstallHooks_RecoverOpenTurnFromStore(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "OUR-REPLY"), userMsg("u2", "unrelated"), assistantMsg("a2", "OTHER-REPLY"))
+	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
+		t.Fatalf("error = %v, want a warning naming the interrupted session", err)
+	}
+	data, err := os.ReadFile(ref)
+	if err != nil || !strings.Contains(string(data), "OUR-REPLY") || strings.Contains(string(data), "OTHER-REPLY") {
+		t.Fatalf("expected only our interrupted turn: %s, %v", data, err)
+	}
+}
+
+func TestWritesOutsideWorktree(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "work")
+	for name, want := range map[string]bool{
+		"here.txt":                            false,
+		filepath.Join(root, "nested", "file"): false,
+		filepath.Join("..", "other", "dirty"): true,
+		filepath.Join(root+"-two", "dirty"):   true,
+	} {
+		if got := wroteOutside(root, []record{{Files: []string{name}}}); got != want {
+			t.Errorf("wroteOutside(%q, %q) = %t, want %t", root, name, got, want)
+		}
+	}
+}

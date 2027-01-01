@@ -130,7 +130,14 @@ func (a *Agent) PrepareTranscript(sessionRef string) error {
 	if dirErr := prepareSessionDir(sessionRef); dirErr != nil {
 		return errors.Join(err, dirErr)
 	}
-	return errors.Join(err, atomicWriteFile(sessionRef, nil, 0o600))
+	// A completed session can still have a cleared index. An empty file
+	// would shadow it on resume and lose the IDs that identify this
+	// repository's previously saved messages.
+	records, _, readErr := knownRecords(sessionRef)
+	if readErr != nil {
+		return errors.Join(err, readErr)
+	}
+	return errors.Join(err, writeRecords(sessionRef, records))
 }
 
 // GetTranscriptPosition returns the number of records in the transcript.

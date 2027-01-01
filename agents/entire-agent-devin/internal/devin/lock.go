@@ -14,7 +14,7 @@ const (
 	// without: a rare lost line is better than a lost turn. It removes nothing
 	// then.
 	lockWait = 5 * time.Second
-	// lockStale is when a lock must belong to a process that was killed.
+	// A hook can be killed or suspended while it holds the lock.
 	lockStale = 15 * time.Second
 )
 
@@ -27,8 +27,15 @@ func lockSession(sessionRef string, wait time.Duration) (unlock func(), locked b
 	for deadline := time.Now().Add(wait); ; time.Sleep(5 * time.Millisecond) {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
-			_ = f.Close()
-			return func() { _ = os.Remove(path) }, true
+			// Keep the descriptor until release so a replacement cannot
+			// reuse this lock's inode while a suspended hook wakes up.
+			return func() {
+				owner, err := f.Stat()
+				_ = f.Close()
+				if err == nil {
+					removeSameLock(path, owner)
+				}
+			}, true
 		}
 		if !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrPermission) { // Windows: being removed
 			break
@@ -37,8 +44,14 @@ func lockSession(sessionRef string, wait time.Duration) (unlock func(), locked b
 			break
 		}
 		if info, err := os.Lstat(path); err == nil && time.Since(info.ModTime()) > lockStale {
-			_ = os.Remove(path)
+			removeSameLock(path, info)
 		}
 	}
 	return func() {}, false
+}
+
+func removeSameLock(path string, owner os.FileInfo) {
+	if current, err := os.Lstat(path); err == nil && os.SameFile(owner, current) {
+		_ = os.Remove(path)
+	}
 }

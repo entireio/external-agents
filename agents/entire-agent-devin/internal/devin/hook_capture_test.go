@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -336,6 +338,70 @@ func TestLockSession_StaleLockIsTaken(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("lock left behind: %v", err)
+	}
+}
+
+func TestLockSession_StalledOwnerLeavesTheNextLockAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not allow replacing a lock held open by another hook")
+	}
+	ref := filepath.Join(t.TempDir(), "s1.jsonl")
+	release, ok := lockSession(ref, 0)
+	if !ok {
+		t.Fatal("first hook did not acquire the lock")
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(sibling(ref, lockExt), old, old); err != nil {
+		release()
+		t.Fatal(err)
+	}
+	next, ok := lockSession(ref, time.Second)
+	release()
+	if !ok {
+		t.Fatal("second hook did not reclaim the stale lock")
+	}
+	defer next()
+	if third, acquired := lockSession(ref, 0); acquired {
+		third()
+		t.Fatal("first hook removed the second hook's lock")
+	}
+}
+
+func TestHookCapture_RetryStopWhileEntireIsActive(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "first")
+	stop := stopPayload("s1", "p1", "done")
+	c.send(HookNameStop, stop)
+	if err := os.MkdirAll(entireStateDir(ref), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	retry := func(phase string, wantEnd bool) {
+		t.Helper()
+		if err := os.WriteFile(entireStatePath(ref), fmt.Appendf(nil, `{"phase":%q}`, phase), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		event, err := New().ParseHook(HookNameStop, []byte(stop))
+		if err != nil || (event != nil) != wantEnd || event != nil && event.Type != eventTurnEnd {
+			t.Fatalf("phase %s: event = %+v, %v, want turn end = %t", phase, event, err, wantEnd)
+		}
+	}
+	retry("active", false) // The first caller is still delivering the event.
+	caller := exec.Command("git", "--version")
+	if err := caller.Run(); err != nil {
+		t.Fatal(err)
+	}
+	previous := readTurn(ref)
+	previous.StopPID = caller.Process.Pid
+	if err := writeTurn(ref, *previous); err != nil {
+		t.Fatal(err)
+	}
+	retry("active", true)
+	retry("idle", false)
+	c.prompt("s1", "p2", "next")
+	retry("active", false)
+	if n := strings.Count(visible(t, readString(t, ref)), "done"); n != 1 {
+		t.Errorf("the reply is there %d times", n)
 	}
 }
 

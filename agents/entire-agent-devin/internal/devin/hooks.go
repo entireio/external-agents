@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
@@ -117,7 +118,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		if info, err := os.Lstat(closed); err == nil && !olderThan(info.ModTime(), time.Minute) {
 			return nil, nil
 		}
-		if t != nil && t.Open && t.Ended == "" && atomicWriteFile(closed, nil, 0o600) == nil {
+		if t != nil && (t.Open && t.Ended == "" || undeliveredStop(ref, t)) && atomicWriteFile(closed, nil, 0o600) == nil {
 			event.Type, event.Model = eventTurnEnd, latestModel(raw.SessionID)
 		}
 		_ = syncBeforeTurn(ref, "")
@@ -168,7 +169,15 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 			if name == HookNamePreToolUse {
 				return nil, nil
 			}
-			return modelUpdate(ref, raw.SessionID, locked, current), noteEvent(ref, eventTool, raw, input)
+			update := modelUpdate(ref, raw.SessionID, locked, current)
+			// Save the first tool's store-backed prompt while the store is
+			// available. An interruption can leave only a SessionEnd hook,
+			// with the store gone before it runs.
+			if locked && id != "" && current != nil && current.Open && current.Ended == "" &&
+				current.PromptMessage == "" && current.PromptID == id && !onlyFromHooks(ref, records) {
+				_ = syncOpenTurn(ref)
+			}
+			return update, noteEvent(ref, eventTool, raw, input)
 		}
 	}
 	return startTurn(event, raw, input, records, name), nil
@@ -310,8 +319,8 @@ func modelUpdate(sessionRef, sessionID string, locked bool, t *turn) *protocol.E
 // endTurn records the turn that just ended and closes it. A turn that could not
 // be recorded stays open for PrepareTranscript to try again, and to report.
 //
-// ended is false when the turn had ended before and nothing has happened since. A
-// turn can end twice: another hook may send Devin back to work.
+// A second Stop can still matter if the CLI died after parse-hook recorded
+// the end but before it handled the event. An idle CLI has already handled it.
 func endTurn(sessionRef, promptID string) (ended bool) {
 	t := readTurn(sessionRef)
 	endedBefore := t != nil && (t.PromptID == promptID || t.EndID == promptID) && (!t.Open || t.Ended != "" && t.EndID == promptID)
@@ -326,10 +335,35 @@ func endTurn(sessionRef, promptID string) (ended bool) {
 	} else {
 		t.Open, t.Ended, t.EndID = true, time.Now().UTC().Format(time.RFC3339Nano), promptID
 	}
-	_ = writeTurn(sessionRef, *t)
 	after, err := os.ReadFile(sessionRef)
 	unchanged := err == nil && beforeErr == nil && bytes.Equal(before, after)
-	return !endedBefore || !unchanged
+	ended = !endedBefore || !unchanged || undeliveredStop(sessionRef, t)
+	if ended {
+		t.StopPID = os.Getppid()
+	}
+	_ = writeTurn(sessionRef, *t)
+	return ended
+}
+
+// A concurrent Stop can see an active CLI while the first one is still
+// delivering the event. Retry only if the earlier caller has exited.
+func undeliveredStop(sessionRef string, t *turn) bool {
+	if t.StopPID <= 1 {
+		return false
+	}
+	p, err := os.FindProcess(t.StopPID)
+	if err == nil {
+		// On Unix, FindProcess alone succeeds even for an exited process.
+		err = p.Signal(syscall.Signal(0))
+		_ = p.Release()
+		if !errors.Is(err, os.ErrProcessDone) {
+			return false
+		}
+	} else if runtime.GOOS != "windows" || errors.Is(err, os.ErrPermission) {
+		return false
+	}
+	// Check after observing the exit: an active CLI may finish just before it.
+	return readEntireState(sessionRef).Phase == "active"
 }
 
 // --- Hook installation ---

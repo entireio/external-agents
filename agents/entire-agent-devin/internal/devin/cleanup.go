@@ -96,10 +96,10 @@ func inIndex(sessionRef string, records []record) bool {
 	return !slices.ContainsFunc(records, func(r record) bool { return hasContent([]record{r}) && (r.ID == "" || !removed[r.ID]) })
 }
 
-// entireState is what is read of Entire's own state for a session. That is not
-// part of the protocol. If it changes, this only means that transcripts are kept
-// for unsavedTranscriptAge.
+// entireState reads optional data from Entire's own state. Missing fields
+// disable recovery of undelivered stops and limit transcript cleanup.
 type entireState struct {
+	Phase string `json:"phase"`
 	// CheckpointTranscriptSize and CheckpointTranscriptStart are the bytes and
 	// lines of the transcript that checkpoints have.
 	CheckpointTranscriptSize  int64 `json:"checkpoint_transcript_size"`
@@ -426,7 +426,7 @@ func removeSavedSessions(dir string) error {
 	unsaved := map[string]bool{}
 	for _, entry := range entries {
 		ext := filepath.Ext(entry.Name())
-		if !entry.Type().IsRegular() || ext != transcriptExt && ext != eventsExt && ext != indexExt {
+		if !entry.Type().IsRegular() || ext != transcriptExt && ext != eventsExt && ext != indexExt && ext != turnExt {
 			continue
 		}
 		ref := sibling(filepath.Join(dir, entry.Name()), transcriptExt)
@@ -464,9 +464,6 @@ func removeSavedSessions(dir string) error {
 // and what it knows about the session, so that a commit would no longer save it.
 func uncommittedCopy(sessionRef string) string {
 	state := readEntireState(sessionRef)
-	if len(state.FilesTouched) == 0 {
-		return ""
-	}
 	// The folder may have been renamed since.
 	for _, root := range []string{state.WorktreePath, protocol.RepoRoot()} {
 		if root == "" {
@@ -482,11 +479,28 @@ func uncommittedCopy(sessionRef string) string {
 			continue
 		}
 		records := decodeRecords(data)
-		if start := state.CheckpointTranscriptStart; start >= 0 && start <= len(records) && hasContent(records[start:]) {
+		if start := state.CheckpointTranscriptStart; start >= 0 && start <= len(records) && hasContent(records[start:]) &&
+			(len(state.FilesTouched) > 0 || wroteOutside(root, records[start:])) {
 			return path
 		}
 	}
 	return ""
+}
+
+// The CLI lists changes relative to this worktree. A write to another
+// worktree can leave that list empty. Keep the record in ambiguous cases.
+// Treat paths from the transcript as data and never open their targets.
+func wroteOutside(root string, records []record) bool {
+	for _, name := range modifiedFiles(records) {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(root, name)
+		}
+		rel, err := filepath.Rel(root, name)
+		if err != nil || !filepath.IsLocal(rel) {
+			return true
+		}
+	}
+	return false
 }
 
 // linkBetween reports whether a folder between root and path is a link.
@@ -523,6 +537,17 @@ func removeIfSaved(sessionRef string) bool {
 		return false
 	}
 	defer unlock()
+	// An interrupted turn can still be open with an empty transcript, or
+	// with nothing after the last checkpoint. Recover only the messages
+	// owned by this turn, using the same ownership rules as a commit.
+	if info, err := os.Lstat(sibling(sessionRef, turnExt)); err == nil && info.Mode().IsRegular() && !olderThan(info.ModTime(), unsavedTranscriptAge) {
+		if t := readTurn(sessionRef); t != nil && t.Open {
+			stored, err := sessionIsStored(sessionIDFromRef(sessionRef))
+			if err != nil || (stored && syncOpenTurn(sessionRef) != nil) {
+				return false
+			}
+		}
+	}
 	if err := expireTurns(sessionRef, false); err != nil {
 		return false
 	}

@@ -346,6 +346,21 @@ func TestPrepareTranscript_Failures(t *testing.T) {
 			t.Errorf("want empty transcript, got %q, %v", data, err)
 		}
 	})
+	t.Run("unavailable store preserves cleared offsets", func(t *testing.T) {
+		newStore(t, dataDir(t), "cli")
+		ref := filepath.Join(t.TempDir(), "gone.jsonl")
+		want := []record{{ID: "old", Role: roleCleared}, {ID: "foreign", Role: roleWithheld}}
+		if err := writeRecords(sibling(ref, indexExt), want); err != nil {
+			t.Fatal(err)
+		}
+		if err := New().PrepareTranscript(ref); !errors.Is(err, errSessionNotFound) {
+			t.Fatalf("err = %v, want errSessionNotFound", err)
+		}
+		got, known, err := knownRecords(ref)
+		if err != nil || !known || !reflect.DeepEqual(got, want) {
+			t.Fatalf("lost prior session boundaries: got %#v known=%t err=%v", got, known, err)
+		}
+	})
 	t.Run("blank restore keeps the transcript", func(t *testing.T) {
 		ref := filepath.Join(t.TempDir(), "s1.jsonl")
 		if err := os.WriteFile(ref, restored, 0o600); err != nil {

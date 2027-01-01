@@ -1807,3 +1807,16 @@ func TestLeaveForLater(t *testing.T) {
 		}
 	}
 }
+
+func TestCapture_FirstToolKeepsOnlyThisInterruptedTurn(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	putChain(t, db, "s1", userMsg("u1", "ask"))
+	ref := c.prompt("s1", "p1", "ask")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "REPLY-HERE"), userMsg("u2", "another"), assistantMsg("a2", "REPLY-ELSEWHERE"))
+	c.send(HookNamePostToolUse, toolPayload("s1", "other", "write", "{}", "{}"))
+	wantText(t, readString(t, ref), nil, []string{"REPLY-HERE", "REPLY-ELSEWHERE"})
+	c.send(HookNamePostToolUse, toolPayload("s1", "p1", "write", "{}", "{}"))
+	wantText(t, readString(t, ref), []string{"REPLY-HERE"}, []string{"REPLY-ELSEWHERE"})
+}
