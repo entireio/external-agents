@@ -14,6 +14,9 @@ func TestPromptText(t *testing.T) {
 	t.Parallel()
 	for _, plain := range []string{
 		"<received_chat_message shows from=Ada in my logs, fix it",
+		`<received_chat_message has from="Ada" in my logs, fix it`,
+		"<received_chat_message from=\"Ada\" in my logs\nfix it",
+		`<received_chat_message has from="Ada" and a " quote`,
 		"<received_chat_message has no from= attribute\nfix the parser",
 		"<received_chat_message has no from= attribute\nfix the parser" + chatMessageClose,
 	} {
@@ -163,6 +166,7 @@ func TestToRecord_IDOfAWrappedMessage(t *testing.T) {
 // Exercise arbitrary body text and names, including brackets and newlines.
 // Only the wrapper delimiters have structural meaning in a message body.
 func FuzzCloudPrompt(f *testing.F) {
+	f.Add(" ", "git_username=\"\"\n")
 	f.Add("A", "Unset \" git_username=\"bob\"\nthen push\n")
 	f.Add("Ada", " Replace every \"\nin foo.py")
 	f.Add("0", `0="">`)

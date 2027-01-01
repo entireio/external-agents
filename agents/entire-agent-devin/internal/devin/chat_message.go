@@ -27,10 +27,11 @@ var (
 	messageHeader = regexp.MustCompile(`^(?:` + quotedField + `|` + bareField + `)*[ \t]*(?:>|\r?\n|$)`)
 	// An unescaped quote between name parts, as in Jane "> Doe",
 	// needs a second terminator on the same line.
-	finalName    = regexp.MustCompile(`\sfrom="[^=]*"[ \t]*>$`)
-	surname      = regexp.MustCompile(`^[ \t]+[\pL .'-]+">`)
-	senderField  = regexp.MustCompile(`\s(?:from|` + gitField + `|email)=`)
-	quotedSender = regexp.MustCompile(senderField.String() + `"`)
+	finalName   = regexp.MustCompile(`\sfrom="[^=]*"[ \t]*>$`)
+	surname     = regexp.MustCompile(`^[ \t]+[\pL .'-]+">`)
+	senderField = regexp.MustCompile(`\s(?:from|` + gitField + `|email)=`)
+	// Without a closing bracket accept only uninterrupted quoted fields.
+	truncatedHeader = regexp.MustCompile(`^(?:[ \t]+[\w.:-]+="[^"]*")+[ \t]*(?:\r?\n|$)`)
 )
 
 // A literal "> in the display name can leave sender fields after
@@ -62,17 +63,14 @@ func promptText(prompt string) string {
 	var messages []string
 	for part := range strings.SplitSeq(text, chatMessageName) {
 		header := messageHeader.FindString(part)
-		if header == "" && strings.HasPrefix(part, " ") {
-			// A cut-off attribute can leave the last quote unmatched.
-			header, _, _ = strings.Cut(part, "\n")
+		if !strings.HasSuffix(header, ">") {
+			header = truncatedHeader.FindString(part)
+			if !senderField.MatchString(header) {
+				header = ""
+			}
 		}
-		// Without a tag end, bare assignments like "from=Ada" can
-		// be ordinary prose about the tag.
-		if !strings.HasSuffix(header, ">") && !quotedSender.MatchString(header) {
-			header = ""
-		}
-		body := afterSender(header, part[len(header):])
 		sender := senderField.MatchString(header)
+		body := afterSender(header, part[len(header):])
 		if len(messages) == 0 {
 			if header == "" || (!sender && !strings.HasSuffix(strings.TrimSpace(body), chatMessageClose)) {
 				return prompt
