@@ -718,3 +718,51 @@ func (c *capture) entireState(sessionID, filesTouched string, start int) {
 		c.t.Fatal(err)
 	}
 }
+
+func TestUninstallHooks_RecoverOpenTurnFromStore(t *testing.T) {
+	db := newStore(t, dataDir(t), "cli")
+	c := newRepo(t)
+	c.hook(HookNameSessionStart, "s1", "")
+	ref := c.hook(HookNameUserPromptSubmit, "s1", "ask")
+	putChain(t, db, "s1", userMsg("u1", "ask"), assistantMsg("a1", "OUR-REPLY"), userMsg("u2", "unrelated"), assistantMsg("a2", "OTHER-REPLY"))
+	if err := New().UninstallHooks(); err == nil || !strings.Contains(err.Error(), "(s1)") {
+		t.Fatalf("error = %v, want a warning naming the interrupted session", err)
+	}
+	data, err := os.ReadFile(ref)
+	if err != nil || !strings.Contains(string(data), "OUR-REPLY") || strings.Contains(string(data), "OTHER-REPLY") {
+		t.Fatalf("expected only our interrupted turn: %s, %v", data, err)
+	}
+}
+
+func TestWritesOutsideWorktree(t *testing.T) {
+	root := newRepo(t).repo
+	git(t, root, "commit", "-q", "--allow-empty", "-m", "initial")
+	other := filepath.Join(t.TempDir(), "other worktree")
+	git(t, root, "worktree", "add", "-q", other, "-b", "linked")
+	relative, err := filepath.Rel(root, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"here.txt":                                false,
+		filepath.Join(root, "nested", "file"):     false,
+		filepath.Join(relative, "dirty"):          true,
+		filepath.Join(other, "dirty"):             true,
+		filepath.Join(other+"-two", "scratch.py"): false,
+		filepath.Join(t.TempDir(), "notes.py"):    false,
+	} {
+		if got := wroteOutside(root, []record{{Files: []string{name}}}); got != want {
+			t.Errorf("wroteOutside(%q, %q) = %t, want %t", root, name, got, want)
+		}
+	}
+	for alias, dir := range map[string]string{"current": root, "linked": other} {
+		path := filepath.Join(t.TempDir(), alias)
+		if err := os.Symlink(dir, path); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		got := wroteOutside(root, []record{{Files: []string{filepath.Join(path, "removed", "file")}}})
+		if got != (dir == other) {
+			t.Errorf("write through %s symlink classified as linked = %t", alias, got)
+		}
+	}
+}

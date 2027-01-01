@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -336,6 +338,70 @@ func TestLockSession_StaleLockIsTaken(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Errorf("lock left behind: %v", err)
+	}
+}
+
+func TestLockSession_StalledOwnerLeavesTheNextLockAlone(t *testing.T) {
+	if runtime.GOOS == osWindows {
+		t.Skip("Windows does not allow replacing a lock held open by another hook")
+	}
+	ref := filepath.Join(t.TempDir(), "s1.jsonl")
+	release, ok := lockSession(ref, 0)
+	if !ok {
+		t.Fatal("first hook did not acquire the lock")
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(sibling(ref, lockExt), old, old); err != nil {
+		release()
+		t.Fatal(err)
+	}
+	next, ok := lockSession(ref, time.Second)
+	release()
+	if !ok {
+		t.Fatal("second hook did not reclaim the stale lock")
+	}
+	defer next()
+	if third, acquired := lockSession(ref, 0); acquired {
+		third()
+		t.Fatal("first hook removed the second hook's lock")
+	}
+}
+
+func TestHookCapture_RetryStopWhileEntireIsActive(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	ref := c.prompt("s1", "p1", "first")
+	stop := stopPayload("s1", "p1", "done")
+	c.send(HookNameStop, stop)
+	if err := os.MkdirAll(entireStateDir(ref), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	retry := func(phase string, wantEnd bool) {
+		t.Helper()
+		if err := os.WriteFile(entireStatePath(ref), fmt.Appendf(nil, `{"phase":%q}`, phase), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		event, err := New().ParseHook(HookNameStop, []byte(stop))
+		if err != nil || (event != nil) != wantEnd || event != nil && event.Type != eventTurnEnd {
+			t.Fatalf("phase %s: event = %+v, %v, want turn end = %t", phase, event, err, wantEnd)
+		}
+	}
+	retry("active", false) // The first caller is still delivering the event.
+	caller := exec.Command("git", "--version")
+	if err := caller.Run(); err != nil {
+		t.Fatal(err)
+	}
+	previous := readTurn(ref)
+	previous.StopPID = caller.Process.Pid
+	if err := writeTurn(ref, *previous); err != nil {
+		t.Fatal(err)
+	}
+	retry("active", true)
+	retry("idle", false)
+	c.prompt("s1", "p2", "next")
+	retry("active", false)
+	if n := strings.Count(visible(t, readString(t, ref)), "done"); n != 1 {
+		t.Errorf("the reply is there %d times", n)
 	}
 }
 
@@ -1173,6 +1239,60 @@ func TestDropEvents_KeepsAPromptFromJustNow(t *testing.T) {
 		if hasEvents(ref) != want {
 			t.Errorf("events of a prompt %v ago are kept: %t", by, !want)
 		}
+	}
+}
+
+func TestHookCapture_FirstCloudExecStartsBeforeCommit(t *testing.T) {
+	dataDir(t)
+	c := newRepo(t)
+	const id = "devin-0123456789abcdef0123456789abcdef"
+	ref := c.hook(HookNameSessionStart, id, "")
+	pre := func(session, prompt, tool string) *protocol.EventJSON {
+		t.Helper()
+		input := fmt.Appendf(nil, `{"session_id":%q,"prompt_id":%q,"tool_name":%q,"tool_input":{"command":"proposed-command"}}`, session, prompt, tool)
+		event, err := New().ParseHook(HookNamePreToolUse, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event
+	}
+	if pre("local-session", "p1", "exec") != nil || pre(id, "", "exec") != nil || pre(id, "p1", "read") != nil {
+		t.Fatal("unexpected turn start outside a cloud exec with a prompt ID")
+	}
+	release, ok := lockStart(ref, "p1")
+	if !ok {
+		t.Fatal("could not simulate a concurrent turn start")
+	}
+	early := pre(id, "p1", "exec")
+	release()
+	if early != nil || hasEvents(ref) {
+		t.Fatal("a contending pre-hook started a turn or recorded a proposed command")
+	}
+	event := pre(id, "p1", "exec")
+	wantStartAvailable(t, ref, "p1")
+	if event == nil || event.Type != eventTurnStart || event.Prompt != "" {
+		t.Fatalf("expected a turn before execution, got %+v", event)
+	}
+	if pre(id, "p1", "exec") != nil {
+		t.Fatal("duplicate pre-hook started a second turn")
+	}
+	if copies := c.copies("proposed-command"); len(copies) != 0 {
+		t.Fatalf("recorded a command before execution in %v", copies)
+	}
+	c.send(HookNameUserPromptSubmit, fmt.Sprintf(`{"session_id":%q,"prompt_id":"p1","prompt":"late request"}`, id))
+	c.send(HookNamePostToolUse, toolPayload(id, "p1", "exec", `{"command":"actual-command"}`, `{"success":true,"output":"actual-result"}`))
+	c.send(HookNameStop, stopPayload(id, "p1", "complete"))
+	if err := New().PrepareTranscript(event.SessionRef); err != nil {
+		t.Fatal(err)
+	}
+	got := readString(t, event.SessionRef)
+	for _, want := range []string{"late request", "actual-command", "actual-result"} {
+		if strings.Count(got, want) != 1 {
+			t.Errorf("expected %q once in transcript:\n%s", want, got)
+		}
+	}
+	if pre(id, "p1", "exec") != nil {
+		t.Fatal("delayed pre-hook reopened a completed turn")
 	}
 }
 

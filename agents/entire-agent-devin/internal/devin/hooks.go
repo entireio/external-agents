@@ -29,6 +29,7 @@ const (
 	HookNameSessionEnd       = "session-end"
 	HookNameStop             = "stop"
 	HookNameUserPromptSubmit = "user-prompt-submit"
+	HookNamePreToolUse       = "pre-tool-use"
 	HookNamePostToolUse      = "post-tool-use"
 )
 
@@ -44,9 +45,15 @@ const (
 var hookEvents = map[string]int{
 	HookNameSessionStart:     eventSessionStart,
 	HookNameUserPromptSubmit: eventTurnStart,
-	HookNameStop:             eventTurnEnd,
-	HookNameSessionEnd:       eventSessionEnd,
+	// Tool hooks only emit an event when handleTurnHook selects one.
+	HookNamePreToolUse:  0,
+	HookNamePostToolUse: 0,
+	HookNameStop:        eventTurnEnd,
+	HookNameSessionEnd:  eventSessionEnd,
 }
+
+// Match the cloud session IDs accepted by Entire's parent-directory hook router.
+var cloudIDPattern = regexp.MustCompile(`^devin-[0-9a-f]{32}$`)
 
 // ParseHook translates a Devin hook payload into a normalized lifecycle
 // event. Devin payloads carry no transcript_path, so SessionRef is derived
@@ -57,7 +64,7 @@ var hookEvents = map[string]int{
 // best-effort here: PrepareTranscript repeats it and reports what went wrong.
 func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, error) {
 	eventType, ok := hookEvents[hookName]
-	if !ok && hookName != HookNamePostToolUse || len(input) == 0 {
+	if !ok || len(input) == 0 {
 		return nil, nil // no lifecycle action (protocol contract)
 	}
 	var raw hookPayload
@@ -70,6 +77,11 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 	}
 	if err := validateSessionID(raw.SessionID); err != nil {
 		return nil, err
+	}
+	// The plugin can signal an exec before it commits. Only hook-backed
+	// cloud turns with a correlation ID can use this early signal.
+	if hookName == HookNamePreToolUse && (raw.ToolName != "exec" || raw.PromptID == "" || !cloudIDPattern.MatchString(raw.SessionID)) {
+		return nil, nil
 	}
 	ref, err := sessionRefForID(raw.SessionID)
 	if err != nil {
@@ -93,7 +105,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		sweepSessions(ref, true)
 		_ = syncBeforeTurn(ref, "")
 		_ = expireTurns(ref, false)
-	case HookNamePostToolUse, HookNameUserPromptSubmit, HookNameStop:
+	case HookNamePreToolUse, HookNamePostToolUse, HookNameUserPromptSubmit, HookNameStop:
 		return handleTurnHook(event, hookName, raw, input, t, locked)
 	case HookNameSessionEnd:
 		// A turn still open was interrupted: it fires no Stop. Entire looks for
@@ -105,7 +117,7 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		if info, err := os.Lstat(closed); err == nil && !olderThan(info.ModTime(), time.Minute) {
 			return nil, nil
 		}
-		if t != nil && t.Open && t.Ended == "" && atomicWriteFile(closed, nil, 0o600) == nil {
+		if t != nil && (t.Open && t.Ended == "" || undeliveredStop(ref, t)) && atomicWriteFile(closed, nil, 0o600) == nil {
 			event.Type, event.Model = eventTurnEnd, latestModel(raw.SessionID)
 		}
 		_ = syncBeforeTurn(ref, "")
@@ -121,9 +133,13 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 	ref, id := event.SessionRef, raw.PromptID
 	// Serialize contenders before reading their state. A previous
 	// contender may have finished since the session lock timed out.
-	if name == HookNameUserPromptSubmit || (name == HookNamePostToolUse && locked && (current == nil || current.PromptID != id)) {
+	tool := name == HookNamePreToolUse || name == HookNamePostToolUse
+	if name == HookNameUserPromptSubmit || (tool && locked && (current == nil || current.PromptID != id)) {
 		release, starting := lockStart(ref, id)
 		if !starting {
+			if name == HookNamePreToolUse {
+				return nil, nil
+			}
 			if name == HookNameUserPromptSubmit {
 				return nil, noteEvent(ref, eventPrompt, raw, input)
 			}
@@ -174,14 +190,26 @@ func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, inp
 			}
 			return nil, fillPrompt(ref, current, raw, input)
 		}
-	case HookNamePostToolUse:
+	case HookNamePreToolUse, HookNamePostToolUse:
+		if name == HookNamePostToolUse && locked && err == nil && retryToolPrompt(event, raw, current, known, history) {
+			return event, nil
+		}
 		canStart := locked && err == nil && !known && id != ""
 		if !canStart || !useHooks(records, raw.SessionID) {
-			return modelUpdate(ref, raw.SessionID, locked, current), noteEvent(ref, eventTool, raw, input)
+			if name == HookNamePreToolUse {
+				return nil, nil
+			}
+			update := modelUpdate(ref, raw.SessionID, locked, current)
+			// An interrupted session may lose its store before SessionEnd.
+			// Save the first tool's store-backed prompt while it is available.
+			if locked && active && current.Ended == "" && current.PromptMessage == "" && !onlyFromHooks(ref, records) {
+				_ = syncOpenTurn(ref)
+			}
+			return update, noteEvent(ref, eventTool, raw, input)
 		}
 	}
 	next := turn{PromptID: id, Recent: history.displaced(current)}
-	return startTurn(event, raw, input, next, len(records) == 0, name == HookNameUserPromptSubmit), nil
+	return startTurn(event, raw, input, next, len(records) == 0, name), nil
 }
 
 // A delayed prompt supplies content without moving the checkpoint boundary.
@@ -196,12 +224,12 @@ func fillPrompt(ref string, current *turn, raw hookPayload, input []byte) error 
 	return syncOpenTurn(ref)
 }
 
-// Both entry points settle the previous turn before recording any new content.
-func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, next turn, empty, promptedByUser bool) *protocol.EventJSON {
+// Settle the previous turn before recording new content.
+func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, next turn, empty bool, hookName string) *protocol.EventJSON {
 	ref := event.SessionRef
 	_ = os.Remove(sibling(ref, closedExt))
 	event.Type, event.Model = eventTurnStart, latestModel(raw.SessionID)
-	if promptedByUser {
+	if hookName == HookNameUserPromptSubmit {
 		event.Prompt = raw.Prompt
 		next.Prompt = hashPrompt(raw.Prompt)
 	} else {
@@ -214,9 +242,11 @@ func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, next tu
 	next.Settled = err == nil || empty && errors.Is(err, errSessionNotFound)
 	_ = writeTurn(ref, next)
 	_ = expireTurns(ref, true)
-	if promptedByUser {
+	switch hookName {
+	case HookNameUserPromptSubmit:
 		_ = noteEvent(ref, eventPrompt, raw, input)
-	} else {
+	case HookNamePostToolUse:
+		// A pre-hook does not establish that a command ran.
 		if err := noteEvent(ref, eventTool, raw, input); err != nil {
 			_ = reportProblem(ref, "a tool call could not be recorded: "+err.Error())
 		}
@@ -260,8 +290,8 @@ func modelUpdate(sessionRef, sessionID string, locked bool, t *turn) *protocol.E
 // endTurn records the turn that just ended and closes it. A turn that could not
 // be recorded stays open for PrepareTranscript to try again, and to report.
 //
-// ended is false when the turn had ended before and nothing has happened since. A
-// turn can end twice: another hook may send Devin back to work.
+// A second Stop can still matter if the CLI died after parse-hook recorded
+// the end but before it handled the event. An idle CLI has already handled it.
 func endTurn(sessionRef, promptID string) (ended bool) {
 	t := readTurn(sessionRef)
 	endedBefore := t != nil && (t.PromptID == promptID || t.EndID == promptID) && (!t.Open || t.Ended != "" && t.EndID == promptID)
@@ -278,10 +308,21 @@ func endTurn(sessionRef, promptID string) (ended bool) {
 	} else {
 		t.Open, t.Ended, t.EndID = true, time.Now().UTC().Format(time.RFC3339Nano), promptID
 	}
-	_ = writeTurn(sessionRef, *t)
 	after, err := os.ReadFile(sessionRef)
 	unchanged := err == nil && beforeErr == nil && bytes.Equal(before, after)
-	return !endedBefore || !unchanged
+	ended = !endedBefore || !unchanged || undeliveredStop(sessionRef, t)
+	if ended {
+		t.StopPID = os.Getppid()
+	}
+	_ = writeTurn(sessionRef, *t)
+	return ended
+}
+
+// A concurrent Stop can see an active CLI while the first one is still
+// delivering the event. Retry only if the earlier caller has exited.
+func undeliveredStop(sessionRef string, t *turn) bool {
+	// Check after observing the exit: an active CLI may finish just before it.
+	return processExited(t.StopPID) && readEntireState(sessionRef).Phase == "active"
 }
 
 // --- Hook installation ---
@@ -388,7 +429,7 @@ func workingHookCommands(verb string) []string {
 // useWindowsHooks reports whether hooks need the Windows form here: on Windows,
 // unless sh works, as Entire's CLI decides for other agents.
 func useWindowsHooks() bool {
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != osWindows {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -47,8 +47,11 @@ func (a *Agent) Info() protocol.InfoResponse {
 			HookNameSessionEnd,
 			HookNameStop,
 			HookNameUserPromptSubmit,
+			HookNamePreToolUse,
 			HookNamePostToolUse,
 		},
+		OversizedToolNoticeHooks: []string{HookNamePostToolUse},
+		CaptureDataDir:           transcriptSubdir,
 		Capabilities: protocol.DeclaredCapabilities{
 			Hooks:              true,
 			TranscriptAnalyzer: true,

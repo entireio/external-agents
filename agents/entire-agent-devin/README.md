@@ -62,7 +62,10 @@ uninstalled first, then within a day run `entire enable --agent devin`, commit, 
 - In Devin's cloud there is no local session store, so the transcript is made from hooks:
   prompts, tool calls with their output, and each turn's last reply. Thinking, the model
   and token counts are missing. Devin may not report the first prompt of a session started
-  on its website. Needs a version of Entire after 0.14.1.
+  on its website. To link a commit made by the very first shell command when that
+  prompt is missing, the plugin must send `PreToolUse` for `exec` with a prompt ID.
+  This fallback has been tested with simulated cloud events. Cloud capture needs
+  a version of Entire after 0.14.1.
 - A subagent's task and report are saved, but not its steps or tokens. Without a local
   store, its tool calls look like the agent's own.
 - Over about 9 MB, the longest outputs and then the oldest messages are shortened, and

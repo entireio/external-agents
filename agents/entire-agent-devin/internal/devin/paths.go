@@ -18,6 +18,8 @@ import (
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
 
+const osWindows = "windows"
+
 // transcriptSubdir holds the transcripts this agent builds from Devin's session
 // store. Devin's own transcripts are not used: it writes them only on exit.
 const transcriptSubdir = "entire-devin"
@@ -30,7 +32,7 @@ func devinDataDirs() ([]string, error) {
 	if moved := os.Getenv("DEVIN_SESSIONS_DIR"); moved != "" {
 		dirs = append(dirs, moved)
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == osWindows {
 		if appData := os.Getenv("APPDATA"); appData != "" {
 			return append(dirs, filepath.Join(appData, "devin")), nil
 		}

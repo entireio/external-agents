@@ -144,10 +144,13 @@ its turn. Store messages lack hook IDs,
 so the live turn keeps hashes of displaced IDs for up to a day to recognize
 late copies. Starting a turn drops expired hashes and IDs already on file.
 
-If the cloud skips `UserPromptSubmit`, the first `PostToolUse` starts the turn.
-A commit made by that call can precede the hook and miss its checkpoint. A late
-prompt fills in the text without starting a second turn. A lone `Stop` records
-the reply and never starts a turn.
+If the cloud skips `UserPromptSubmit`, the plugin can send `PreToolUse` for
+`exec` to `entire hooks devin pre-tool-use`. With a prompt ID this starts
+the turn before a shell command can commit. Only `PostToolUse` supplies a
+completed tool call. Verified with simulated cloud hooks and real Git.
+Without this early hook, the first `PostToolUse` starts the turn and a commit
+inside that call can miss its checkpoint. A late prompt fills in the text
+without starting a second turn. A lone `Stop` records the reply.
 
 **Removal.** At `SessionEnd`, and at `SessionStart` for other sessions, a transcript is
 removed once Entire's own copy or a checkpoint has all of it (`cleanup.go`), or after
@@ -191,7 +194,16 @@ A session no hook has fired for is left alone: it was restored from a checkpoint
 transcript is kept under 9 MB (`size.go`). Later versions state their limit in
 `ENTIRE_MAX_TRANSCRIPT_BYTES`.
 
+The optional protocol v1 `info` field `oversized_tool_notice_hooks` lists only
+`post-tool-use`. For oversized results within its recovery limit, a supporting
+CLI can send the tool identity and an omission notice in place of its input
+and output. Older CLIs ignore the field and keep their existing size limits.
+
 ## Capabilities
+
+The optional `info` field `capture_data_dir` names `entire-devin` under the
+common Git directory. It lets a supporting CLI check for saved session data
+before uninstall, including when only the plugin supplied the hooks.
 
 | Capability | Declared | Why |
 |---|---|---|

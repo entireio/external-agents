@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,10 +98,10 @@ func inIndex(sessionRef string, records []record) bool {
 	return !slices.ContainsFunc(records, func(r record) bool { return hasContent([]record{r}) && (r.ID == "" || !removed[r.ID]) })
 }
 
-// entireState is what is read of Entire's own state for a session. That is not
-// part of the protocol. If it changes, this only means that transcripts are kept
-// for unsavedTranscriptAge.
+// entireState reads optional data from Entire's own state. Missing fields
+// disable recovery of undelivered stops and limit transcript cleanup.
 type entireState struct {
+	Phase string `json:"phase"`
 	// CheckpointTranscriptSize and CheckpointTranscriptStart are the bytes and
 	// lines of the transcript that checkpoints have.
 	CheckpointTranscriptSize  int64 `json:"checkpoint_transcript_size"`
@@ -309,7 +311,11 @@ func sweepSessions(current string, starting bool) {
 			if age > indexAge {
 				_ = os.Remove(path)
 			}
-		default: // a claim, a lock, or a temporary file left by a crash
+		case lockExt:
+			if age > unsavedTranscriptAge {
+				reclaimLock(path)
+			}
+		default: // a claim or a temporary file left by a crash
 			if age > unsavedTranscriptAge {
 				_ = os.Remove(path)
 			}
@@ -404,7 +410,7 @@ func removeSavedSessions(dir string) error {
 	unsaved := map[string]bool{}
 	for _, entry := range entries {
 		ext := filepath.Ext(entry.Name())
-		if !entry.Type().IsRegular() || ext != transcriptExt && ext != eventsExt && ext != indexExt {
+		if !entry.Type().IsRegular() || ext != transcriptExt && ext != eventsExt && ext != indexExt && ext != turnExt {
 			continue
 		}
 		ref := sibling(filepath.Join(dir, entry.Name()), transcriptExt)
@@ -442,9 +448,6 @@ func removeSavedSessions(dir string) error {
 // and what it knows about the session, so that a commit would no longer save it.
 func uncommittedCopy(sessionRef string) string {
 	state := readEntireState(sessionRef)
-	if len(state.FilesTouched) == 0 {
-		return ""
-	}
 	// The folder may have been renamed since.
 	for _, root := range []string{state.WorktreePath, protocol.RepoRoot()} {
 		if root == "" {
@@ -460,11 +463,99 @@ func uncommittedCopy(sessionRef string) string {
 			continue
 		}
 		records := decodeRecords(data)
-		if start := state.CheckpointTranscriptStart; start >= 0 && start <= len(records) && hasContent(records[start:]) {
+		if start := state.CheckpointTranscriptStart; start >= 0 && start <= len(records) && hasContent(records[start:]) &&
+			(len(state.FilesTouched) > 0 || wroteOutside(root, records[start:])) {
 			return path
 		}
 	}
 	return ""
+}
+
+// The CLI lists changes relative to this worktree. A write to a linked
+// worktree can leave that list empty. Scratch files elsewhere do not count.
+// Resolve directory aliases using metadata only, never read file contents.
+func wroteOutside(root string, records []record) bool {
+	files := modifiedFiles(records)
+	if len(files) == 0 {
+		return false
+	}
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return true // keep the transcript if ownership cannot be determined
+	}
+	separator := "\x00"
+	cmd := exec.Command("git", "worktree", "list", "--porcelain", "-z")
+	cmd.Dir, cmd.Env = root, envWithoutGitDir()
+	out, err := cmd.Output()
+	// Git before 2.36 rejects -z with a usage error. Keep all other failures
+	// conservative so uninstall cannot discard a linked worktree's edits.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 129 {
+		separator = "\n"
+		cmd = exec.Command("git", "worktree", "list", "--porcelain")
+		cmd.Dir, cmd.Env = root, envWithoutGitDir()
+		out, err = cmd.Output()
+	}
+	if err != nil {
+		return true
+	}
+	var linked []string
+	for field := range strings.SplitSeq(string(out), separator) {
+		dir, ok := strings.CutPrefix(field, "worktree ")
+		if !ok {
+			continue
+		}
+		if separator == "\n" && strings.HasPrefix(dir, `"`) {
+			dir, err = strconv.Unquote(dir)
+			if err != nil {
+				return true
+			}
+		}
+		resolved, err := resolveWritePath(filepath.FromSlash(dir))
+		if err != nil {
+			return true
+		}
+		if resolved != base {
+			linked = append(linked, resolved)
+		}
+	}
+	if len(linked) == 0 {
+		return false
+	}
+	for _, name := range files {
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(root, name)
+		}
+		resolved, err := resolveWritePath(name)
+		if err != nil {
+			return true
+		}
+		here, hereErr := filepath.Rel(base, resolved)
+		for _, dir := range linked {
+			if hereErr == nil && filepath.IsLocal(here) && len(dir) < len(base) {
+				continue // the current worktree is nested in this one
+			}
+			if rel, err := filepath.Rel(dir, resolved); err == nil && filepath.IsLocal(rel) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A tool may have deleted a file since it wrote it. Resolve the nearest
+// existing ancestor to avoid losing a worktree path through a symlink.
+func resolveWritePath(path string) (string, error) {
+	for dir := path; ; dir = filepath.Dir(dir) {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			rest, err := filepath.Rel(dir, path)
+			return filepath.Join(resolved, rest), err
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
+			return "", err
+		}
+	}
 }
 
 // linkBetween reports whether a folder between root and path is a link.
@@ -501,6 +592,17 @@ func removeIfSaved(sessionRef string) bool {
 		return false
 	}
 	defer unlock()
+	// An interrupted turn can still be open with an empty transcript, or
+	// with nothing after the last checkpoint. Recover only the messages
+	// owned by this turn, using the same ownership rules as a commit.
+	if info, err := os.Lstat(sibling(sessionRef, turnExt)); err == nil && info.Mode().IsRegular() && !olderThan(info.ModTime(), unsavedTranscriptAge) {
+		if t := readTurn(sessionRef); t != nil && t.Open {
+			stored, err := sessionIsStored(sessionIDFromRef(sessionRef))
+			if err != nil || (stored && syncOpenTurn(sessionRef) != nil) {
+				return false
+			}
+		}
+	}
 	if err := expireTurns(sessionRef, false); err != nil {
 		return false
 	}
