@@ -615,7 +615,7 @@ func TestUninstallHooks_RemovesTheFileItCreated(t *testing.T) {
 // does the same with every version.
 func TestHookCommand_SilentWhenEntireCrashes(t *testing.T) {
 	bash, err := exec.LookPath("bash")
-	if err != nil || runtime.GOOS == "windows" {
+	if err != nil || runtime.GOOS == osWindows {
 		t.Skip("needs bash")
 	}
 	bin := t.TempDir()

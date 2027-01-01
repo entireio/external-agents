@@ -333,7 +333,7 @@ func undeliveredStop(sessionRef string, t *turn) bool {
 		if !errors.Is(err, os.ErrProcessDone) {
 			return false
 		}
-	} else if runtime.GOOS != "windows" || errors.Is(err, os.ErrPermission) {
+	} else if runtime.GOOS != osWindows || errors.Is(err, os.ErrPermission) {
 		return false
 	}
 	// Check after observing the exit: an active CLI may finish just before it.
@@ -444,7 +444,7 @@ func workingHookCommands(verb string) []string {
 // useWindowsHooks reports whether hooks need the Windows form here: on Windows,
 // unless sh works, as Entire's CLI decides for other agents.
 func useWindowsHooks() bool {
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != osWindows {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

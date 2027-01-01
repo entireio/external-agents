@@ -342,7 +342,7 @@ func TestLockSession_StaleLockIsTaken(t *testing.T) {
 }
 
 func TestLockSession_StalledOwnerLeavesTheNextLockAlone(t *testing.T) {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == osWindows {
 		t.Skip("Windows does not allow replacing a lock held open by another hook")
 	}
 	ref := filepath.Join(t.TempDir(), "s1.jsonl")

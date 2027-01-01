@@ -63,7 +63,7 @@ func TestVerifiedFirstWrite(t *testing.T) {
 }
 
 func TestLockSession_DeadOwnerCanBeRetried(t *testing.T) {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == osWindows {
 		t.Skip("Signal 0 is unavailable on Windows")
 	}
 	ref := filepath.Join(t.TempDir(), "s1.jsonl")
