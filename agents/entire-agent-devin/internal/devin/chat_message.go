@@ -15,11 +15,9 @@ const (
 // Only recognized cloud fields continue a header across a newline.
 // Otherwise a shell assignment after a truncated header becomes metadata.
 const (
-	fieldName = `[^\s"=<>]+`
-	gitField  = `git_(?:username|author_email)`
-	// A literal "> inside a name may precede the Git fields.
-	nameTail    = `[ \t]*>[^"\n]*"\s+` + gitField + `="[^"]*"`
-	displayName = `from="(?s:.*?)"(?:` + nameTail + `)?`
+	fieldName   = `[^\s"=<>]+`
+	gitField    = `git_(?:username|author_email)`
+	displayName = `from="(?s:.*?)"`
 	cloudField  = `(?:` + gitField + `|email|source|message_id|sent_at)`
 	quotedField = `(?:\s+` + displayName + `|(?:[ \t]+` + fieldName + `|\s+` + cloudField + `)="[^"]*")`
 	bareField   = `[ \t]+` + fieldName + `(?:=[^\s"<>]*)?`
@@ -29,9 +27,31 @@ var (
 	messageHeader = regexp.MustCompile(`^(?:` + quotedField + `|` + bareField + `)*[ \t]*(?:>|\r?\n|$)`)
 	// An unescaped quote between name parts, as in Jane "> Doe",
 	// needs a second terminator on the same line.
+	finalName   = regexp.MustCompile(`\sfrom="[^=]*"[ \t]*>$`)
 	surname     = regexp.MustCompile(`^[ \t]+[\pL .'-]+">`)
 	senderField = regexp.MustCompile(`\s(?:from|` + gitField + `|email)=`)
 )
+
+// A literal "> in the display name can leave sender fields after
+// the apparent end. Only consume a complete continuation on this line.
+func afterSender(header, body string) string {
+	if !finalName.MatchString(header) {
+		return body
+	}
+	if strings.HasSuffix(header, ` ">`) {
+		if rest := surname.FindString(body); rest != "" {
+			return body[len(rest):]
+		}
+	}
+	before, fields, ok := strings.Cut(body, `"`)
+	if !ok || strings.ContainsAny(before, "\r\n") || !strings.HasPrefix(fields, " git_") {
+		return body
+	}
+	if tail := messageHeader.FindString(fields); strings.HasSuffix(tail, `">`) && !strings.ContainsAny(tail, "\r\n") && senderField.MatchString(tail) {
+		return fields[len(tail):]
+	}
+	return body
+}
 
 func promptText(prompt string) string {
 	text, wrapped := strings.CutPrefix(strings.TrimSpace(prompt), chatMessageName)
@@ -45,10 +65,7 @@ func promptText(prompt string) string {
 			// A cut-off attribute can leave the last quote unmatched.
 			header, _, _ = strings.Cut(part, "\n")
 		}
-		body := part[len(header):]
-		if strings.HasSuffix(header, ` ">`) && strings.Contains(header, ` from="`) {
-			body = body[len(surname.FindString(body)):]
-		}
+		body := afterSender(header, part[len(header):])
 		sender := senderField.MatchString(header)
 		if len(messages) == 0 {
 			if header == "" || (!sender && !strings.HasSuffix(strings.TrimSpace(body), chatMessageClose)) {
@@ -59,7 +76,7 @@ func promptText(prompt string) string {
 			prev, closed := strings.CutSuffix(strings.TrimSpace(messages[last]), chatMessageClose)
 			// An inner example has both its own close and the outer close.
 			quoted := strings.Count(body, chatMessageClose) > 1
-			inline := !strings.HasSuffix(messages[last], "\n") && !strings.Contains(header, "from=")
+			inline := messages[last] != "" && !strings.HasSuffix(strings.TrimRight(messages[last], " \t"), "\n")
 			if header == "" || (!closed && (!sender || quoted || inline)) {
 				messages[last] += chatMessageName + part
 				continue

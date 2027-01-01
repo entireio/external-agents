@@ -13,6 +13,7 @@ const testChatTag = `<received_chat_message from="Ada" git_username="ada" git_au
 func TestPromptText(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ in, want string }{
+		"inline sender":             {testChatTag + `please handle <received_chat_message from="x"> tags` + chatMessageClose, `please handle <received_chat_message from="x"> tags`},
 		"literal pair":              {`<received_chat_message> is the tag. Why does </received_chat_message> show up?`, `<received_chat_message> is the tag. Why does </received_chat_message> show up?`},
 		"reordered sender":          {`<received_chat_message git_username="jd" from="Jane "> Doe">fix` + chatMessageClose, "fix"},
 		"wrapped attributes":        {"<received_chat_message from=\"Jane\"\ngit_author_email=\"j@x.com\">\nfix\n" + chatMessageClose, "fix"},
@@ -153,6 +154,7 @@ func TestToRecord_IDOfAWrappedMessage(t *testing.T) {
 // Exercise arbitrary body text and names, including brackets and newlines.
 // Only the wrapper delimiters have structural meaning in a message body.
 func FuzzCloudPrompt(f *testing.F) {
+	f.Add("A", "Unset \" git_username=\"bob\"\nthen push\n")
 	f.Add("Ada", " Replace every \"\nin foo.py")
 	f.Add("0", `0="">`)
 	f.Add("Ada > B", "fix this\n\nthen test")
