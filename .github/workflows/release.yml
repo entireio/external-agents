@@ -1,7 +1,8 @@
 name: Release
 
-# Push a tag such as v0.1.0 on main to start this. It prepares a draft, and
-# nothing can be downloaded until someone publishes that draft.
+# Releases this repository's agents together. Push a tag such as v0.1.0 on main to
+# start it. It prepares a draft, and nothing can be downloaded until someone
+# publishes that draft.
 on:
   push:
     tags:
@@ -27,7 +28,7 @@ jobs:
           cache: false
 
       - name: Build
-        run: agents/entire-agent-devin/scripts/release.sh "$RUNNER_TEMP/dist"
+        run: mise-tasks/release "$RUNNER_TEMP/dist" entire-agent-devin # add other agents here
 
       - name: Create a draft release
         env:
