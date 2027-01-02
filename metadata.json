@@ -1,0 +1,55 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a.0.20261231225947-46863be9bcd1",
+  "checkpoint_id": "01MB9VRQV18Z99XRD8N0DSDWVY",
+  "strategy": "manual-commit",
+  "branch": "devin-cloud-recording",
+  "checkpoints_count": 2,
+  "files_touched": [
+    ".github/workflows/ci.yml",
+    "agents/entire-agent-devin/AGENT.md",
+    "agents/entire-agent-devin/README.md",
+    "agents/entire-agent-devin/internal/devin/agent.go",
+    "agents/entire-agent-devin/internal/devin/chat_message.go",
+    "agents/entire-agent-devin/internal/devin/chat_message_test.go",
+    "agents/entire-agent-devin/internal/devin/cloud.go",
+    "agents/entire-agent-devin/internal/devin/cloud_test.go",
+    "agents/entire-agent-devin/internal/devin/hooks.go",
+    "agents/entire-agent-devin/internal/devin/lock_unix.go",
+    "agents/entire-agent-devin/internal/devin/lock_windows.go",
+    "agents/entire-agent-devin/internal/devin/paths.go",
+    "agents/entire-agent-devin/internal/devin/transcript.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 162694,
+    "cache_read_tokens": 4945434,
+    "output_tokens": 36072,
+    "api_call_count": 18
+  },
+  "redaction": {
+    "replacements": 175,
+    "layers": {
+      "betterleaks": 38,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 13,
+      "credentialed_uri": 2,
+      "entropy": 148,
+      "key_context": 0,
+      "provider_token": 4,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "55d7cf41592550af1b7278fc76da5bc685ec9a8f"
+  ]
+}
