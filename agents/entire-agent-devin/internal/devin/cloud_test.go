@@ -204,6 +204,41 @@ func TestCloud_ToolEndsInTheNextTurn(t *testing.T) {
 	}, []int{0, eventTurnEnd})
 }
 
+// A command that was started in the background can end after the reply. That is no work
+// that a Stop will end, and it does not hide that the turn has ended.
+func TestCloud_CommandEndsAfterTheReply(t *testing.T) {
+	const again = "[Entire] Devin went on working after this reply."
+	late := func(t *testing.T, promptID string) int {
+		t.Helper()
+		return send(t, HookNamePostToolUse, promptID, toolFields("exec", `{}`, "finished"))
+	}
+	for name, from := range map[string]string{"of this turn": "p2", "of the turn before": "p1"} {
+		t.Run(name, func(t *testing.T) {
+			ref := cloudRepo(t)
+			send(t, HookNameUserPromptSubmit, "p1", promptField("first"))
+			send(t, HookNameStop, "p1", replyField("started"))
+			send(t, HookNameUserPromptSubmit, "p2", promptField("second"))
+			wantTypes(t, []int{
+				send(t, HookNameStop, "p2", replyField("done")),
+				late(t, from),
+				send(t, HookNameStop, "p2", replyField("done")), // a late copy
+				send(t, HookNamePreToolUse, "p2", `,"tool_name":"exec"`),
+				send(t, HookNameStop, "p2", replyField("more")),
+			}, []int{eventTurnEnd, 0, 0, eventTurnStart, eventTurnEnd})
+			wantTexts(t, prepared(t, ref), "first", "started", "second", "done", "exec", "finished", again, "more")
+		})
+		t.Run(name+", then only words", func(t *testing.T) {
+			ref := cloudRepo(t)
+			send(t, HookNameUserPromptSubmit, "p1", promptField("first"))
+			send(t, HookNameStop, "p1", replyField("started"))
+			send(t, HookNameUserPromptSubmit, "p2", promptField("second"))
+			send(t, HookNameStop, "p2", replyField("done"))
+			wantTypes(t, []int{late(t, from), send(t, HookNameStop, "p2", replyField("more"))}, []int{0, eventTurnEnd})
+			wantTexts(t, prepared(t, ref), "first", "started", "second", "done", "exec", "finished", "more")
+		})
+	}
+}
+
 // Entire's hooks can be installed twice, by the plugin and in the repository.
 func TestCloud_EveryHookTwice(t *testing.T) {
 	ref := cloudRepo(t)
@@ -237,9 +272,9 @@ func TestCloud_TurnEndsAgain(t *testing.T) {
 	send(t, HookNameUserPromptSubmit, "p1", promptField("ask"))
 	wantTypes(t, []int{
 		send(t, HookNameStop, "p1", replyField("done")),
-		send(t, HookNamePostToolUse, "p1", toolFields("exec", `{}`, "more")),
+		send(t, HookNamePostToolUse, "p1", toolFields("read", `{}`, "more")),
 		send(t, HookNameStop, "p1", replyField("done")),
-		send(t, HookNamePostToolUse, "p1", toolFields("exec", `{}`, "more")), // a late copy
+		send(t, HookNamePostToolUse, "p1", toolFields("read", `{}`, "more")), // a late copy
 		send(t, HookNameStop, "p1", replyField("done")),                      // and another
 		send(t, HookNamePreToolUse, "p1", `,"tool_name":"exec"`),
 		send(t, HookNamePostToolUse, "p1", toolFields("exec", `{}`, "even more")),
@@ -247,7 +282,7 @@ func TestCloud_TurnEndsAgain(t *testing.T) {
 		send(t, HookNameStop, "p1", replyField("only words")),
 	}, []int{eventTurnEnd, eventTurnStart, eventTurnEnd, 0, 0, eventTurnStart, 0, eventTurnEnd, eventTurnEnd})
 	const again = "[Entire] Devin went on working after this reply."
-	wantTexts(t, prepared(t, ref), "ask", "done", again, "exec", "more", "done", again, "exec", "even more", "done", "only words")
+	wantTexts(t, prepared(t, ref), "ask", "done", again, "read", "more", "done", again, "exec", "even more", "done", "only words")
 }
 
 // Entire takes the turn's position after the hook that starts it. By then another hook

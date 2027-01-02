@@ -178,20 +178,21 @@ func turnPrefix(promptID string) string {
 	return "hook-" + hash(promptID) + "-"
 }
 
-// last returns the ID of the turn's last record without its prefix, or "" if the
-// turn has not begun.
-func (t *cloudTranscript) last(promptID string) string {
+// last returns the ID of the last record with this prefix, without the prefix, or ""
+// if there is none. Tools do not count: one that runs in the background can report
+// after the reply, or in a later turn.
+func (t *cloudTranscript) last(prefix string) string {
 	for _, r := range slices.Backward(t.records) {
-		if name, ok := strings.CutPrefix(r.ID, turnPrefix(promptID)); ok {
+		if name, ok := strings.CutPrefix(r.ID, prefix); ok && len(r.ToolCalls) == 0 && r.Role != roleTool {
 			return name
 		}
 	}
 	return ""
 }
 
-// ended reports whether the turn's reply is the last thing in the transcript.
+// ended reports whether the turn's reply is the last thing that was said.
 func (t *cloudTranscript) ended(promptID string) bool {
-	return len(t.records) > 0 && strings.HasPrefix(t.records[len(t.records)-1].ID, turnPrefix(promptID)+"reply-")
+	return strings.HasPrefix(t.last(""), turnPrefix(promptID)+"reply-")
 }
 
 // resume starts a turn again. Another hook can send Devin back to work after its reply,
@@ -206,7 +207,7 @@ func (t *cloudTranscript) resume(promptID string, records ...record) (eventType 
 func (t *cloudTranscript) prompt(promptID, text string) (eventType int, err error) {
 	r := newRecord(promptID, "prompt", roleUser)
 	r.Text = t.shorten(text)
-	if t.last(promptID) == "" {
+	if t.last(turnPrefix(promptID)) == "" {
 		return t.start(r)
 	}
 	return 0, t.wait(r)
@@ -218,7 +219,7 @@ func (t *cloudTranscript) toolStarting(promptID string) (eventType int, err erro
 	if t.ended(promptID) {
 		return t.resume(promptID)
 	}
-	if t.last(promptID) != "" {
+	if t.last(turnPrefix(promptID)) != "" {
 		return 0, nil
 	}
 	return t.start(missingPrompt(promptID))
@@ -232,10 +233,12 @@ func (t *cloudTranscript) tool(hook cloudHook, payload []byte) (eventType int, e
 	if t.size > full10MB && len(records[1].Files) == 0 {
 		records = nil
 	}
-	if t.ended(hook.PromptID) {
+	// A command that Devin starts after its reply resumes the turn in toolStarting, so
+	// this one ran in the background.
+	if t.ended(hook.PromptID) && hook.ToolName != "exec" {
 		return t.resume(hook.PromptID, records...)
 	}
-	if t.last(hook.PromptID) == "" {
+	if t.last(turnPrefix(hook.PromptID)) == "" {
 		return t.start(append([]record{missingPrompt(hook.PromptID)}, records...)...)
 	}
 	return 0, t.wait(records...)
@@ -244,7 +247,7 @@ func (t *cloudTranscript) tool(hook cloudHook, payload []byte) (eventType int, e
 // stop ends the turn. Devin reports that again, with another reply or after more tool
 // calls, if another hook sent it back to work.
 func (t *cloudTranscript) stop(promptID, reply string) (eventType int, err error) {
-	last := t.last(promptID)
+	last := t.last(turnPrefix(promptID))
 	if last == "" {
 		t.add(missingPrompt(promptID))
 	}

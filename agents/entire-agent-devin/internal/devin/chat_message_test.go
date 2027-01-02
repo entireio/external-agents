@@ -35,6 +35,9 @@ func TestPromptText_HidesWhatMayNameTheSender(t *testing.T) {
 	for name, in := range map[string]string{
 		"cut in the tag":               testChatTag[:60],
 		"text before the tag":          "attached: a.png\n" + testChatTag + "fix it" + chatTagClose,
+		"text before, bracket in name": `note <received_chat_message from="A > B"` + email + `>fix it` + chatTagClose,
+		"text before, without email":   `note <received_chat_message from="Ada" git_username="ada">fix it` + chatTagClose,
+		"text before, field unset":     `note <received_chat_message verified git_username="ada">fix it` + chatTagClose,
 		"values without quotes":        `<received_chat_message from=Ada email=ada@example.com>fix it`,
 		"closed, without quotes":       `<received_chat_message from=Ada email=ada@example.com>fix it` + chatTagClose,
 		"field without a value":        `<received_chat_message verified` + email + `>fix it`,
