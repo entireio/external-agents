@@ -41,8 +41,8 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
 - Devin's experimental `DEVIN_SESSION_STORE=files` mode is not supported.
 - Devin also runs Claude Code hooks from `.claude/` and `~/.claude/`. Sessions
   are still credited to Devin when this agent is enabled, but if Entire's Claude
-  Code hooks are also installed, each prompt is stored
-  twice in the checkpoint's `prompt.txt`.
+  Code hooks are also installed, Entire up to 0.14.1 stores each prompt twice in the
+  checkpoint's `prompt.txt`.
 
 ## Tests
 
