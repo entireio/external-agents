@@ -10,6 +10,8 @@ session exits. See [AGENT.md](AGENT.md) for how that works.
 
 ## Setup
 
+With Entire's Devin plugin, `/entire:setup` installs this agent. To build it yourself:
+
 ```bash
 cd agents/entire-agent-devin
 mise run build
@@ -49,3 +51,9 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
 `mise run test` runs unit tests against a scrubbed real session.
 `scripts/verify-devin.sh` captures fresh hook payloads and session rows from a
 logged-in `devin`; use it after a Devin upgrade.
+
+## Release
+
+Push a tag such as `v0.1.0` on `main`. The Release workflow builds the archives for
+Linux and macOS and prepares a draft. Publish the draft to make them available: Entire's
+Devin plugin installs the latest published release.
