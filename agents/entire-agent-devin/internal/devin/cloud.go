@@ -22,8 +22,10 @@ const (
 	maxCloudText = 64 << 10
 	// Entire refuses a transcript of more than 10 MB, and then saves nothing. Above
 	// nearlyFull, no more than a note is kept of a text longer than that note.
+	// Above full10MB, only calls that changed a file are kept.
 	nearlyFull     = 8 << 20
 	nearlyFullText = 200
+	full10MB       = 9 << 20
 )
 
 // cloudSession matches the IDs of Devin's cloud sessions. Local ones are words.
@@ -187,6 +189,19 @@ func (t *cloudTranscript) last(promptID string) string {
 	return ""
 }
 
+// ended reports whether the turn's reply is the last thing in the transcript.
+func (t *cloudTranscript) ended(promptID string) bool {
+	return len(t.records) > 0 && strings.HasPrefix(t.records[len(t.records)-1].ID, turnPrefix(promptID)+"reply-")
+}
+
+// resume starts a turn again. Another hook can send Devin back to work after its reply,
+// and Entire links commits only during a turn.
+func (t *cloudTranscript) resume(promptID string, records ...record) (eventType int, err error) {
+	r := newRecord(promptID, fmt.Sprint("again-", len(t.records)), roleAssistant)
+	r.Text = "[Entire] Devin went on working after this reply."
+	return t.start(append([]record{r}, records...)...)
+}
+
 // prompt starts a turn. If a tool call already did, the prompt only comes late.
 func (t *cloudTranscript) prompt(promptID, text string) (eventType int, err error) {
 	r := newRecord(promptID, "prompt", roleUser)
@@ -200,6 +215,9 @@ func (t *cloudTranscript) prompt(promptID, text string) (eventType int, err erro
 // toolStarting starts a turn whose prompt was not reported, as Devin's website does
 // for the first one. Entire links commits only during a turn, and the tool may commit.
 func (t *cloudTranscript) toolStarting(promptID string) (eventType int, err error) {
+	if t.ended(promptID) {
+		return t.resume(promptID)
+	}
 	if t.last(promptID) != "" {
 		return 0, nil
 	}
@@ -208,23 +226,33 @@ func (t *cloudTranscript) toolStarting(promptID string) (eventType int, err erro
 
 func (t *cloudTranscript) tool(hook cloudHook, payload []byte) (eventType int, err error) {
 	records := t.toolRecords(hook, payload)
+	if t.known[records[0].ID] {
+		return 0, nil // a second copy
+	}
+	if t.size > full10MB && len(records[1].Files) == 0 {
+		records = nil
+	}
+	if t.ended(hook.PromptID) {
+		return t.resume(hook.PromptID, records...)
+	}
 	if t.last(hook.PromptID) == "" {
 		return t.start(append([]record{missingPrompt(hook.PromptID)}, records...)...)
 	}
 	return 0, t.wait(records...)
 }
 
-// stop ends the turn. Devin reports that again if another hook sent it back to work.
+// stop ends the turn. Devin reports that again, with another reply or after more tool
+// calls, if another hook sent it back to work.
 func (t *cloudTranscript) stop(promptID, reply string) (eventType int, err error) {
 	last := t.last(promptID)
-	if strings.HasPrefix(last, "reply-") {
-		return 0, nil // a second copy
-	}
 	if last == "" {
 		t.add(missingPrompt(promptID))
 	}
 	r := newRecord(promptID, fmt.Sprint("reply-", len(t.records)), roleAssistant)
 	r.Text = t.shorten(reply)
+	if strings.HasPrefix(last, "reply-") && (!t.ended(promptID) || t.records[len(t.records)-1].Text == r.Text) {
+		return 0, nil // a second copy
+	}
 	t.add(r)
 	return eventTurnEnd, t.save()
 }
@@ -280,6 +308,9 @@ func (t *cloudTranscript) shorten(text string) string {
 		return text
 	}
 	kept := text[:strings.LastIndexByte(text[:limit], '\n')+1]
+	if key := strings.LastIndex(kept, "-----BEGIN "); key >= 0 && !strings.Contains(kept[key:], "-----END ") {
+		kept = kept[:key]
+	}
 	return fmt.Sprintf("%s[Entire] %d more bytes were not saved.", kept, len(text)-len(kept))
 }
 

@@ -239,8 +239,15 @@ func TestCloud_TurnEndsAgain(t *testing.T) {
 		send(t, HookNameStop, "p1", replyField("done")),
 		send(t, HookNamePostToolUse, "p1", toolFields("exec", `{}`, "more")),
 		send(t, HookNameStop, "p1", replyField("done")),
-	}, []int{eventTurnEnd, 0, eventTurnEnd})
-	wantTexts(t, prepared(t, ref), "ask", "done", "exec", "more", "done")
+		send(t, HookNamePostToolUse, "p1", toolFields("exec", `{}`, "more")), // a late copy
+		send(t, HookNameStop, "p1", replyField("done")),                      // and another
+		send(t, HookNamePreToolUse, "p1", `,"tool_name":"exec"`),
+		send(t, HookNamePostToolUse, "p1", toolFields("exec", `{}`, "even more")),
+		send(t, HookNameStop, "p1", replyField("done")),
+		send(t, HookNameStop, "p1", replyField("only words")),
+	}, []int{eventTurnEnd, eventTurnStart, eventTurnEnd, 0, 0, eventTurnStart, 0, eventTurnEnd, eventTurnEnd})
+	const again = "[Entire] Devin went on working after this reply."
+	wantTexts(t, prepared(t, ref), "ask", "done", again, "exec", "more", "done", again, "exec", "even more", "done", "only words")
 }
 
 // Entire takes the turn's position after the hook that starts it. By then another hook
@@ -300,12 +307,25 @@ func TestCloud_LongSessionStaysSmall(t *testing.T) {
 	for i := range 20 {
 		send(t, HookNamePostToolUse, "p1", toolFields("write", fmt.Sprintf(`{"file_path":"/r/%d","content":%q}`, i, long), long))
 	}
+	// Even short calls add up, so near the limit only edits are kept.
+	full.ID, full.Text = "more", strings.Repeat("x", full10MB-nearlyFull)
+	if data, err = encodeRecords(append(prepared(t, ref), full)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ref, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	send(t, HookNamePostToolUse, "p1", toolFields("exec", `{}`, "not kept"))
+	send(t, HookNamePostToolUse, "p1", toolFields("write", `{"file_path":"/r/last"}`, "kept"))
 	send(t, HookNameStop, "p1", replyField("short reply"))
 	records := prepared(t, ref)
-	if info, err := os.Stat(ref); err != nil || info.Size() > 9<<20 {
+	if slices.Contains(texts(records), "not kept") {
+		t.Error("the transcript still grows")
+	}
+	if info, err := os.Stat(ref); err != nil || info.Size() > 10_000_000 {
 		t.Errorf("transcript: %+v, %v", info, err)
 	}
-	if files, _, err := New().ExtractModifiedFiles(ref, 0); err != nil || len(files) != 20 {
+	if files, _, err := New().ExtractModifiedFiles(ref, 0); err != nil || len(files) != 21 {
 		t.Errorf("%d files, %v", len(files), err)
 	}
 	if last := records[len(records)-1]; last.Text != "short reply" {
@@ -323,9 +343,21 @@ func TestCloud_ShortenCutsAfterALine(t *testing.T) {
 	}
 }
 
+func TestCloud_ShortenLeavesOutHalfAKey(t *testing.T) {
+	t.Parallel()
+	key := "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("KEY\n", 20) + "-----END PRIVATE KEY-----\n"
+	line := strings.Repeat("x", 99) + "\n"
+	text := key + strings.Repeat(line, maxCloudText/100-2) + key + strings.Repeat(line, 9)
+	got := (&cloudTranscript{}).shorten(text)
+	if !strings.HasPrefix(got, key) || strings.Count(got, "KEY\n") != 20 {
+		t.Errorf("ends with %q", got[len(got)-200:])
+	}
+}
+
 // Entire restores a checkpoint's transcript, which no hook has written.
 func TestCloud_RestoredTranscriptIsLeftAlone(t *testing.T) {
 	ref := cloudRepo(t)
+	send(t, HookNameUserPromptSubmit, "p1", promptField("from before"))
 	if err := New().WriteSession(protocol.AgentSessionJSON{SessionRef: ref, NativeData: []byte("restored\n")}); err != nil {
 		t.Fatal(err)
 	}

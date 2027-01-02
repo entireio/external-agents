@@ -20,6 +20,8 @@ var (
 	// restOfTag is what follows if a value with a quote and a bracket in it ended the
 	// tag too early.
 	restOfTag = regexp.MustCompile(`^[^"<>]*"(?:\s+[^\s"=<>]+="[^"]*")*\s*>`)
+	// tagLater is a tag with an address that does not begin the prompt.
+	tagLater = regexp.MustCompile(`<received_chat_message\s[^>]*email=`)
 	// betweenChats is between messages that were sent together.
 	betweenChats = regexp.MustCompile(`</received_chat_message>\s*<received_chat_message\s`)
 )
@@ -32,6 +34,9 @@ const unreadablePrompt = "[Entire] This prompt is not shown: the details of its 
 func promptText(prompt string) string {
 	text := strings.TrimSpace(prompt)
 	if !strings.HasPrefix(text, chatTagName) || !strings.Contains(text, "=") {
+		if tagLater.MatchString(text) {
+			return unreadablePrompt
+		}
 		return prompt
 	}
 	var messages []string
