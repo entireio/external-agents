@@ -32,9 +32,43 @@ the file can be committed; `entire` must be on the `PATH` Devin runs with.
 
 - There is no `transcript_path`, `cwd` or model in any payload. The transcript
   path is derived from `session_id`; the model is read from the store at `Stop`.
-- `session_id` is a word pair and survives `devin -r <id>`.
+- Locally, `session_id` is a word pair and survives `devin -r <id>`.
 - Hook processes get both `DEVIN_PROJECT_DIR` and `CLAUDE_PROJECT_DIR`.
 - `SessionEnd` and `SessionTitle` do not fire in cloud sessions (per docs).
+
+## Cloud sessions
+
+Seen in real cloud sessions on 2026-12-30, except where marked *(simulated)*:
+
+- There is no session store. `session_id` is `devin-` and 32 hexadecimal digits.
+- Hooks run in `~/repos`, above the repositories. Entire after 0.14.1 then runs this
+  agent for each of them.
+- `prompt` is wrapped in a `<received_chat_message …>` tag with the sender's name, GitHub
+  username and email address.
+- The first prompt of a session started on Devin's website fires no `UserPromptSubmit`
+  (two of two sessions).
+
+```json
+{"hook_event_name":"PostToolUse","tool_name":"exec","tool_input":{"command":"..."},"tool_use_id":"call-<uuid>","tool_response":{"success":true,"output":"...","error":null},"session_id":"...","prompt_id":"<uuid>"}
+```
+
+So `cloud.go` makes the transcript from the hooks. Local sessions do not use it.
+
+| Devin hook | `entire hooks devin <verb>` | Event |
+|---|---|---|
+| `PreToolUse` | `pre-tool-use` | TurnStart (2) if the prompt was not reported *(simulated)* |
+| `PostToolUse` | `post-tool-use` | The same, or none |
+
+- Entire's Devin plugin runs these two. `entire enable` does not install them, because
+  local sessions do not need a hook for every tool call. Without the plugin, a cloud
+  transcript has only prompts and last replies.
+- `prompt_id` is the same in all hooks of a turn. Record IDs begin with its hash, which
+  tells whether a turn has begun or ended, and a second copy of a hook from a new one.
+- Entire takes a turn's position after the hook that starts it. So a turn's records wait
+  in `<id>.waiting` until the turn ends or Entire reads the transcript.
+- Only the text inside the tag is kept (`chat_message.go`). If the tag has another form
+  than the one seen, a notice replaces the prompt.
+- Thinking, the model and tokens are not reported. Long texts are cut.
 
 ## Session store
 

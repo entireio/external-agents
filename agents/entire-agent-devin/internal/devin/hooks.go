@@ -24,6 +24,10 @@ const (
 	HookNameSessionEnd       = "session-end"
 	HookNameStop             = "stop"
 	HookNameUserPromptSubmit = "user-prompt-submit"
+
+	// Only Entire's Devin plugin runs these, and only cloud sessions need them.
+	HookNamePreToolUse  = "pre-tool-use"
+	HookNamePostToolUse = "post-tool-use"
 )
 
 // Event type values from the external agent protocol.
@@ -40,6 +44,10 @@ const (
 func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, error) {
 	if len(input) == 0 {
 		return nil, nil // No payload — nothing to parse (protocol contract)
+	}
+	var hook cloudHook
+	if json.Unmarshal(input, &hook) == nil && cloudSession.MatchString(hook.SessionID) {
+		return parseCloudHook(hookName, hook, input)
 	}
 	switch hookName {
 	case HookNameSessionStart:

@@ -112,6 +112,9 @@ func (a *Agent) PrepareTranscript(sessionRef string) error {
 	if strings.TrimSpace(sessionRef) == "" {
 		return errors.New("session_ref is required")
 	}
+	if cloudSession.MatchString(strings.TrimSuffix(filepath.Base(sessionRef), ".jsonl")) {
+		return saveWaiting(sessionRef)
+	}
 	err := syncTranscript(sessionRef)
 	if err == nil {
 		return nil

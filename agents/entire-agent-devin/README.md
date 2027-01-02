@@ -33,7 +33,11 @@ Resume a captured session with `devin -r <session_id>` (IDs are word pairs like
   first if a session started from a desktop app is not captured.
 - Devin resumes from its own store, so a restored checkpoint brings back the
   transcript but not Devin's memory of the conversation.
-- Cloud sessions are not captured: they have no local session store.
+- Cloud sessions need Entire's Devin plugin and a version of Entire after 0.14.1. They have
+  no local session store, so only prompts, tool calls with their output, and each turn's
+  last reply are saved. Thinking, the model and token counts are missing.
+- A session started on Devin's website may not report its first prompt. The checkpoint
+  says so.
 - Devin's experimental `DEVIN_SESSION_STORE=files` mode is not supported.
 - Devin also runs Claude Code hooks from `.claude/` and `~/.claude/`. Sessions
   are still credited to Devin when this agent is enabled, but if Entire's Claude
