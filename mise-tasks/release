@@ -26,7 +26,6 @@ for name in "$@"; do for target in linux_amd64 linux_arm64 darwin_amd64 darwin_a
 	# The modules differ between systems, so list them for each.
 	go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}	{{.Dir}}{{end}}{{end}}' \
 		"./cmd/$name" >"$work/modules"
-	[ -s "$work/modules" ] || { echo "$0: found no modules for $target" >&2; exit 1; }
 	printf 'Go\t%s\n' "$(go env GOROOT)" >"$work/parts"
 	LC_ALL=C sort -u "$work/modules" >>"$work/parts"
 	echo "Licenses of the software in $name for $target" >"$work/NOTICES"

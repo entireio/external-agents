@@ -248,11 +248,13 @@ func (t *cloudTranscript) stop(promptID, reply string) (eventType int, err error
 	if last == "" {
 		t.add(missingPrompt(promptID))
 	}
-	r := newRecord(promptID, fmt.Sprint("reply-", len(t.records)), roleAssistant)
-	r.Text = t.shorten(reply)
-	if strings.HasPrefix(last, "reply-") && (!t.ended(promptID) || t.records[len(t.records)-1].Text == r.Text) {
+	// The hash is of the whole reply: how much of it is kept can differ between copies.
+	suffix := "-" + hash(reply)
+	if strings.HasPrefix(last, "reply-") && (!t.ended(promptID) || strings.HasSuffix(last, suffix)) {
 		return 0, nil // a second copy
 	}
+	r := newRecord(promptID, fmt.Sprint("reply-", len(t.records), suffix), roleAssistant)
+	r.Text = t.shorten(reply)
 	t.add(r)
 	return eventTurnEnd, t.save()
 }

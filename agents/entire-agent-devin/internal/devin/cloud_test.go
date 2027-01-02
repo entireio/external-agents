@@ -333,6 +333,22 @@ func TestCloud_LongSessionStaysSmall(t *testing.T) {
 	}
 }
 
+// The first copy makes the transcript nearly full, so the second is cut shorter.
+func TestCloud_ReplyTwiceWhenNearlyFull(t *testing.T) {
+	ref := cloudRepo(t)
+	full := newRecord("p0", "full", roleAssistant)
+	full.Text = strings.Repeat("x", nearlyFull-1000)
+	data, err := encodeRecords([]record{full})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ref, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reply := replyField(strings.Repeat("a line\n", 300))
+	wantTypes(t, []int{send(t, HookNameStop, "p1", reply), send(t, HookNameStop, "p1", reply)}, []int{eventTurnEnd, 0})
+}
+
 func TestCloud_ShortenCutsAfterALine(t *testing.T) {
 	t.Parallel()
 	secret := strings.Repeat("s", 100)
