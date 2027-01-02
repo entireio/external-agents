@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a.0.20261231225947-46863be9bcd1",
+  "checkpoint_id": "01MB9V72D19V32XNAP2PS61MGX",
+  "strategy": "manual-commit",
+  "branch": "devin-recorder-simple",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "agents/entire-agent-devin/internal/devin/capture_test.go",
+    "agents/entire-agent-devin/internal/devin/chat_message.go",
+    "agents/entire-agent-devin/internal/devin/chat_message_test.go",
+    "agents/entire-agent-devin/internal/devin/sync.go"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 175759,
+    "cache_read_tokens": 1915774,
+    "output_tokens": 12207,
+    "api_call_count": 12
+  },
+  "redaction": {
+    "replacements": 172,
+    "layers": {
+      "betterleaks": 38,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 13,
+      "credentialed_uri": 2,
+      "entropy": 145,
+      "key_context": 0,
+      "provider_token": 4,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "39446a67d89194a9e4e671d629e74e2cd61495ad"
+  ]
+}
