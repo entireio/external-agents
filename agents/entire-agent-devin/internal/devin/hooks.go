@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
@@ -24,6 +25,10 @@ const (
 	HookNameSessionEnd       = "session-end"
 	HookNameStop             = "stop"
 	HookNameUserPromptSubmit = "user-prompt-submit"
+
+	// Only Entire's Devin plugin runs these, and only cloud sessions need them.
+	HookNamePreToolUse  = "pre-tool-use"
+	HookNamePostToolUse = "post-tool-use"
 )
 
 // Event type values from the external agent protocol.
@@ -40,6 +45,10 @@ const (
 func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, error) {
 	if len(input) == 0 {
 		return nil, nil // No payload — nothing to parse (protocol contract)
+	}
+	var hook cloudHook
+	if json.Unmarshal(input, &hook) == nil && cloudSession.MatchString(hook.SessionID) {
+		return parseCloudHook(hookName, hook, input)
 	}
 	switch hookName {
 	case HookNameSessionStart:
@@ -68,7 +77,14 @@ func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, e
 		}
 		return event, err
 	case HookNameSessionEnd:
-		return parseSessionInfoEvent(input, eventSessionEnd)
+		event, err := parseSessionInfoEvent(input, eventSessionEnd)
+		if err == nil && event != nil {
+			reported, _ := filepath.Glob(reportedPrompt(event.SessionID, "*"))
+			for _, path := range reported {
+				_ = os.Remove(path)
+			}
+		}
+		return event, err
 	default:
 		return nil, nil // Unknown hooks have no lifecycle action
 	}
@@ -95,7 +111,7 @@ func parseTurnStart(input []byte) (*protocol.EventJSON, error) {
 	if err := json.Unmarshal(input, &raw); err != nil {
 		return nil, fmt.Errorf("failed to parse hook input: %w", err)
 	}
-	if raw.SessionID == "" {
+	if raw.SessionID == "" || !firstReport(raw) {
 		return nil, nil
 	}
 	return &protocol.EventJSON{
@@ -105,6 +121,32 @@ func parseTurnStart(input []byte) (*protocol.EventJSON, error) {
 		Prompt:     raw.Prompt,
 		Timestamp:  time.Now().UTC().Format(time.RFC3339),
 	}, nil
+}
+
+// firstReport reports whether no other hook has reported this prompt. Devin also runs
+// Claude Code's hooks, so Entire can be told of a prompt twice, often at the same
+// moment, and would store it twice. The first hook leaves an empty file named after the
+// prompt. If that is not possible, the prompt counts as new: twice is better than never.
+func firstReport(raw userPromptSubmitRaw) bool {
+	if raw.PromptID == "" {
+		return true
+	}
+	path := reportedPrompt(raw.SessionID, safePathSessionID(raw.PromptID))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return true
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return !errors.Is(err, os.ErrExist)
+	}
+	_ = f.Close()
+	return true
+}
+
+// reportedPrompt returns the path of the file that marks a prompt as reported. The
+// session's end removes these files.
+func reportedPrompt(sessionID, prompt string) string {
+	return strings.TrimSuffix(sessionRefForID(sessionID), ".jsonl") + ".prompt." + prompt
 }
 
 // --- Hook installation ---

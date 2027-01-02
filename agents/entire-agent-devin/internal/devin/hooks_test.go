@@ -2,10 +2,13 @@ package devin
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -457,5 +460,43 @@ func TestAreHooksInstalled_NeedsEveryHook(t *testing.T) {
 		if New().AreHooksInstalled() {
 			t.Errorf("AreHooksInstalled = true without the %s hook", h.event)
 		}
+	}
+}
+
+// Devin also runs Claude Code's hooks, and Entire's plugin adds its own, so one
+// prompt can be reported several times at once.
+func TestParseHook_PromptReportedTwiceCountsOnce(t *testing.T) {
+	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
+	newStore(t, dataDir(t), "cli")
+	turns := func(promptID string) int32 {
+		var n atomic.Int32
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				event, err := New().ParseHook(HookNameUserPromptSubmit, fmt.Appendf(nil, `{"session_id":"s1","prompt":"same text","prompt_id":%q}`, promptID))
+				if err != nil {
+					t.Error(err)
+				}
+				if event != nil {
+					n.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		return n.Load()
+	}
+	for _, promptID := range []string{"p1", "p2"} {
+		if n := turns(promptID); n != 1 {
+			t.Errorf("%s started %d turns", promptID, n)
+		}
+	}
+	if n := turns(""); n != 4 {
+		t.Errorf("without an ID, %d of 4 prompts were reported", n)
+	}
+	if _, err := New().ParseHook(HookNameSessionEnd, []byte(`{"session_id":"s1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := filepath.Glob(reportedPrompt("s1", "*")); err != nil || len(left) != 0 {
+		t.Errorf("left after the session: %v, %v", left, err)
 	}
 }

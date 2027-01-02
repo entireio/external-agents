@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        agent: [amp, kiro, kilo, grok, qwen]
+        agent: [amp, devin, kiro, kilo, grok, qwen]
     defaults:
       run:
         working-directory: agents/entire-agent-${{ matrix.agent }}

@@ -54,8 +54,13 @@ func safePathSessionID(sessionID string) string {
 	if safe == sessionID {
 		return safe
 	}
-	sum := sha256.Sum256([]byte(sessionID))
-	return safe + "-" + hex.EncodeToString(sum[:4])
+	return safe + "-" + hash(sessionID)[:8]
+}
+
+// hash shortens a text of any length to a name that no other text is likely to get.
+func hash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:8])
 }
 
 var sessionIDPathSanitizer = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)

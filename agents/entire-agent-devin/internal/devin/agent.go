@@ -46,6 +46,8 @@ func (a *Agent) Info() protocol.InfoResponse {
 			HookNameSessionEnd,
 			HookNameStop,
 			HookNameUserPromptSubmit,
+			HookNamePreToolUse,
+			HookNamePostToolUse,
 		},
 		Capabilities: protocol.DeclaredCapabilities{
 			Hooks:              true,
@@ -129,6 +131,10 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 
 	if err := os.MkdirAll(filepath.Dir(session.SessionRef), 0o750); err != nil {
 		return fmt.Errorf("failed to create transcript directory: %w", err)
+	}
+	// What waited belongs to the transcript that this one replaces.
+	if err := os.Remove(waitingPath(session.SessionRef)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to remove waiting records: %w", err)
 	}
 	if err := atomicWriteFile(session.SessionRef, session.NativeData, 0o600); err != nil {
 		return fmt.Errorf("failed to write transcript: %w", err)

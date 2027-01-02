@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Build the archives of Go agents for a release, and their checksums.txt.
+#
+#   mise run release DIR AGENT...    DIR: a new or empty directory
+#
+# Each archive holds the program, this repository's license, and the licenses of
+# Go and the modules compiled into the program, which must be shipped with it.
+set -euo pipefail
+
+[[ $# -ge 2 ]] || { echo "usage: $0 DIR AGENT..." >&2; exit 2; }
+mkdir -p "$1"
+dist="$(cd "$1" && pwd)"
+shift
+[[ -z "$(ls -A "$dist")" ]] || { echo "$0: $dist is not empty" >&2; exit 1; }
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cp "$repo_root/LICENSE" "$work/LICENSE"
+
+export CGO_ENABLED=0 GOWORK=off GOFLAGS=-mod=readonly
+for name in "$@"; do for target in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64; do
+	cd "$repo_root/agents/$name"
+	export GOOS="${target%_*}" GOARCH="${target#*_}"
+	go build -trimpath -o "$work/$name" "./cmd/$name"
+
+	# The modules differ between systems, so list them for each.
+	go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}}	{{.Dir}}{{end}}{{end}}' \
+		"./cmd/$name" >"$work/modules"
+	printf 'Go\t%s\n' "$(go env GOROOT)" >"$work/parts"
+	LC_ALL=C sort -u "$work/modules" >>"$work/parts"
+	echo "Licenses of the software in $name for $target" >"$work/NOTICES"
+	while IFS='	' read -r part dir; do
+		found=""
+		for file in "$dir"/LICENSE* "$dir"/COPYING* "$dir"/NOTICE* "$dir"/PATENTS*; do
+			[ -f "$file" ] || continue
+			found=yes
+			printf '\n==== %s: %s ====\n\n' "$part" "${file##*/}"
+			cat "$file"
+		done >>"$work/NOTICES"
+		[ -n "$found" ] || { echo "$0: no license file in $part" >&2; exit 1; }
+	done <"$work/parts"
+
+	tar -czf "$dist/${name}_$target.tar.gz" -C "$work" "$name" LICENSE NOTICES
+done; done
+
+cd "$dist"
+if command -v sha256sum >/dev/null; then sha256sum -- *.tar.gz; else shasum -a 256 -- *.tar.gz; fi >checksums.txt
