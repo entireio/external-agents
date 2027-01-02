@@ -1,0 +1,188 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a.0.20261231225947-46863be9bcd1",
+  "checkpoint_id": "01MB9VXPBFYY493VZ1JJ88HNBN",
+  "session_id": "d87be235-adb7-4ab3-a2ac-ec3b269b2b85",
+  "strategy": "manual-commit",
+  "created_at": "2027-01-02T00:13:54.467563Z",
+  "branch": "devin-prompt-once",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "agents/entire-agent-devin/AGENT.md",
+    "agents/entire-agent-devin/README.md",
+    "agents/entire-agent-devin/internal/devin/hooks.go",
+    "agents/entire-agent-devin/internal/devin/hooks_test.go"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-6",
+  "turn_id": "e031b234b2c8",
+  "previous_checkpoint_id": "01MB9VWF76S12EG5HG9YXCTDQD",
+  "checkpoint_transcript_start": 13050,
+  "transcript_lines_at_start": 13050,
+  "compact_transcript_start": 1198,
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 4906,
+    "cache_read_tokens": 378552,
+    "output_tokens": 2941,
+    "api_call_count": 2
+  },
+  "session_token_usage": {
+    "input_tokens": 1652,
+    "cache_creation_tokens": 7059724,
+    "cache_read_tokens": 199652484,
+    "output_tokens": 955237,
+    "api_call_count": 801,
+    "subagent_tokens": {
+      "input_tokens": 74,
+      "cache_creation_tokens": 677258,
+      "cache_read_tokens": 2936147,
+      "output_tokens": 69557,
+      "api_call_count": 36
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 175,
+    "layers": {
+      "betterleaks": 38,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 13,
+      "credentialed_uri": 2,
+      "entropy": 148,
+      "key_context": 0,
+      "provider_token": 4,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_015Q6r6AsxQLTBA7L9DCKK8m",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "entire-external-agent"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "b946cfee083f",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 47,
+        "end": 48,
+        "entry_ids": [
+          "7c1d6422-6360-4ae0-a1e1-65d55a79d744"
+        ],
+        "tool_use_id": "toolu_015Q6r6AsxQLTBA7L9DCKK8m"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_015Q6r6AsxQLTBA7L9DCKK8m"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: entire-external-agent",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01FgtXLo6j8HU62NmPrwKXcb",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "anthropic-skills:chrome-browser"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "57c14b18c878",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 4608,
+        "end": 4609,
+        "entry_ids": [
+          "aa4b0a8b-13de-452f-ba6f-1353f6fcdcad"
+        ],
+        "tool_use_id": "toolu_01FgtXLo6j8HU62NmPrwKXcb"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01FgtXLo6j8HU62NmPrwKXcb"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: anthropic-skills:chrome-browser",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01ANCLFg18MpvaHQFoFGK61K",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "claude-in-chrome"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "57c14b18c878",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 4686,
+        "end": 4687,
+        "entry_ids": [
+          "73683ba1-ebf3-4684-8065-e9cef3069460"
+        ],
+        "tool_use_id": "toolu_01ANCLFg18MpvaHQFoFGK61K"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01ANCLFg18MpvaHQFoFGK61K"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: claude-in-chrome",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_013zTFXckcSMjD9pYprABn3F",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "computer-use"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "0f431de67e0e",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 7117,
+        "end": 7118,
+        "entry_ids": [
+          "7bc7ea4b-bb7a-46b1-8546-41c5019c115f"
+        ],
+        "tool_use_id": "toolu_013zTFXckcSMjD9pYprABn3F"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_013zTFXckcSMjD9pYprABn3F"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: computer-use",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 155
+  }
+}
