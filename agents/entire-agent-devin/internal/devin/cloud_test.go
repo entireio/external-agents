@@ -336,6 +336,7 @@ func TestCloud_LongSessionStaysSmall(t *testing.T) {
 // The first copy makes the transcript nearly full, so the second is cut shorter.
 func TestCloud_ReplyTwiceWhenNearlyFull(t *testing.T) {
 	ref := cloudRepo(t)
+	send(t, HookNameUserPromptSubmit, "p1", promptField("ask"))
 	full := newRecord("p0", "full", roleAssistant)
 	full.Text = strings.Repeat("x", nearlyFull-1000)
 	data, err := encodeRecords([]record{full})
