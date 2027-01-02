@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
@@ -16,14 +16,6 @@ const (
 	roleUser      = "user"
 	roleAssistant = "assistant"
 	roleTool      = "tool"
-
-	// roleNotice is a message from Entire about the transcript itself.
-	roleNotice = "notice"
-	// roleWithheld and roleCleared are messages without their content: one not
-	// known to belong to this repository, and one removed once Entire had its
-	// own copy.
-	roleWithheld = "withheld"
-	roleCleared  = "cleared"
 )
 
 // record is a single user, assistant or tool message read from Devin's session
@@ -32,18 +24,12 @@ const (
 //
 // Entire scopes checkpoints by line offset, so a record keeps its line for the
 // life of the file: records are identified by Devin's message_id, updated in
-// place, and otherwise only appended (see sync.go).
+// place, and otherwise only appended (see mergeRecords).
 type record struct {
-	// HookTurn is a hash of Devin's prompt ID. A delayed event still belongs
-	// to that turn even if another turn has started in the meantime.
-	HookTurn  string
 	ID        string
 	Timestamp string
-	// Created is when Devin says it wrote the message. It is not in the
-	// transcript, where Timestamp may be only when the message was stored.
-	Created time.Time
-	Role    string
-	Text    string
+	Role      string
+	Text      string
 	// Synthetic marks user-role messages the user did not type, such as
 	// compaction summaries.
 	Synthetic bool
@@ -56,8 +42,6 @@ type record struct {
 	ToolCallID string
 	Failed     bool
 	Files      []string
-	// subagent is the ID of the subagent whose result this is. It is not saved.
-	subagent string
 }
 
 type recordToolCall struct {
@@ -78,6 +62,29 @@ type recordUsage struct {
 	CacheCreationTokens int `json:"cache_creation_tokens"`
 }
 
+// mergeRecords folds the session's current messages into the records already
+// on disk. Known messages are updated in place and new ones appended, so
+// messages Devin drops from its active chain (compaction, revert) stay in the
+// transcript and no existing line moves.
+func mergeRecords(existing, current []record) []record {
+	merged := append([]record(nil), existing...)
+	index := make(map[string]int, len(merged))
+	for i, r := range merged {
+		if r.ID != "" {
+			index[r.ID] = i
+		}
+	}
+	for _, r := range current {
+		if i, ok := index[r.ID]; ok {
+			merged[i] = r
+			continue
+		}
+		index[r.ID] = len(merged)
+		merged = append(merged, r)
+	}
+	return merged
+}
+
 func readRecords(path string) ([]record, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -96,26 +103,21 @@ func recordsFrom(records []record, offset int) []record {
 // PrepareTranscript brings the transcript at sessionRef up to date with
 // Devin's session store.
 //
-// If the session cannot be read, the transcript says so and the error is
-// returned, so that neither a reader nor the caller mistakes it for a complete
-// one. A session no hook has fired for is left as it is: it was restored from a
-// checkpoint made elsewhere. Entire needs the file to exist before it saves the
-// turn's code changes, so an empty one is left when there is none at all.
+// A session absent from the store leaves an existing transcript alone: it was
+// restored from a checkpoint made elsewhere. Any other failure is returned so
+// the caller does not mistake an old transcript for a current one. When there
+// is no transcript at all, an empty one is left behind because Entire needs
+// the file to exist before it saves the turn's code changes.
 func (a *Agent) PrepareTranscript(sessionRef string) error {
 	if strings.TrimSpace(sessionRef) == "" {
 		return errors.New("session_ref is required")
 	}
-	if err := prepareSessionDir(sessionRef); err != nil {
-		return err
+	if cloudSession.MatchString(strings.TrimSuffix(filepath.Base(sessionRef), ".jsonl")) {
+		return saveWaiting(sessionRef)
 	}
-	unlock, _ := lockSession(sessionRef, lockWait)
-	defer unlock()
-	err := syncOpenTurn(sessionRef)
+	err := syncTranscript(sessionRef)
 	if err == nil {
 		return nil
-	}
-	if t := readTurn(sessionRef); t != nil {
-		return errors.Join(err, noteMissingTurn(sessionRef, t.Started, err))
 	}
 	_, statErr := os.Stat(sessionRef)
 	if statErr == nil {
@@ -127,10 +129,49 @@ func (a *Agent) PrepareTranscript(sessionRef string) error {
 	if !errors.Is(statErr, os.ErrNotExist) {
 		return errors.Join(err, statErr)
 	}
-	if dirErr := prepareSessionDir(sessionRef); dirErr != nil {
-		return errors.Join(err, dirErr)
+	if mkErr := os.MkdirAll(filepath.Dir(sessionRef), 0o750); mkErr != nil {
+		return errors.Join(err, mkErr)
 	}
 	return errors.Join(err, atomicWriteFile(sessionRef, nil, 0o600))
+}
+
+func syncTranscript(sessionRef string) error {
+	return syncRecords(sessionRef, func(current []record) []record { return current })
+}
+
+// syncBeforeTurn records everything before the turn that is starting. Devin may
+// already have stored that turn's prompt, possibly expanded (an @-file or slash
+// command) and followed by synthetic messages, so it is recognized as the last
+// typed message without a reply rather than by its text.
+func syncBeforeTurn(sessionRef string) error {
+	return syncRecords(sessionRef, func(current []record) []record {
+		for i := len(current) - 1; i >= 0 && current[i].Role == roleUser; i-- {
+			if !current[i].Synthetic {
+				return current[:i]
+			}
+		}
+		return current
+	})
+}
+
+func syncRecords(sessionRef string, limit func([]record) []record) error {
+	sessionID := strings.TrimSuffix(filepath.Base(sessionRef), filepath.Ext(sessionRef))
+	current, err := loadSessionRecords(sessionID)
+	if err != nil {
+		return err
+	}
+	existing, err := readRecords(sessionRef)
+	if err != nil {
+		return err
+	}
+	data, err := encodeRecords(mergeRecords(existing, limit(current)))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(sessionRef), 0o750); err != nil {
+		return fmt.Errorf("create transcript directory: %w", err)
+	}
+	return atomicWriteFile(sessionRef, data, 0o600)
 }
 
 // GetTranscriptPosition returns the number of records in the transcript.
@@ -194,21 +235,15 @@ func modifiedFiles(records []record) []string {
 			if _, answered := answers[callPosition{i, j}]; answered || !isFileModificationTool(call.Name) {
 				continue
 			}
-			add(call.filePath())
+			var input struct {
+				FilePath string `json:"file_path"`
+			}
+			if json.Unmarshal(call.Input, &input) == nil {
+				add(input.FilePath)
+			}
 		}
 	}
 	return files
-}
-
-// filePath returns the file a call names.
-func (c recordToolCall) filePath() string {
-	var input struct {
-		FilePath string `json:"file_path"`
-	}
-	if json.Unmarshal(c.Input, &input) != nil {
-		return ""
-	}
-	return input.FilePath
 }
 
 // ExtractPrompts returns the prompts the user typed from offset on.
@@ -217,7 +252,13 @@ func (a *Agent) ExtractPrompts(sessionRef string, offset int) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	return groupTurns(records).prompts(records, offset), nil
+	prompts := []string{}
+	for _, r := range recordsFrom(records, offset) {
+		if r.Role == roleUser && !r.Synthetic && r.Text != "" {
+			prompts = append(prompts, r.Text)
+		}
+	}
+	return prompts, nil
 }
 
 // ExtractSummary reports that Devin transcripts carry no native summary.
@@ -227,22 +268,18 @@ func (a *Agent) ExtractSummary(_ string) (string, bool, error) {
 
 // CalculateTokens sums the usage of model calls recorded from offset on.
 func (a *Agent) CalculateTokens(data []byte, offset int) (protocol.TokenUsageResponse, error) {
-	return usage(recordsFrom(decodeRecords(data), offset)), nil
-}
-
-func usage(records []record) protocol.TokenUsageResponse {
-	var sum protocol.TokenUsageResponse
-	for _, r := range records {
+	var usage protocol.TokenUsageResponse
+	for _, r := range recordsFrom(decodeRecords(data), offset) {
 		if r.Usage == nil {
 			continue
 		}
-		sum.InputTokens += r.Usage.InputTokens
-		sum.OutputTokens += r.Usage.OutputTokens
-		sum.CacheReadTokens += r.Usage.CacheReadTokens
-		sum.CacheCreationTokens += r.Usage.CacheCreationTokens
-		sum.APICallCount++
+		usage.InputTokens += r.Usage.InputTokens
+		usage.OutputTokens += r.Usage.OutputTokens
+		usage.CacheReadTokens += r.Usage.CacheReadTokens
+		usage.CacheCreationTokens += r.Usage.CacheCreationTokens
+		usage.APICallCount++
 	}
-	return sum
+	return usage, nil
 }
 
 // ChunkTranscript splits content into chunks of at most maxSize bytes,

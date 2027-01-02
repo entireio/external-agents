@@ -46,7 +46,6 @@ type toolResult struct {
 }
 
 type nativeMetadata struct {
-	HookTurn   string       `json:"hook_turn,omitempty"`
 	Role       string       `json:"role"`
 	Text       string       `json:"text,omitempty"` // only when not in content
 	Synthetic  bool         `json:"synthetic,omitempty"`
@@ -75,7 +74,7 @@ func toLines(records []record) []transcriptLine {
 			V: 1, Agent: AgentName, CLIVersion: "unknown", Type: roleAssistant,
 			TS: r.Timestamp, ID: r.ID, Content: []contentBlock{},
 			Devin: &nativeMetadata{
-				HookTurn: r.HookTurn, Role: r.Role, Synthetic: r.Synthetic, Thinking: r.Thinking, Model: r.Model,
+				Role: r.Role, Synthetic: r.Synthetic, Thinking: r.Thinking, Model: r.Model,
 				Usage: r.Usage, ToolCallID: r.ToolCallID, Failed: r.Failed, Files: r.Files,
 			},
 		}
@@ -85,7 +84,7 @@ func toLines(records []record) []transcriptLine {
 			if r.Text != "" {
 				line.Content = append(line.Content, contentBlock{ID: r.ID, Text: r.Text})
 			}
-		case r.Role == roleAssistant || r.Role == roleNotice:
+		case r.Role == roleAssistant:
 			if r.Text != "" {
 				line.Content = append(line.Content, contentBlock{Type: "text", Text: r.Text})
 			}
@@ -124,11 +123,14 @@ func writeLines(lines []transcriptLine) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func encodeRecords(records []record) ([]byte, error) {
+	return writeLines(toLines(records))
+}
+
 // decodeRecords parses transcript lines. Each returned record sits at its line
 // offset; a line that does not parse yields a zero record so offsets hold.
 func decodeRecords(data []byte) []record {
 	var records []record
-	var legacyKey string
 	for raw := range bytes.SplitSeq(data, []byte("\n")) {
 		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
@@ -140,7 +142,7 @@ func decodeRecords(data []byte) []record {
 		}
 		n := line.Devin
 		r := record{
-			HookTurn: n.HookTurn, ID: line.ID, Timestamp: line.TS, Role: n.Role, Text: n.Text, Synthetic: n.Synthetic,
+			ID: line.ID, Timestamp: line.TS, Role: n.Role, Text: n.Text, Synthetic: n.Synthetic,
 			Thinking: n.Thinking, Model: n.Model, Usage: n.Usage,
 			ToolCallID: n.ToolCallID, Failed: n.Failed, Files: n.Files,
 		}
@@ -150,9 +152,6 @@ func decodeRecords(data []byte) []record {
 				continue
 			}
 			r.ToolCalls = append(r.ToolCalls, recordToolCall{ID: block.ID, Name: block.Name, Input: block.Input, Result: block.Result})
-		}
-		if r.HookTurn == "" {
-			legacyKey = readLegacyTurn(&r, records, legacyKey)
 		}
 		records = append(records, r)
 	}

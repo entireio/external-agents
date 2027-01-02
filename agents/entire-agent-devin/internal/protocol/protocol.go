@@ -54,7 +54,7 @@ type hookParser interface {
 	ParseHook(hookName string, input []byte) (*EventJSON, error)
 	InstallHooks(localDev bool, force bool) (int, error)
 	UninstallHooks() error
-	AreHooksInstalled() (bool, error)
+	AreHooksInstalled() bool
 }
 
 type transcriptAnalyzer interface {

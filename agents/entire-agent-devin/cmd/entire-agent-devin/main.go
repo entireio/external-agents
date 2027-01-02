@@ -51,10 +51,9 @@ func main() {
 	case "uninstall-hooks":
 		err = agent.UninstallHooks()
 	case "are-hooks-installed":
-		var installed bool
-		if installed, err = agent.AreHooksInstalled(); err == nil {
-			err = protocol.WriteJSON(os.Stdout, protocol.AreHooksInstalledResponse{Installed: installed})
-		}
+		err = protocol.WriteJSON(os.Stdout, protocol.AreHooksInstalledResponse{
+			Installed: agent.AreHooksInstalled(),
+		})
 	case "get-transcript-position":
 		err = protocol.HandleGetTranscriptPosition(os.Args[2:], os.Stdout, agent)
 	case "extract-modified-files":

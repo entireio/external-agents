@@ -2,16 +2,12 @@ package devin
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +25,10 @@ const (
 	HookNameSessionEnd       = "session-end"
 	HookNameStop             = "stop"
 	HookNameUserPromptSubmit = "user-prompt-submit"
-	HookNamePostToolUse      = "post-tool-use"
+
+	// Only Entire's Devin plugin runs these, and only cloud sessions need them.
+	HookNamePreToolUse  = "pre-tool-use"
+	HookNamePostToolUse = "post-tool-use"
 )
 
 // Event type values from the external agent protocol.
@@ -38,316 +37,123 @@ const (
 	eventTurnStart    = 2
 	eventTurnEnd      = 3
 	eventSessionEnd   = 5
-	eventModelUpdate  = 8
 )
-
-var hookEvents = map[string]int{
-	HookNameSessionStart:     eventSessionStart,
-	HookNameUserPromptSubmit: eventTurnStart,
-	HookNameStop:             eventTurnEnd,
-	HookNameSessionEnd:       eventSessionEnd,
-}
 
 // ParseHook translates a Devin hook payload into a normalized lifecycle
 // event. Devin payloads carry no transcript_path, so SessionRef is derived
 // from the session ID.
-//
-// It also brings the transcript up to date at each boundary, which is how
-// messages are tied to this repository and to a turn (see sync.go). That is
-// best-effort here: PrepareTranscript repeats it and reports what went wrong.
 func (a *Agent) ParseHook(hookName string, input []byte) (*protocol.EventJSON, error) {
-	eventType, ok := hookEvents[hookName]
-	if !ok && hookName != HookNamePostToolUse || len(input) == 0 {
-		return nil, nil // no lifecycle action (protocol contract)
+	if len(input) == 0 {
+		return nil, nil // No payload — nothing to parse (protocol contract)
 	}
-	var raw hookPayload
-	if err := json.Unmarshal(input, &raw); err != nil {
-		return nil, fmt.Errorf("failed to parse hook input: %w", err)
-	}
-	raw.Prompt = promptText(raw.Prompt)
-	if raw.SessionID == "" {
-		return nil, nil // No session — nothing to track
-	}
-	if err := validateSessionID(raw.SessionID); err != nil {
-		return nil, err
-	}
-	ref, err := sessionRefForID(raw.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if err := prepareSessionDir(ref); err != nil {
-		return nil, err
-	}
-	unlock, locked := lockSession(ref, lockWait)
-	defer unlock()
-	t := readTurn(ref)
-	event := &protocol.EventJSON{
-		Type:       eventType,
-		SessionID:  raw.SessionID,
-		SessionRef: ref,
-		Timestamp:  time.Now().UTC().Format(time.RFC3339),
+	var hook cloudHook
+	if json.Unmarshal(input, &hook) == nil && cloudSession.MatchString(hook.SessionID) {
+		return parseCloudHook(hookName, hook, input)
 	}
 	switch hookName {
 	case HookNameSessionStart:
-		_ = os.Remove(sibling(ref, closedExt))
-		sweepSessions(ref, true)
-		_ = syncBeforeTurn(ref, "")
-		_ = expireTurns(ref, false)
-	case HookNamePostToolUse, HookNameUserPromptSubmit, HookNameStop:
-		return handleTurnHook(event, hookName, raw, input, t, locked)
-	case HookNameSessionEnd:
-		// A turn still open was interrupted: it fires no Stop. Entire looks for
-		// changed files only at the end of a turn, and a commit after the session
-		// is linked by those files. So report that instead: the session then stays
-		// idle in Entire, like one whose agent was closed. Another copy of this hook
-		// must not end the session while Entire still looks.
-		closed := sibling(ref, closedExt)
-		if info, err := os.Lstat(closed); err == nil && !olderThan(info.ModTime(), time.Minute) {
-			return nil, nil
+		event, err := parseSessionInfoEvent(input, eventSessionStart)
+		if err == nil && event != nil {
+			// A resumed session may have turns Entire never saw. Record them
+			// now so they do not count as part of the next turn. Best-effort:
+			// a new session has no messages yet, and turn end syncs again.
+			_ = syncTranscript(event.SessionRef)
 		}
-		if t != nil && t.Open && t.Ended == "" && atomicWriteFile(closed, nil, 0o600) == nil {
-			event.Type, event.Model = eventTurnEnd, latestModel(raw.SessionID)
-		}
-		_ = syncBeforeTurn(ref, "")
-		_ = expireTurns(ref, false)
-		endSession(ref, locked)
-	}
-	return event, nil
-}
-
-// Stop never starts a turn. Only a new prompt or the first tool of a
-// hook-backed turn can reach startTurn.
-func handleTurnHook(event *protocol.EventJSON, name string, raw hookPayload, input []byte, current *turn, locked bool) (*protocol.EventJSON, error) {
-	ref, id := event.SessionRef, raw.PromptID
-	// Serialize contenders before reading their state. A previous
-	// contender may have finished since the session lock timed out.
-	if name == HookNameUserPromptSubmit || (name == HookNamePostToolUse && locked && (current == nil || current.PromptID != id)) {
-		release, starting := lockStart(ref, id)
-		if !starting {
-			if name == HookNameUserPromptSubmit {
-				return nil, noteEvent(ref, eventPrompt, raw, input)
-			}
-			return nil, noteEvent(ref, eventTool, raw, input)
-		}
-		defer release()
-		if !locked {
-			current = readTurn(ref)
-		}
-	}
-	// The common path needs only the active turn. A new start, even
-	// without an ID, needs the existing records to settle the old turn.
-	var records []record
-	var err error
-	active := current != nil && current.Open && id != "" && current.PromptID == id
-	if !active && (id != "" || name == HookNameUserPromptSubmit) {
-		records, _, err = knownRecords(ref)
-	}
-	history := groupTurns(records)
-	known, hasPrompt := history.lookup(current, id)
-	if current == nil && known && name != HookNameUserPromptSubmit {
-		// SessionEnd removed the live turn. A different payload may still
-		// carry new content even if its turn is already on file.
-		if (name == HookNameStop && raw.LastAssistantMessage == "") || duplicateEvent(records, name, raw, input) {
-			return nil, nil
-		}
-	}
-	switch name {
-	case HookNameStop:
-		_ = noteEvent(ref, eventReply, raw, input)
-		if known && current != nil && id != current.PromptID && id != current.EndID {
-			return nil, nil // a late reply cannot close a newer turn
-		}
-		if !endTurn(ref, id) {
-			return nil, nil
-		}
-		event.Model = latestModel(raw.SessionID)
-		_ = expireTurns(ref, false)
-		sweepSessions(ref, false)
-		return event, nil
+		return event, err
 	case HookNameUserPromptSubmit:
-		if err != nil || hasPrompt {
-			return nil, err
+		event, err := parseTurnStart(input)
+		if err == nil && event != nil {
+			// An interrupted turn never reaches Stop. Record what it left
+			// behind so it does not count as part of this one. Best-effort.
+			_ = syncBeforeTurn(event.SessionRef)
 		}
-		if known {
-			if !locked {
-				return nil, noteEvent(ref, eventPrompt, raw, input)
+		return event, err
+	case HookNameStop:
+		event, err := parseSessionInfoEvent(input, eventTurnEnd)
+		if err == nil && event != nil {
+			// Devin's payloads do not name the model. Best-effort: a missing
+			// model must not cost the turn its checkpoint.
+			event.Model = latestModel(event.SessionID)
+		}
+		return event, err
+	case HookNameSessionEnd:
+		event, err := parseSessionInfoEvent(input, eventSessionEnd)
+		if err == nil && event != nil {
+			reported, _ := filepath.Glob(reportedPrompt(event.SessionID, "*"))
+			for _, path := range reported {
+				_ = os.Remove(path)
 			}
-			return nil, fillPrompt(ref, current, raw, input)
 		}
-	case HookNamePostToolUse:
-		canStart := locked && err == nil && !known && id != ""
-		if !canStart || !useHooks(records, raw.SessionID) {
-			return modelUpdate(ref, raw.SessionID, locked, current), noteEvent(ref, eventTool, raw, input)
-		}
+		return event, err
+	default:
+		return nil, nil // Unknown hooks have no lifecycle action
 	}
-	next := turn{PromptID: id, Recent: history.displaced(current)}
-	return startTurn(event, raw, input, next, len(records) == 0, name == HookNameUserPromptSubmit), nil
 }
 
-// A delayed prompt supplies content without moving the checkpoint boundary.
-func fillPrompt(ref string, current *turn, raw hookPayload, input []byte) error {
-	if err := noteEvent(ref, eventPrompt, raw, input); err != nil {
-		return err
+func parseSessionInfoEvent(input []byte, eventType int) (*protocol.EventJSON, error) {
+	var raw sessionInfoRaw
+	if err := json.Unmarshal(input, &raw); err != nil {
+		return nil, fmt.Errorf("failed to parse hook input: %w", err)
 	}
-	if current != nil && current.Open && current.PromptID == raw.PromptID {
-		current.Prompt = hashPrompt(raw.Prompt)
-		return writeTurn(ref, *current)
-	}
-	return syncOpenTurn(ref)
-}
-
-// Both entry points settle the previous turn before recording any new content.
-func startTurn(event *protocol.EventJSON, raw hookPayload, input []byte, next turn, empty, promptedByUser bool) *protocol.EventJSON {
-	ref := event.SessionRef
-	_ = os.Remove(sibling(ref, closedExt))
-	event.Type, event.Model = eventTurnStart, latestModel(raw.SessionID)
-	if promptedByUser {
-		event.Prompt = raw.Prompt
-		next.Prompt = hashPrompt(raw.Prompt)
-	} else {
-		next.ModelReported = event.Model != ""
-		_ = noteEvent(ref, eventNoPrompt, raw, input)
-	}
-	left, err := settle(ref, event.Prompt, next.PromptID)
-	next.LeftPrompt = left
-	next.Started, next.Open = time.Now().UTC().Format(time.RFC3339Nano), true
-	next.Settled = err == nil || empty && errors.Is(err, errSessionNotFound)
-	_ = writeTurn(ref, next)
-	_ = expireTurns(ref, true)
-	if promptedByUser {
-		_ = noteEvent(ref, eventPrompt, raw, input)
-	} else {
-		if err := noteEvent(ref, eventTool, raw, input); err != nil {
-			_ = reportProblem(ref, "a tool call could not be recorded: "+err.Error())
-		}
-	}
-	sweepSessions(ref, false)
-	return event
-}
-
-// A temporarily missing store must not switch an existing transcript to hooks.
-func useHooks(records []record, sessionID string) bool {
-	fromHooks, fromStore := recordSources(records)
-	if fromHooks || fromStore {
-		return fromHooks
-	}
-	stored, err := sessionIsStored(sessionID)
-	return !stored && err == nil
-}
-
-// modelUpdate reports the model once per turn, at the first tool call. A commit
-// that Devin makes during the turn would otherwise not have it: when the first
-// prompt is sent, Devin's store may not have the session yet. locked is false if
-// another hook may be changing the session's files.
-func modelUpdate(sessionRef, sessionID string, locked bool, t *turn) *protocol.EventJSON {
-	if t == nil || !t.Open || t.ModelReported || !locked {
-		return nil
-	}
-	model := latestModel(sessionID)
-	if model == "" {
-		return nil
-	}
-	t.ModelReported = true
-	if writeTurn(sessionRef, *t) != nil {
-		return nil
+	if raw.SessionID == "" {
+		return nil, nil // No session — nothing to track
 	}
 	return &protocol.EventJSON{
-		Type: eventModelUpdate, SessionID: sessionID, SessionRef: sessionRef, Model: model,
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
-	}
+		Type:       eventType,
+		SessionID:  raw.SessionID,
+		SessionRef: sessionRefForID(raw.SessionID),
+		Timestamp:  time.Now().UTC().Format(time.RFC3339),
+	}, nil
 }
 
-// endTurn records the turn that just ended and closes it. A turn that could not
-// be recorded stays open for PrepareTranscript to try again, and to report.
-//
-// ended is false when the turn had ended before and nothing has happened since. A
-// turn can end twice: another hook may send Devin back to work.
-func endTurn(sessionRef, promptID string) (ended bool) {
-	t := readTurn(sessionRef)
-	endedBefore := t != nil && (t.PromptID == promptID || t.EndID == promptID) && (!t.Open || t.Ended != "" && t.EndID == promptID)
-	before, beforeErr := os.ReadFile(sessionRef)
-	if t == nil {
-		t = &turn{Started: time.Now().UTC().Format(time.RFC3339Nano)}
-		_ = writeTurn(sessionRef, *t)
+func parseTurnStart(input []byte) (*protocol.EventJSON, error) {
+	var raw userPromptSubmitRaw
+	if err := json.Unmarshal(input, &raw); err != nil {
+		return nil, fmt.Errorf("failed to parse hook input: %w", err)
 	}
-	if t.EndID != promptID && t.EndID != t.PromptID && !hasEvents(sessionRef) {
-		t.remember(t.EndID)
+	if raw.SessionID == "" || !firstReport(raw) {
+		return nil, nil
 	}
-	if syncEndedTurn(sessionRef, promptID) == nil {
-		t.Open, t.EndID = false, promptID
-	} else {
-		t.Open, t.Ended, t.EndID = true, time.Now().UTC().Format(time.RFC3339Nano), promptID
+	return &protocol.EventJSON{
+		Type:       eventTurnStart,
+		SessionID:  raw.SessionID,
+		SessionRef: sessionRefForID(raw.SessionID),
+		Prompt:     raw.Prompt,
+		Timestamp:  time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+// firstReport reports whether no other hook has reported this prompt. Devin also runs
+// Claude Code's hooks, so Entire can be told of a prompt twice, often at the same
+// moment, and would store it twice. The first hook leaves an empty file named after the
+// prompt. If that is not possible, the prompt counts as new: twice is better than never.
+func firstReport(raw userPromptSubmitRaw) bool {
+	if raw.PromptID == "" {
+		return true
 	}
-	_ = writeTurn(sessionRef, *t)
-	after, err := os.ReadFile(sessionRef)
-	unchanged := err == nil && beforeErr == nil && bytes.Equal(before, after)
-	return !endedBefore || !unchanged
+	path := reportedPrompt(raw.SessionID, safePathSessionID(raw.PromptID))
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return true
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return !errors.Is(err, os.ErrExist)
+	}
+	_ = f.Close()
+	return true
+}
+
+// reportedPrompt returns the path of the file that marks a prompt as reported. The
+// session's end removes these files.
+func reportedPrompt(sessionID, prompt string) string {
+	return strings.TrimSuffix(sessionRefForID(sessionID), ".jsonl") + ".prompt." + prompt
 }
 
 // --- Hook installation ---
 
-// hooksFilePath returns the file behind .devin/hooks.v1.json, which need not
-// exist yet. Teams may link it to another file in the repository, but a link
-// that leaves the repository, or leads into its git directory or .entire, is
-// refused: a repository could commit one to have some other file rewritten.
-func hooksFilePath() (string, error) {
-	root, err := filepath.EvalSymlinks(protocol.RepoRoot())
-	if err != nil {
-		return "", fmt.Errorf("resolve repository: %w", err)
-	}
-	if root, err = filepath.Abs(root); err != nil {
-		return "", fmt.Errorf("resolve repository: %w", err)
-	}
-	path := filepath.Join(root, ".devin", HooksFileName)
-	target, err := resolveLinks(path)
-	if err != nil {
-		return "", fmt.Errorf("resolve hooks file: %w", err)
-	}
-	rel, err := filepath.Rel(root, target)
-	isGit := func(name string) bool { return strings.EqualFold(name, ".git") }
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	refused := slices.ContainsFunc(parts, isGit) || strings.EqualFold(parts[0], ".entire")
-	if dir, err := filepath.EvalSymlinks(gitCommonDir(root)); err == nil && !refused { // it can have another name
-		inside, err := filepath.Rel(dir, target)
-		refused = err == nil && filepath.IsLocal(inside)
-	}
-	if err != nil || !filepath.IsLocal(rel) || refused {
-		return "", fmt.Errorf("refusing %s: it links outside the repository's files", filepath.Join(".devin", HooksFileName))
-	}
-	return target, nil
-}
-
-// resolveLinks is filepath.EvalSymlinks for a path whose end may not exist.
-func resolveLinks(path string) (string, error) {
-	for range 40 { // as many links as Linux follows
-		resolved, err := filepath.EvalSymlinks(path)
-		if !errors.Is(err, os.ErrNotExist) {
-			return resolved, err
-		}
-		// Something is missing: this path, a folder above it, or the target of
-		// a link. Resolve the folder, then follow the link if it is one.
-		dir, err := resolveLinks(filepath.Dir(path))
-		if err != nil {
-			return "", err
-		}
-		path = filepath.Join(dir, filepath.Base(path))
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return path, nil // nothing there yet
-		}
-		if err != nil || info.Mode()&os.ModeSymlink == 0 {
-			return path, err
-		}
-		target, err := os.Readlink(path)
-		if err != nil {
-			return "", err
-		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(dir, target)
-		}
-		path = target
-	}
-	return "", fmt.Errorf("too many links at %s", path)
+// hooksFilePath returns the absolute path of .devin/hooks.v1.json for the repo.
+func hooksFilePath() string {
+	return filepath.Join(protocol.RepoRoot(), ".devin", HooksFileName)
 }
 
 // lifecycleHooks maps each Devin event to the verb it runs.
@@ -356,46 +162,14 @@ var lifecycleHooks = []struct{ event, verb string }{
 	{"SessionEnd", HookNameSessionEnd},
 	{"Stop", HookNameStop},
 	{"UserPromptSubmit", HookNameUserPromptSubmit},
-	{"PostToolUse", HookNamePostToolUse},
 }
 
 // hookCommand builds the command installed for a hook verb. The hooks file is
 // often committed, so it names plain `entire`, resolved through PATH when the
 // hook runs, rather than this machine's path. Failures are swallowed so a hook
 // error never blocks Devin's turn.
-func hookCommand(verb string, windows bool) string {
-	if windows {
-		// The form Entire's CLI uses for hosts that may run hooks through
-		// PowerShell or cmd.exe, which cut the sh form apart. Which shell Devin
-		// uses on Windows is not documented; this is untested there.
-		return fmt.Sprintf(`cmd.exe /d /s /c "set NoDefaultCurrentDirectoryInExePath=1& pushd %%SystemRoot%%& where.exe entire >nul 2>nul & if errorlevel 1 (popd& ver>nul) else (popd& entire hooks devin %s >nul 2>nul & ver>nul)"`, verb)
-	}
-	// The braces are for bash 3.2, the sh of macOS: it reports a crashed entire on
-	// its own stderr, which has to be redirected too.
-	return fmt.Sprintf("sh -c 'if command -v entire >/dev/null 2>&1; then { entire hooks devin %s || true; } >/dev/null 2>&1; fi'", verb)
-}
-
-// workingHookCommands are the forms of a hook that need no reinstall: this
-// machine's, that of a machine the file may be shared with, and the earlier one.
-func workingHookCommands(verb string) []string {
-	return []string{
-		hookCommand(verb, false),
-		hookCommand(verb, true),
-		fmt.Sprintf("sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi'", verb),
-	}
-}
-
-// useWindowsHooks reports whether hooks need the Windows form here: on Windows,
-// unless sh works, as Entire's CLI decides for other agents.
-func useWindowsHooks() bool {
-	if runtime.GOOS != "windows" {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	probe := exec.CommandContext(ctx, "sh", "-c", "exit 0")
-	probe.Dir = os.TempDir() // never the repository, which could hold its own sh
-	return probe.Run() != nil
+func hookCommand(verb string) string {
+	return fmt.Sprintf("sh -c 'if command -v entire >/dev/null 2>&1; then entire hooks devin %s >/dev/null 2>&1 || true; fi'", verb)
 }
 
 // entireHookPattern matches a whole command this agent installed (see
@@ -404,53 +178,26 @@ func useWindowsHooks() bool {
 // contains one is theirs, and must survive install and uninstall.
 var entireHookPattern = regexp.MustCompile(
 	`^(sh -c 'if command -v ` + entirePath + ` >/dev/null 2>&1; then )?` + entirePath +
-		` hooks devin (session-start|session-end|stop|user-prompt-submit|post-tool-use)( >/dev/null 2>&1 \|\| true; fi')?$`)
+		` hooks devin (session-start|session-end|stop|user-prompt-submit)( >/dev/null 2>&1 \|\| true; fi')?$`)
 
-const entirePath = `['"]?([^;&|<>'"]*[/\\])?entire(\.exe)?['"]?`
+const entirePath = `'?([^;&|<>'"]*[/\\])?entire(\.exe)?'?`
 
 func isEntireHook(command string) bool {
-	return entireHookPattern.MatchString(command) || slices.ContainsFunc(lifecycleHooks, func(h struct{ event, verb string }) bool {
-		return slices.Contains(workingHookCommands(h.verb), command)
-	})
-}
-
-// minCLIVersion is the first Entire release that stores this agent's
-// transcripts. Older ones save checkpoints whose transcript is empty.
-var minCLIVersion = [3]int{0, 11, 6}
-
-// checkCLIVersion refuses a release older than minCLIVersion. A version that is
-// not a release number, such as "dev", is accepted.
-func checkCLIVersion(version string) error {
-	var v [3]int
-	if n, _ := fmt.Sscanf(strings.TrimPrefix(version, "v"), "%d.%d.%d", &v[0], &v[1], &v[2]); n < 3 {
-		return nil
-	}
-	if slices.Compare(v[:], minCLIVersion[:]) < 0 {
-		return fmt.Errorf("entire %s is too old to capture Devin sessions: update to %d.%d.%d or later",
-			version, minCLIVersion[0], minCLIVersion[1], minCLIVersion[2])
-	}
-	return nil
+	return entireHookPattern.MatchString(command)
 }
 
 // InstallHooks installs Devin hooks in .devin/hooks.v1.json, replacing any
 // outdated Entire hooks, and returns how many events it changed. With force,
 // current hooks are rewritten too. Everything else in the file is preserved.
 func (a *Agent) InstallHooks(_ bool, force bool) (int, error) {
-	if err := checkCLIVersion(os.Getenv("ENTIRE_CLI_VERSION")); err != nil {
-		return 0, err
-	}
-	path, err := hooksFilePath()
-	if err != nil {
-		return 0, err
-	}
+	path := hooksFilePath()
 	hooks, err := readHooksFile(path)
 	if err != nil {
 		return 0, err
 	}
-	windows := useWindowsHooks()
 	count := 0
 	for _, h := range lifecycleHooks {
-		command := hookCommand(h.verb, windows)
+		command := hookCommand(h.verb)
 		others, installed, err := splitEntireHooks(hooks[h.event])
 		if err != nil {
 			return 0, fmt.Errorf("%s: %s: %w", path, h.event, err)
@@ -476,33 +223,9 @@ func (a *Agent) InstallHooks(_ bool, force bool) (int, error) {
 	return count, writeHooksFile(path, hooks)
 }
 
-// UninstallHooks removes Entire hooks from .devin/hooks.v1.json, and the file
-// if nothing else is in it. It also removes what was captured and not redacted:
-// without hooks, nothing else would. If that is the only record of some work, it
-// changes neither and says so.
+// UninstallHooks removes Entire hooks from .devin/hooks.v1.json.
 func (a *Agent) UninstallHooks() error {
-	dir, err := sessionsDir()
-	if err != nil {
-		return err
-	}
-	if err := removeSavedSessions(dir); err != nil {
-		return err
-	}
-	if err := uninstallHooks(); err != nil {
-		return err
-	}
-	removeEarlierTranscripts(dir)
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("remove captured sessions: %w", err)
-	}
-	return nil
-}
-
-func uninstallHooks() error {
-	path, err := hooksFilePath()
-	if err != nil {
-		return err
-	}
+	path := hooksFilePath()
 	hooks, err := readHooksFile(path)
 	if err != nil {
 		return err
@@ -526,39 +249,23 @@ func uninstallHooks() error {
 	if !changed {
 		return nil
 	}
-	if len(hooks) == 0 {
-		return os.Remove(path)
-	}
 	return writeHooksFile(path, hooks)
 }
 
 // AreHooksInstalled reports whether every lifecycle hook is installed. Entire
 // skips Claude Code's hooks in a Devin session on this answer, so a partial
 // install must not count: the missing events would then not be recorded at all.
-// Not being able to read the hooks file is an error, which is not the same as no.
-//
-// PostToolUse may be missing, as in a repository enabled with an earlier version
-// of this agent: only sessions that Devin's store does not have need it.
-func (a *Agent) AreHooksInstalled() (bool, error) {
-	path, err := hooksFilePath()
+func (a *Agent) AreHooksInstalled() bool {
+	hooks, err := readHooksFile(hooksFilePath())
 	if err != nil {
-		return false, err
+		return false
 	}
-	hooks, err := readHooksFile(path)
-	if err != nil {
-		return false, err
-	}
-	all := true
 	for _, h := range lifecycleHooks {
-		_, installed, err := splitEntireHooks(hooks[h.event])
-		if err != nil {
-			return false, fmt.Errorf("%s: %s: %w", path, h.event, err)
-		}
-		if !slices.ContainsFunc(workingHookCommands(h.verb), func(c string) bool { return slices.Contains(installed, c) }) {
-			all = all && h.verb == HookNamePostToolUse
+		if _, installed, err := splitEntireHooks(hooks[h.event]); err != nil || len(installed) == 0 {
+			return false
 		}
 	}
-	return all, nil
+	return true
 }
 
 // readHooksFile returns the hooks file as raw JSON per event, or an empty map
@@ -594,10 +301,21 @@ func writeHooksFile(path string, hooks map[string]json.RawMessage) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return fmt.Errorf("create .devin directory: %w", err)
 	}
-	// The file also holds the user's hooks, so replace it whole, keeping its mode.
+	// The file also holds the user's hooks, so replace it whole, keeping its
+	// mode and, if it is a symlink, the link.
 	mode := os.FileMode(0o600)
-	if info, err := os.Stat(path); err == nil {
-		mode = info.Mode().Perm()
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+		if info, err := os.Stat(path); err == nil {
+			mode = info.Mode().Perm()
+		}
+	} else if _, err := os.Lstat(path); err == nil {
+		// A link to a file that does not exist yet: write through it, since a
+		// rename would replace the link. There is no content to lose.
+		if err := os.WriteFile(path, buf.Bytes(), mode); err != nil {
+			return fmt.Errorf("write hooks: %w", err)
+		}
+		return nil
 	}
 	if err := atomicWriteFile(path, buf.Bytes(), mode); err != nil {
 		return fmt.Errorf("write hooks: %w", err)

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
 )
@@ -80,7 +79,7 @@ func dataDir(t *testing.T) string {
 func putSnapshot(t *testing.T, db *sql.DB, s snapshot) {
 	t.Helper()
 	mustExec(t, db, `DELETE FROM message_nodes WHERE session_id = ?`, s.ID)
-	mustExec(t, db, `INSERT OR REPLACE INTO sessions (id, main_chain_id) VALUES (?, ?)`, s.ID, s.MainChainID)
+	mustExec(t, db, `INSERT OR REPLACE INTO sessions VALUES (?, ?)`, s.ID, s.MainChainID)
 	for _, n := range s.Nodes {
 		mustExec(t, db, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, ?)`,
 			s.ID, n.NodeID, n.ParentNodeID, string(n.ChatMessage), n.CreatedAt)
@@ -91,7 +90,7 @@ func putSnapshot(t *testing.T, db *sql.DB, s snapshot) {
 func putChain(t *testing.T, db *sql.DB, sessionID string, messages ...string) {
 	t.Helper()
 	mustExec(t, db, `DELETE FROM message_nodes WHERE session_id = ?`, sessionID)
-	mustExec(t, db, `INSERT OR REPLACE INTO sessions (id, main_chain_id) VALUES (?, ?)`, sessionID, len(messages)-1)
+	mustExec(t, db, `INSERT OR REPLACE INTO sessions VALUES (?, ?)`, sessionID, len(messages)-1)
 	for i, m := range messages {
 		var parent any
 		if i > 0 {
@@ -102,20 +101,8 @@ func putChain(t *testing.T, db *sql.DB, sessionID string, messages ...string) {
 	}
 }
 
-// prepare brings the transcript up to date as at the end of a turn that this
-// repository saw from the start.
 func prepare(t *testing.T, ref string) []byte {
 	t.Helper()
-	if _, known, _ := knownRecords(ref); !known {
-		if err := os.WriteFile(ref, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	started := time.Now().UTC().Format(time.RFC3339Nano)
-	if err := writeTurn(ref, turn{Started: started, PromptID: "p", Settled: true, Open: true}); err != nil {
-		t.Fatal(err)
-	}
-	endTurn(ref, "p")
 	if err := New().PrepareTranscript(ref); err != nil {
 		t.Fatalf("PrepareTranscript: %v", err)
 	}
@@ -209,8 +196,8 @@ func TestTranscript_RealSessionAcrossResume(t *testing.T) {
 	}
 }
 
-// Turns taken while Entire was not watching must have their lines before the
-// next turn starts, or they would count as part of it.
+// Turns taken while Entire was not watching must be on disk before the next
+// turn starts, or they would count as part of it.
 func TestParseHook_ReadsSessionStore(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
@@ -220,8 +207,8 @@ func TestParseHook_ReadsSessionStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := New().GetTranscriptPosition(event.SessionRef); err != nil || n != 7 {
-		t.Errorf("position = %d, %v, want 6 messages and a notice", n, err)
+	if n, err := New().GetTranscriptPosition(event.SessionRef); err != nil || n != 6 {
+		t.Errorf("position = %d, %v, want 6", n, err)
 	}
 	event, err = New().ParseHook(HookNameStop, []byte(`{"session_id":"`+s.ID+`"}`))
 	if err != nil || event.Model != "swe-2-flash-medium" {
@@ -265,9 +252,9 @@ func TestPrepareTranscript_IdenticalMessagesWithoutIDsAreKept(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
 	ref := filepath.Join(t.TempDir(), "s1.jsonl")
 	user := `{"role":"user","content":"continue","metadata":{"is_user_input":true}}`
-	putChain(t, db, "s1", user, `{"role":"assistant","content":"done"}`, user)
+	putChain(t, db, "s1", user, user)
 	first := prepare(t, ref)
-	if got := decodeRecords(first); len(got) != 3 {
+	if got := decodeRecords(first); len(got) != 2 {
 		t.Fatalf("records = %+v, want both messages", got)
 	}
 	if again := prepare(t, ref); !bytes.Equal(again, first) {
@@ -278,9 +265,12 @@ func TestPrepareTranscript_IdenticalMessagesWithoutIDsAreKept(t *testing.T) {
 // A turn cut short never reaches Stop, so the next prompt has to record it.
 func TestParseHook_InterruptedTurnStaysOutOfTheNextOne(t *testing.T) {
 	db := newStore(t, dataDir(t), "cli")
-	c := newRepo(t)
-	interrupted := []string{userMsg("u1", "first"), assistantMsg("a1", "partial")}
-	next := userMsg("u2", "second")
+	t.Setenv("ENTIRE_REPO_ROOT", t.TempDir())
+	interrupted := []string{
+		`{"message_id":"u1","role":"user","content":"first","metadata":{"is_user_input":true}}`,
+		`{"message_id":"a1","role":"assistant","content":"partial"}`,
+	}
+	next := `{"message_id":"u2","role":"user","content":"second","metadata":{"is_user_input":true}}`
 	for name, stored := range map[string][]string{
 		"prompt not stored yet": interrupted,
 		"prompt already stored": append(slices.Clone(interrupted), next),
@@ -289,8 +279,6 @@ func TestParseHook_InterruptedTurnStaysOutOfTheNextOne(t *testing.T) {
 			`{"message_id":"s1","role":"user","content":"reminder"}`),
 	} {
 		id := strings.ReplaceAll(name, " ", "-")
-		c.hook(HookNameSessionStart, id, "")
-		c.hook(HookNameUserPromptSubmit, id, "first")
 		putChain(t, db, id, stored...)
 		event, err := New().ParseHook(HookNameUserPromptSubmit, []byte(`{"prompt":"second","session_id":"`+id+`"}`))
 		if err != nil {
@@ -329,10 +317,7 @@ func TestPrepareTranscript_Failures(t *testing.T) {
 		if err := os.WriteFile(ref, restored, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := New().PrepareTranscript(ref); err != nil {
-			t.Fatal(err)
-		}
-		if got, _ := os.ReadFile(ref); !bytes.Equal(got, restored) {
+		if got := prepare(t, ref); !bytes.Equal(got, restored) {
 			t.Errorf("transcript = %s", got)
 		}
 	})
@@ -389,9 +374,9 @@ func TestLoadSessionRecords_Stores(t *testing.T) {
 	putChain(t, cli, "both", msg("from cli"))
 	putChain(t, desktop, "both", msg("from desktop"))
 	for id, want := range map[string]string{"cli-only": "from cli", "desktop-only": "from desktop", "both": "from desktop"} {
-		s, err := loadSession(id)
-		if err != nil || len(s.records) != 1 || s.records[0].Text != want {
-			t.Errorf("%s: session = %+v, err = %v, want %q", id, s, err, want)
+		records, err := loadSessionRecords(id)
+		if err != nil || len(records) != 1 || records[0].Text != want {
+			t.Errorf("%s: records = %+v, err = %v, want %q", id, records, err, want)
 		}
 	}
 }
@@ -407,8 +392,8 @@ func TestLoadSessionRecords_WhileDevinWrites(t *testing.T) {
 	if _, err := tx.Exec(`UPDATE sessions SET main_chain_id = NULL`); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := loadSession("s1"); err != nil || len(s.records) != 1 {
-		t.Errorf("session = %+v, err = %v", s, err)
+	if records, err := loadSessionRecords("s1"); err != nil || len(records) != 1 {
+		t.Errorf("records = %v, err = %v", records, err)
 	}
 }
 

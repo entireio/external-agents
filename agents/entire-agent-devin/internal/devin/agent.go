@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/entireio/external-agents/agents/entire-agent-devin/internal/protocol"
@@ -47,6 +46,7 @@ func (a *Agent) Info() protocol.InfoResponse {
 			HookNameSessionEnd,
 			HookNameStop,
 			HookNameUserPromptSubmit,
+			HookNamePreToolUse,
 			HookNamePostToolUse,
 		},
 		Capabilities: protocol.DeclaredCapabilities{
@@ -129,42 +129,13 @@ func (a *Agent) WriteSession(session protocol.AgentSessionJSON) error {
 		return errors.New("session has no native data to write")
 	}
 
-	dir, err := a.GetSessionDir(protocol.RepoRoot())
-	if err != nil {
-		return err
+	if err := os.MkdirAll(filepath.Dir(session.SessionRef), 0o750); err != nil {
+		return fmt.Errorf("failed to create transcript directory: %w", err)
 	}
-	if filepath.Clean(filepath.Dir(session.SessionRef)) != filepath.Clean(dir) {
-		return fmt.Errorf("refusing to write a transcript outside %s", dir)
-	}
-	if err := prepareSessionDir(session.SessionRef); err != nil {
-		return err
-	}
-	unlock, _ := lockSession(session.SessionRef, lockWait)
-	defer unlock()
-	data, err := keepFromHooks(session.SessionRef, session.NativeData)
-	if err != nil {
-		return err
-	}
-	if err := atomicWriteFile(session.SessionRef, data, 0o600); err != nil {
+	if err := atomicWriteFile(session.SessionRef, session.NativeData, 0o600); err != nil {
 		return fmt.Errorf("failed to write transcript: %w", err)
 	}
-	return atomicWriteFile(sibling(session.SessionRef, restoredExt), nil, 0o600)
-}
-
-// keepFromHooks adds to a restored transcript what it lacks of a session that was
-// recorded from hooks here. Nothing else has it.
-func keepFromHooks(sessionRef string, restored []byte) ([]byte, error) {
-	existing, _, err := knownRecords(sessionRef)
-	if err != nil || !onlyFromHooks(sessionRef, existing) {
-		return restored, err
-	}
-	records := decodeRecords(restored)
-	has := idSet(records)
-	missing := slices.DeleteFunc(existing, func(r record) bool { return has[r.ID] })
-	if !hasContent(missing) {
-		return restored, nil
-	}
-	return encodeRecords(slices.Concat(records, missing))
+	return nil
 }
 
 // ReadTranscript reads the raw transcript bytes for a session.
