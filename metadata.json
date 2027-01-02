@@ -1,0 +1,43 @@
+{
+  "cli_version": "0.14.2-nightly.202612300615.dfdbf256a.0.20261231225947-46863be9bcd1",
+  "checkpoint_id": "01MB9VY9D0E5F3FCQQTDQ0M818",
+  "strategy": "manual-commit",
+  "branch": "devin-prompt-once",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "agents/entire-agent-devin/AGENT.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 2,
+    "cache_creation_tokens": 2393,
+    "cache_read_tokens": 192815,
+    "output_tokens": 1134,
+    "api_call_count": 1
+  },
+  "redaction": {
+    "replacements": 175,
+    "layers": {
+      "betterleaks": 38,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 13,
+      "credentialed_uri": 2,
+      "entropy": 148,
+      "key_context": 0,
+      "provider_token": 4,
+      "shell_stdin": 0
+    }
+  },
+  "written_by_commits": [
+    "966572147016c6cdec6ce6a4d9344500e34671b8"
+  ]
+}
